@@ -48,6 +48,11 @@ function App() {
           <h2>Projects</h2>
           <span>Tools & experiments</span>
         </div>
+        <a className="project-card" href="/Watchlist/">
+          <h3>Watchlist</h3>
+          <p>Keep movies and TV in one queue, browse upcoming trailers, and pick what to watch next.</p>
+          <span>Open Watchlist</span>
+        </a>
         <a className="project-card" href="/BarBuddy">
           <h3>BarBuddy ↗</h3>
           <p>
