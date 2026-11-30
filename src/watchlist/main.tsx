@@ -2,19 +2,9 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { releases, type Kind, type Plan, type Release } from "./releases";
 import MoviePlanner, { MovieDecision, type MovieChoice } from "./MoviePlanner";
+import WatchlistBackup from "./WatchlistBackup";
+import type { Entry } from "./backup";
 import "./watchlist.css";
-
-type Entry = {
-  id: string;
-  title: string;
-  kind: Kind;
-  service: string;
-  plan: Plan;
-  watched: boolean;
-  premiere?: string;
-  trailer?: string;
-  waiting?: boolean;
-};
 
 const storageKey = "cloudrouzan.watchlist.v1";
 const decisionsKey = "cloudrouzan.movie-planner.v1";
@@ -190,6 +180,12 @@ function App() {
       </header>
 
       <main>
+        <div className="backup-toolbar">
+          <WatchlistBackup current={{ version: 1, entries, decisions }} onRestore={(backup) => {
+            setEntries(backup.entries);
+            setDecisions(backup.decisions);
+          }} />
+        </div>
         {storageError && <p role="alert">Browser storage is unavailable. Changes may be lost when you leave.</p>}
         <p className="feedback" role="status">{feedback}</p>
         {view === "Movie planner" ? <MoviePlanner today={today} dateLabel={dateLabel} decisions={decisions}
