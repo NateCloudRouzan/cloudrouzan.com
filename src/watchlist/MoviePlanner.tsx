@@ -15,7 +15,7 @@ function monthLabel(month: string) {
 }
 
 const providers = [...new Set(movies.flatMap((movie) => [
-  ...(movie.homeDate ? [movie.homeService ?? "Digital"] : []),
+  ...(movie.homeDate || movie.homeService ? [movie.homeService ?? "Digital"] : []),
   ...(movie.streaming ?? []).map((release) => release.provider),
 ]))].sort();
 
@@ -64,7 +64,9 @@ export default function MoviePlanner({ today, dateLabel, decisions, onChoose, on
     (releaseDate(first) ?? "9999").localeCompare(releaseDate(second) ?? "9999"));
   const upcoming = ordered.filter((movie) => {
     const date = releaseDate(movie);
-    return (date ? date >= today.slice(0, date.length) : view !== "Release schedule" || !provider)
+    const waitingForProvider = movie.homeService === provider && !movie.homeDate;
+    return (date ? date >= today.slice(0, date.length)
+      : view !== "Release schedule" || !provider || waitingForProvider)
       && (view === "Trailers" || showSkipped || decisions[movie.id] !== "Skip");
   });
   const visible = view === "Trailers"
@@ -87,6 +89,7 @@ export default function MoviePlanner({ today, dateLabel, decisions, onChoose, on
       : movie.date.length === 7 ? monthLabel(movie.date) : dateLabel(movie.date);
     const homeRelease = homeReleases(movie).map(({ provider: name, date }) =>
       `${name} · ${dateLabel(date)}`).join(" / ");
+    const homeLabel = homeRelease || (movie.homeService ? `${movie.homeService} · Date TBD` : "");
     const showHome = view === "My picks" && decisions[movie.id] === "At home";
     const MovieItem = view === "Trailers" ? "article" : "li";
     const MovieTitle = view === "My picks" ? "h3" : "h4";
@@ -96,10 +99,10 @@ export default function MoviePlanner({ today, dateLabel, decisions, onChoose, on
         <span aria-hidden="true">▶</span>
       </button>}
       <div className="release-copy">
-        <p className="meta">{showHome ? `At home · ${homeRelease || "Date TBD"}`
+        <p className="meta">{showHome ? `At home · ${homeLabel || "Date TBD"}`
           : [
-            (movie.date || !homeRelease) && `U.S. theaters · ${theatricalDate}`,
-            homeRelease,
+            (movie.date || !homeLabel) && `U.S. theaters · ${theatricalDate}`,
+            homeLabel,
           ].filter(Boolean).join(" / ")}</p>
         <MovieTitle>{movie.title}</MovieTitle>
         {movie.companies.length > 0 && <div className="meta movie-companies">
