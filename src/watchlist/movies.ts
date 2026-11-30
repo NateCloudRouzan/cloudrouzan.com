@@ -13,6 +13,27 @@ export type Movie = {
 
 export const movies: Movie[] = [
   {
+    id: "the-caged",
+    title: "The Caged",
+    date: "2026-12-01",
+    homeDate: "2027-01-05",
+    companies: ["Saban Films"],
+    genres: ["Horror"],
+    summary: "A family moves into an English cottage linked to the Essex witch trials and discovers something sinister inside.",
+    source: "https://bloody-disgusting.com/exclusives/3975730/the-caged-trailer-exclusive/",
+    video: "_YejHSGQQ8M",
+  },
+  {
+    id: "frostbite",
+    title: "Frostbite",
+    homeDate: "2026-12-18",
+    companies: ["Saban Films"],
+    genres: ["Horror", "Thriller"],
+    summary: "An avalanche traps a family in a cable car beneath the ice.",
+    source: "https://www.youtube.com/watch?v=hBIsnSuozHc",
+    video: "hBIsnSuozHc",
+  },
+  {
     id: "the-debut",
     title: "The Debut",
     date: "2026-12-11",

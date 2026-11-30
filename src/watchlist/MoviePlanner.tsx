@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { movies } from "./movies";
+import { movies, type Movie } from "./movies";
 
 export type MovieChoice = "Theater" | "At home" | "Skip";
 const choices: MovieChoice[] = ["Theater", "At home", "Skip"];
@@ -8,6 +8,10 @@ const studios = [...new Set(movies.flatMap((movie) => movie.companies))].sort();
 const releaseMonth = new Intl.DateTimeFormat("en-US", {
   month: "long", year: "numeric", timeZone: "UTC",
 });
+function monthLabel(month: string) {
+  return releaseMonth.format(new Date(month + "-01T00:00:00Z"));
+}
+
 const views = ["Trailers", "Release schedule", "My picks"] as const;
 
 type Props = {
@@ -33,31 +37,52 @@ export default function MoviePlanner({ today, dateLabel, decisions, onChoose, on
   const [genre, setGenre] = useState("");
   const [studio, setStudio] = useState("");
   const [showSkipped, setShowSkipped] = useState(false);
+  const releaseDate = (movie: Movie) => {
+    if (movie.date && movie.date >= today.slice(0, movie.date.length)) return movie.date;
+    if (movie.homeDate && movie.homeDate >= today) return movie.homeDate;
+    return movie.date ?? movie.homeDate;
+  };
   const ordered = [...movies].sort((first, second) =>
-    (first.date ?? "9999").localeCompare(second.date ?? "9999"));
-  const upcoming = ordered.filter((movie) => (!movie.date || movie.date >= today.slice(0, movie.date.length))
-    && (showSkipped || decisions[movie.id] !== "Skip"));
+    (releaseDate(first) ?? "9999").localeCompare(releaseDate(second) ?? "9999"));
+  const upcoming = ordered.filter((movie) => {
+    const date = releaseDate(movie);
+    return (!date || date >= today.slice(0, date.length))
+      && (showSkipped || decisions[movie.id] !== "Skip");
+  });
   const visible = view === "Trailers"
     ? upcoming.filter((movie) => movie.video || movie.studioTrailer)
     : upcoming.filter((movie) => (!genre || movie.genres.includes(genre))
       && (!studio || movie.companies.includes(studio)));
   const scheduleTitle = ["Upcoming", studio, genre, "movies"].filter(Boolean).join(" ");
+  const months = new Map<string, Movie[]>();
+  if (view === "Release schedule") {
+    for (const movie of visible) {
+      const month = releaseDate(movie)?.slice(0, 7) ?? "";
+      const group = months.get(month) ?? [];
+      group.push(movie);
+      months.set(month, group);
+    }
+  }
 
-  function renderMovie(movie: (typeof movies)[number]) {
+  function renderMovie(movie: Movie) {
     const theatricalDate = !movie.date ? "Date TBD"
-      : movie.date.length === 7 ? releaseMonth.format(new Date(movie.date + "-01T00:00:00Z"))
-      : dateLabel(movie.date);
-    const MovieItem = view === "My picks" ? "li" : "article";
-    return <MovieItem className={view === "My picks" ? "pick-row" : "release"} key={movie.id}>
+      : movie.date.length === 7 ? monthLabel(movie.date) : dateLabel(movie.date);
+    const homeDate = movie.homeDate && dateLabel(movie.homeDate);
+    const showHome = view === "My picks" && decisions[movie.id] === "At home";
+    const MovieItem = view === "Trailers" ? "article" : "li";
+    const MovieTitle = view === "Release schedule" ? "h4" : "h3";
+    return <MovieItem className={view === "Trailers" ? "release" : "pick-row"} key={movie.id}>
       {view === "Trailers" && movie.video && <button className="thumbnail" aria-label={`Watch trailer for ${movie.title}`} onClick={() => onTrailer({ title: movie.title, video: movie.video!, movieId: movie.id })}>
         <img src={`https://i.ytimg.com/vi/${movie.video}/hqdefault.jpg`} alt="" loading="lazy" />
         <span aria-hidden="true">▶</span>
       </button>}
       <div className="release-copy">
-        <p className="meta">{view === "My picks" && decisions[movie.id] === "At home"
-          ? `At home · ${movie.homeDate ? dateLabel(movie.homeDate) : "Date TBD"}`
-          : `U.S. theaters · ${theatricalDate}`}</p>
-        <h3>{movie.title}</h3>
+        <p className="meta">{showHome ? `At home · ${homeDate || "Date TBD"}`
+          : [
+            (movie.date || !homeDate) && `U.S. theaters · ${theatricalDate}`,
+            homeDate && `Digital · ${homeDate}`,
+          ].filter(Boolean).join(" / ")}</p>
+        <MovieTitle>{movie.title}</MovieTitle>
         <p className="meta">{movie.companies.join(" · ")} / {movie.genres.join(" · ")}</p>
         <p className="movie-summary">{movie.summary}</p>
         <div className="actions">
@@ -105,7 +130,12 @@ export default function MoviePlanner({ today, dateLabel, decisions, onChoose, on
       </section>;
     }) : <section className="planner-results">
       <h2>{view === "Trailers" ? "Upcoming trailers" : scheduleTitle}</h2>
-      {visible.length ? <div className="release-grid">{visible.map(renderMovie)}</div> : <p className="empty">No upcoming movies match this view.</p>}
+      {!visible.length ? <p className="empty">No upcoming movies match this view.</p>
+        : view === "Trailers" ? <div className="release-grid">{visible.map(renderMovie)}</div>
+        : [...months].map(([month, group]) => <section className="schedule-month" key={month}>
+          <h3>{month ? monthLabel(month) : "Date to be announced"}</h3>
+          <ul className="picks-list" role="list">{group.map(renderMovie)}</ul>
+        </section>)}
     </section>}
   </section>;
 }
