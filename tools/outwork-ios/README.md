@@ -1,0 +1,42 @@
+# Export workouts from iPhone
+
+## Install the test app
+
+1. Open `OutworkExport.xcodeproj` in Xcode. The target supports iPhone on
+   iOS 17 or later and already includes HealthKit and Background Delivery.
+2. Select **Outwork Export → Signing & Capabilities** and choose your signing
+   team. Xcode uses automatic signing.
+3. Connect and unlock your iPhone. Approve any trust, pairing, or Developer
+   Mode prompts on your phone.
+4. Select your iPhone as the run destination and click **Run**.
+5. In the app choose a private folder in iCloud Drive and tap **Allow Health
+   access and export now**. Grant workout, heart rate, and active energy access.
+   The app writes `outwork-workouts.json` to the chosen folder. Verify the
+   first export against known Apple Watch, Nike Run Club, and Peloton workouts.
+
+The first export queries all accessible workouts since August 10, 2026. The app
+requests background delivery for workout updates, which iOS schedules and can
+delay. Reopening the app and running Export now is the manual fallback.
+
+## Check on the Mac
+
+In the repository, run the importer with the absolute path to the synced file.
+Omit `--write` for the first pass. This validates the export and prints its
+day count.
+
+```sh
+node scripts/import-outwork-workouts.mjs "/path/to/outwork-workouts.json"
+node scripts/import-outwork-workouts.mjs "/path/to/outwork-workouts.json" --write
+```
+
+The second command updates the website’s local daily data file. Anyone who can
+access the deployed site can read the daily values included in a public build.
+Review the first import before committing or deploying it. A macOS LaunchAgent
+can run the second command on a daily schedule once the file path and the live
+export have been verified. The importer does not commit or deploy changes.
+
+Days use Pacific time. Calories and duration are workout totals. Daily heart
+rate weights each available workout average by duration. Missing workout heart
+rate is excluded from that average, and missing calories for any session make
+that day’s calorie total unavailable. Sessions with the same activity type
+and near-matching start and end times are treated as possible duplicates.

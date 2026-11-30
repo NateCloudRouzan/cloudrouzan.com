@@ -5,6 +5,8 @@ const BarBuddy = React.lazy(() => import("./barbuddy/BarBuddy"));
 
 const WineAdvent = React.lazy(() => import("./wine-advent/WineAdvent"));
 
+const OutworkNate = React.lazy(() => import("./outwork-nate/OutworkNate"));
+
 function App() {
   return (
     <main className="page">
@@ -80,6 +82,11 @@ function App() {
           </p>
           <span>View on GitHub</span>
         </a>
+        <a className="project-card" href="/OutworkNate/">
+          <h3>Did You Outwork Nate Today?</h3>
+          <p>Compare workout duration, active calories, and average heart rate by date.</p>
+          <span>Compare workouts</span>
+        </a>
       </section>
       <footer>© {new Date().getFullYear()} Nate Cloud-Rouzan</footer>
     </main>
@@ -88,7 +95,11 @@ function App() {
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    {/^\/wineadvent\/?$/i.test(window.location.pathname) ? (
+    {/^\/outworknate\/?$/i.test(window.location.pathname) ? (
+      <React.Suspense fallback={<main className="page"><p>Opening fitness comparison…</p></main>}>
+        <OutworkNate />
+      </React.Suspense>
+    ) : /^\/wineadvent\/?$/i.test(window.location.pathname) ? (
       <React.Suspense fallback={<main className="page"><p>Opening Wine Advent…</p></main>}>
         <WineAdvent />
       </React.Suspense>
