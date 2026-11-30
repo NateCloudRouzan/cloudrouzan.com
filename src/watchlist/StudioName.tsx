@@ -1,5 +1,6 @@
 // These small brand marks come from the companies' official site icons.
 const studioIcons: Record<string, string> = {
+  "20th Century Studios": "20th-century",
   A24: "a24",
   Blumhouse: "blumhouse",
   Disney: "disney",
@@ -7,7 +8,9 @@ const studioIcons: Record<string, string> = {
   "Focus Features": "focus",
   Legendary: "legendary",
   Lionsgate: "lionsgate",
+  MUBI: "mubi",
   NEON: "neon",
+  "Roadside Attractions": "roadside",
   "Saban Films": "saban",
   "Searchlight Pictures": "searchlight",
   Shudder: "shudder",
