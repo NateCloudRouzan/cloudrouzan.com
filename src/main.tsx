@@ -87,6 +87,11 @@ function App() {
           <p>Compare workout duration, active calories, and average heart rate by date.</p>
           <span>Compare workouts</span>
         </a>
+        <a className="project-card" href="/Everest/">
+          <h3>Everest Stair Challenge</h3>
+          <p>Log StairMaster sessions and see how far you’ve climbed toward the summit.</p>
+          <span>Track your climb</span>
+        </a>
       </section>
       <footer>© {new Date().getFullYear()} Nate Cloud-Rouzan</footer>
     </main>

@@ -17,6 +17,7 @@ export default defineConfig({
         wineAdvent: "WineAdvent/index.html",
         watchlist: "Watchlist/index.html",
         chumani: "chumani/index.html",
+        everest: "Everest/index.html",
         outworkNate: "OutworkNate/index.html",
       },
     },

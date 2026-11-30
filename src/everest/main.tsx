@@ -1,0 +1,194 @@
+import { useEffect, useState, type FormEvent } from "react";
+import { createRoot } from "react-dom/client";
+import { accessLog, ascent, mergeLog, openLog, parseLog, photoData, summit, type Climb } from "./log";
+import "./style.css";
+
+const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+const stamp = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const day = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const sessionLabel = (session: Climb) =>
+  (session.id.startsWith("manual:") ? day : stamp).format(new Date(session.start));
+
+function Everest() {
+  const [db, setDb] = useState<IDBDatabase>();
+  const [sessions, setSessions] = useState<Climb[]>([]);
+  const [selected, setSelected] = useState("");
+  const [unit, setUnit] = useState<NonNullable<Climb["unit"]>>("meters");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const current = sessions.find((session) => session.id === selected);
+  const logged = sessions.filter((session) => ascent(session) > 0);
+  const total = logged.reduce((sum, session) => sum + ascent(session), 0);
+  const percent = 100 * total / summit;
+  const remaining = logged.length ? Math.max(0, Math.ceil((summit - total) * logged.length / total)) : null;
+
+  useEffect(() => {
+    let active = true;
+    let database: IDBDatabase | undefined;
+    void openLog().then(async (opened) => {
+      database = opened;
+      if (!active) return opened.close();
+      const saved = await accessLog(opened);
+      if (active) {
+        setSessions(saved);
+        setDb(opened);
+      }
+    }).catch(() => { if (active) setNotice("Browser storage is unavailable."); });
+    return () => { active = false; database?.close(); };
+  }, []);
+
+  function choose(session?: Climb) {
+    setSelected(session?.id ?? "");
+    setUnit(session?.unit ?? (session?.flights ? "floors" : "meters"));
+  }
+
+  async function update(action: () => Promise<void>) {
+    setBusy(true);
+    setNotice("");
+    try { await action(); }
+    catch (error) { setNotice(error instanceof Error ? error.message : "Could not save the log."); }
+    finally { setBusy(false); }
+  }
+
+  async function importFile(file: File) {
+    if (!db) return;
+    await update(async () => {
+      const incoming = parseLog(await file.text());
+      setSessions(await accessLog(db, (previous) => mergeLog(previous, incoming.sessions, incoming.backup)));
+      choose();
+      setNotice(incoming.backup ? "Backup merged." : "Workout sessions imported. Select a session to verify its console count.");
+    });
+  }
+
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!db) return;
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    const count = Number(form.get("count"));
+    const metersPerUnit = unit === "meters" ? 1 : Number(form.get("conversion"));
+    const date = new Date(`${form.get("date")}T12:00:00`);
+    const file = form.get("photo");
+    const linkId = String(form.get("link") ?? "");
+    if (!Number.isFinite(count * metersPerUnit) || count <= 0 || metersPerUnit <= 0) {
+      setNotice("Enter a positive console count and conversion.");
+      return;
+    }
+    void update(async () => {
+      let photo = form.has("removePhoto") ? undefined : current?.photo;
+      if (file instanceof File && file.size > 0) {
+        try { photo = await photoData(file); }
+        catch { throw new Error("This photo couldn’t be opened. Try a JPEG or PNG."); }
+      }
+      const manual = current ?? {
+        id: `manual:${crypto.randomUUID()}`, start: date.toISOString(), end: date.toISOString(),
+      };
+      const entry = { ...manual, count, unit, metersPerUnit, photo };
+      const next = await accessLog(db, (previous) => {
+        const linked = previous.find((session) => session.id === linkId && !session.count);
+        const saved = linked ? { ...entry, id: linked.id, start: linked.start, end: linked.end, flights: linked.flights } : entry;
+        return [...previous.filter((session) => session.id !== saved.id && session.id !== manual.id), saved];
+      });
+      setSessions(next);
+      choose();
+      formElement.reset();
+      setNotice("Climb saved.");
+    });
+  }
+
+  function backup() {
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ everestBackup: 1, sessions })], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "everest-backup.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  return (
+    <main className="everest">
+      <header>
+        <a href="/">cloudrouzan.com</a>
+        <a href="/OutworkNate/">Outwork Nate</a>
+      </header>
+      <section className="summit" aria-labelledby="summit-title">
+        <p className="kicker">StairMaster log</p>
+        <h1 id="summit-title">Everest Stair Challenge</h1>
+        <p className="ascent">{number.format(total)} <span>m climbed</span></p>
+        <progress aria-label="Everest progress" max={summit} value={Math.min(total, summit)} />
+        <p className="scale"><span>{number.format(percent)}% climbed</span><span>8,848.86 m summit</span></p>
+        <dl className="stats">
+          <div><dt>Sessions logged</dt><dd>{logged.length}</dd></div>
+          <div><dt>Ascent left</dt><dd>{number.format(Math.max(0, summit - total))} m</dd></div>
+          <div><dt>Est. sessions left</dt><dd>{remaining ?? "—"}</dd></div>
+        </dl>
+      </section>
+
+      <div className="panels">
+        <section className="panel">
+          <h2 id="editor" tabIndex={-1}>{current ? "Edit climb" : "Log a climb"}</h2>
+          <form onSubmit={save} key={selected}>
+            <fieldset disabled={busy || !db}>
+              {current ? <p>{sessionLabel(current)}</p> : <label>Workout date<input type="date" name="date" required /></label>}
+              {current?.flights ? <p>Exported flights: {number.format(current.flights)}. Use the console’s count and units.</p> : null}
+              <div className="fields">
+                <label>Console count<input name="count" type="number" min="0.01" step="any" inputMode="decimal" required defaultValue={current?.count ?? current?.flights} /></label>
+                <label>Unit<select value={unit} onChange={(event) => setUnit(event.target.value as typeof unit)}>
+                  <option value="meters">Vertical meters</option><option value="steps">Steps</option><option value="floors">Floors / flights</option>
+                </select></label>
+              </div>
+              {unit !== "meters" && <label>Meters per {unit === "steps" ? "step" : "floor"}
+                <input key={unit} name="conversion" type="number" min="0.001" step="any" inputMode="decimal" required defaultValue={current?.unit === unit ? current.metersPerUnit : undefined} />
+                <small>Use the conversion for your machine.</small>
+              </label>}
+              {current?.id.startsWith("manual:") && sessions.some((s) => !s.count) && <label>Link to imported workout
+                <select name="link"><option value="">Keep as manual entry</option>
+                  {sessions.filter((s) => !s.count).map((s) => <option key={s.id} value={s.id}>{sessionLabel(s)}</option>)}
+                </select>
+              </label>}
+              <label>Console photo <small>(optional)</small><input name="photo" type="file" accept="image/*" /></label>
+              {current?.photo && <label className="check"><input name="removePhoto" type="checkbox" /> Remove saved photo</label>}
+              <div className="actions">
+                <button type="submit">Save climb</button>
+                {current && <button type="button" className="secondary" onClick={() => choose()}>Cancel</button>}
+              </div>
+            </fieldset>
+          </form>
+          <p role="status">{notice}</p>
+        </section>
+
+        <section className="panel">
+          <h2>Session log</h2>
+          <p>Import <code>everest-sessions.json</code> from the Outwork Export folder, or log a console count by date.</p>
+          <p>Sessions and photos are saved in this browser. Download a backup to keep a copy or move them to another device.</p>
+          <label>Import sessions or restore a backup
+            <input type="file" accept=".json,application/json" disabled={!db || busy} onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (file) void importFile(file);
+            }} />
+          </label>
+          <button className="secondary" onClick={backup} disabled={!sessions.length || busy}>Download backup</button>
+          {sessions.length === 0 && <p>No sessions yet.</p>}
+          <ul className="sessions">
+            {[...sessions].sort((a, b) => Date.parse(b.start) - Date.parse(a.start)).map((session) => (
+              <li key={session.id}>
+                <div>
+                  <strong>{sessionLabel(session)}</strong>
+                  <p>{session.count ? `${number.format(ascent(session))} m · ${number.format(session.count)} ${session.unit}` : "Awaiting console count"}</p>
+                  {session.photo && <details><summary>Console photo</summary><img loading="lazy" src={session.photo} alt="StairMaster console after the session" /></details>}
+                </div>
+                <button className="secondary" disabled={busy} onClick={() => {
+                  choose(session);
+                  document.getElementById("editor")?.focus();
+                }}>{session.count ? "Edit" : "Add count"}</button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      </div>
+    </main>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(<Everest />);
