@@ -14,7 +14,7 @@ const number = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 
 export default function OutworkNate() {
   const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Los_Angeles" }).format(new Date());
-  const [date, setDate] = useState(today);
+  const [date, setDate] = useState(() => Object.keys(workouts).sort().pop() ?? today);
   const [demo, setDemo] = useState(false);
   const [entry, setEntry] = useState<WorkoutSummary | null>(null);
   const reference = demo ? sample : workouts[date];
