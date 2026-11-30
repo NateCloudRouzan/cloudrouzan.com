@@ -81,6 +81,7 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (!url.pathname.startsWith(api)) return env.ASSETS.fetch(request);
+    if (url.hostname !== "cloudrouzan.com") return reply({ error: "Not found" }, 404);
     const issuer = env.WATCHLIST_ACCESS_ISSUER;
     const audience = env.WATCHLIST_ACCESS_AUD;
     const db = env.WATCHLIST_DB;
