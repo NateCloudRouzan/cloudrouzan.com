@@ -31,14 +31,16 @@ struct OutworkExportApp: App {
 }
 
 private struct Day: Encodable {
+    let workoutTypes: [UInt]
     let duration: Double
     let activeCalories: Double?
     let averageHeartRate: Double?
 
-    enum CodingKeys: String, CodingKey { case duration, activeCalories, averageHeartRate }
+    enum CodingKeys: String, CodingKey { case duration, activeCalories, averageHeartRate, workoutTypes }
 
     func encode(to encoder: Encoder) throws {
         var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(workoutTypes, forKey: .workoutTypes)
         try fields.encode(duration, forKey: .duration)
         try fields.encode(activeCalories, forKey: .activeCalories)
         try fields.encode(averageHeartRate, forKey: .averageHeartRate)
@@ -165,7 +167,8 @@ private final class WorkoutExporter: ObservableObject {
                     measuredSeconds += duration
                 }
             }
-            return Day(duration: seconds / 60, activeCalories: completeCalories ? calories : nil,
+            let types = Set(groups.map { $0[0].workoutActivityType.rawValue }).sorted()
+            return Day(workoutTypes: types, duration: seconds / 60, activeCalories: completeCalories ? calories : nil,
                        averageHeartRate: measuredSeconds > 0 ? weightedHeartRate / measuredSeconds : nil)
         }
     }

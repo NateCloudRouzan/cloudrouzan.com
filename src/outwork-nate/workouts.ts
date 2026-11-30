@@ -4,6 +4,7 @@ export type WorkoutSummary = {
   averageHeartRate: number | null;
   activeCalories: number | null;
   duration: number;
+  workoutTypes?: number[];
 };
 
 // Add only the daily workout summaries Nate wants to share publicly.
