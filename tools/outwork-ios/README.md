@@ -65,3 +65,15 @@ Nate's score comes from the site's date-to-calories JSON feed at
 `/OutworkNate/active-calories.json`. The Vite build derives that feed from the
 public daily summaries. The app shows the latest published workout date so
 people can tell if a recently completed Nate workout is still pending release.
+
+The app’s Everest tab refreshes on open and via pull to refresh. HealthKit workout
+background delivery also refreshes the export when iOS wakes the app. The tab shows
+workout duration, active calories, average heart rate and available HealthKit flights.
+Console floors entered in the tab are saved on the device and exported separately
+from HealthKit flights. They are never written back to HealthKit.
+
+The export adds `durationSeconds`, optional `activeCalories` and `averageHeartRate`,
+and optional `consoleFloors`. Older exports still import. On browsers that support
+the directory picker, use **Connect export folder** on Everest and select the
+synced iCloud folder. The open page checks for changes every 15 seconds and on
+focus. Reconnect after a reload. Use file import where the picker is unavailable.

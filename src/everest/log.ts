@@ -1,9 +1,18 @@
-export type Session = { id: string; start: string; end: string; flights?: number };
+export type Session = {
+  id: string;
+  start: string;
+  end: string;
+  flights?: number;
+  durationSeconds?: number;
+  activeCalories?: number;
+  averageHeartRate?: number;
+};
 export type Climb = Session & {
   count?: number;
   unit?: "meters" | "steps" | "floors";
   metersPerUnit?: number;
   photo?: string;
+  evidence?: string[];
 };
 
 export const summit = 8848.86;
@@ -24,10 +33,23 @@ export function parseLog(text: string): { sessions: Climb[]; backup: boolean } {
     ) throw new Error("The file contains an invalid session.");
     const { id, start, end, flights } = item;
     const session: Climb = { id, start, end, flights: positive(flights) ? flights : undefined };
+    if (positive(item.durationSeconds)) session.durationSeconds = item.durationSeconds;
+    if (typeof item.activeCalories === "number" && Number.isFinite(item.activeCalories) && item.activeCalories >= 0) {
+      session.activeCalories = item.activeCalories;
+    }
+    if (positive(item.averageHeartRate)) session.averageHeartRate = item.averageHeartRate;
+    if (backup && Array.isArray(item.evidence)) {
+      session.evidence = item.evidence.filter((photo) => typeof photo === "string" && /^data:image\/jpeg;base64,[a-z0-9+/=]+$/i.test(photo));
+    }
+    const consoleFloors = (item as Climb & { consoleFloors?: number }).consoleFloors;
+    if (!backup && positive(consoleFloors)) {
+      session.count = consoleFloors;
+      session.unit = "floors";
+    }
     if (backup && item.count !== undefined) {
       if (
-        !positive(item.count) || !positive(item.metersPerUnit) ||
-        !Number.isFinite(item.count * item.metersPerUnit) ||
+        !positive(item.count) ||
+        (item.metersPerUnit !== undefined && (!positive(item.metersPerUnit) || !Number.isFinite(item.count * item.metersPerUnit))) ||
         !["meters", "steps", "floors"].includes(item.unit ?? "")
       ) throw new Error("The backup contains an invalid climb.");
       Object.assign(session, { count: item.count, unit: item.unit, metersPerUnit: item.metersPerUnit });
@@ -43,22 +65,30 @@ export function parseLog(text: string): { sessions: Climb[]; backup: boolean } {
 export function mergeLog(previous: Climb[], incoming: Climb[], backup = false): Climb[] {
   const byId = new Map(previous.map((session) => [session.id, session]));
   for (const session of incoming) {
+    function merge(existing: Climb) {
+      if (!backup && session.count && existing.count) {
+        return { ...existing, ...session, count: existing.count, unit: existing.unit };
+      }
+      return { ...existing, ...session };
+    }
     const existing = byId.get(session.id);
     if (existing) {
-      byId.set(session.id, { ...existing, ...session });
+      byId.set(session.id, merge(existing));
       continue;
     }
-    // A manual entry has only a date until the user explicitly links it in the editor.
-    const matches = session.id.startsWith("manual:") ? [] : [...byId.values()].filter((candidate) =>
-      !candidate.id.startsWith("manual:") &&
+    // Date-only entries still need an explicit link. A timed entry can match an imported workout.
+    const matches = session.start === session.end ? [] : [...byId.values()].filter((candidate) =>
+      candidate.start !== candidate.end &&
       Math.abs(Date.parse(candidate.start) - Date.parse(session.start)) <= 60_000 &&
       Math.abs(Date.parse(candidate.end) - Date.parse(session.end)) <= 60_000
     );
     if (matches.length === 1) {
       const match = matches[0];
       byId.delete(match.id);
-      byId.set(session.id, { ...match, ...session, ...(backup && match.count ? {
-        count: match.count, unit: match.unit, metersPerUnit: match.metersPerUnit, photo: match.photo ?? session.photo,
+      const id = session.id.startsWith("manual:") ? match.id : session.id;
+      byId.set(id, { ...merge(match), id, ...(backup && match.count ? {
+        count: match.count, unit: match.unit, metersPerUnit: match.metersPerUnit,
+        photo: match.photo ?? session.photo, evidence: match.evidence ?? session.evidence,
       } : {}) });
     } else {
       byId.set(session.id, session);
