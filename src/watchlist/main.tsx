@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { releases, type Kind, type Plan, type Release } from "./releases";
+import MoviePlanner, { MovieDecision, type MovieChoice } from "./MoviePlanner";
 import "./watchlist.css";
 
 type Entry = {
@@ -16,6 +17,18 @@ type Entry = {
 };
 
 const storageKey = "cloudrouzan.watchlist.v1";
+const decisionsKey = "cloudrouzan.movie-planner.v1";
+
+function readDecisions(): Record<string, MovieChoice> {
+  try {
+    const data = JSON.parse(localStorage.getItem(decisionsKey) ?? "{}");
+    return Object.fromEntries(Object.entries(data).filter(([, value]) =>
+      value === "Theater" || value === "At home" || value === "Skip",
+    )) as Record<string, MovieChoice>;
+  } catch {
+    return {};
+  }
+}
 const services = ["Netflix", "Hulu", "Prime Video", "Disney+", "HBO Max", "Apple TV", "Paramount+", "Peacock"];
 const dateLabel = (date: string) => new Intl.DateTimeFormat("en-US", {
   month: "short", day: "numeric", year: "numeric", timeZone: "UTC",
@@ -32,7 +45,8 @@ function readEntries(): Entry[] {
 
 function App() {
   const [entries, setEntries] = useState(readEntries);
-  const [view, setView] = useState<"Discover" | "My watchlist">("Discover");
+  const [view, setView] = useState<"Movie planner" | "TV trailers" | "My watchlist">("Movie planner");
+  const [decisions, setDecisions] = useState(readDecisions);
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("");
   const [service, setService] = useState("");
@@ -40,7 +54,7 @@ function App() {
   const [plan, setPlan] = useState("");
   const [editing, setEditing] = useState<Entry | null>(null);
   const [bulk, setBulk] = useState(false);
-  const [trailer, setTrailer] = useState<{title: string; video: string} | null>(null);
+  const [trailer, setTrailer] = useState<{title: string; video: string; movieId?: string} | null>(null);
   const [pick, setPick] = useState("");
   const [feedback, setFeedback] = useState("");
   const [storageError, setStorageError] = useState(false);
@@ -50,11 +64,12 @@ function App() {
   useEffect(() => {
     try {
       localStorage.setItem(storageKey, JSON.stringify(entries));
+      localStorage.setItem(decisionsKey, JSON.stringify(decisions));
       setStorageError(false);
     } catch {
       setStorageError(true);
     }
-  }, [entries]);
+  }, [entries, decisions]);
 
   useEffect(() => {
     if (editing || bulk) editorDialog.current?.showModal();
@@ -80,7 +95,12 @@ function App() {
   );
   const selected = eligible.find((entry) => entry.id === pick);
   const usedServices = [...new Set(entries.map((entry) => entry.service).filter(Boolean))].sort();
-  const featured = releases.find((release) => release.date >= today) ?? releases[0];
+  const tvReleases = releases.filter((release) => release.kind === "TV show");
+  const featured = tvReleases.find((release) => release.date >= today) ?? tvReleases[0];
+
+  function chooseMovie(id: string, choice: MovieChoice) {
+    setDecisions((current) => ({ ...current, [id]: choice }));
+  }
 
   function openWatchlist() {
     setView("My watchlist");
@@ -162,7 +182,8 @@ function App() {
       <header>
         <a className="brand" href="/">cloudrouzan<span>.com</span></a>
         <nav aria-label="Watchlist views">
-          <button aria-current={view === "Discover" ? "page" : undefined} onClick={() => { setView("Discover"); setFeedback(""); }}>Discover</button>
+          <button aria-current={view === "Movie planner" ? "page" : undefined} onClick={() => { setView("Movie planner"); setFeedback(""); }}>Movie planner</button>
+          <button aria-current={view === "TV trailers" ? "page" : undefined} onClick={() => { setView("TV trailers"); setFeedback(""); }}>TV trailers</button>
           <button aria-current={view === "My watchlist" ? "page" : undefined} onClick={() => { openWatchlist(); setFeedback(""); }}>My watchlist <span className="count">{entries.filter((entry) => !entry.watched).length}</span></button>
         </nav>
         <button className="primary" onClick={() => { setEditing({ id: "", title: "", kind: "Movie", service: "", plan: "Streaming", watched: false }); setFeedback(""); }}>+ Add title</button>
@@ -171,12 +192,13 @@ function App() {
       <main>
         {storageError && <p role="alert">Browser storage is unavailable. Changes may be lost when you leave.</p>}
         <p className="feedback" role="status">{feedback}</p>
-        {view === "Discover" ? <>
+        {view === "Movie planner" ? <MoviePlanner today={today} dateLabel={dateLabel} decisions={decisions}
+          onChoose={chooseMovie} onTrailer={setTrailer} /> : view === "TV trailers" ? <>
           <section className="hero" aria-labelledby="watchlist-title">
             <img src={`https://i.ytimg.com/vi/${featured.trailer}/maxresdefault.jpg`} alt="" />
             <div className="hero-copy">
-              <h1 id="watchlist-title">Watchlist<span>.</span></h1>
-              <p>Movies, TV shows, and theater plans in one place.</p>
+              <h1 id="watchlist-title">TV trailers<span>.</span></h1>
+              <p>Preview upcoming series and save them to your watchlist.</p>
               <div className="feature">
                 <p className="meta">{featured.date >= today ? "Coming soon" : "Featured trailer"} · {dateLabel(featured.date)}</p>
                 <h2>{featured.title}</h2>
@@ -190,7 +212,7 @@ function App() {
               <span>Curated U.S. releases · <a href="https://www.justwatch.com/us/upcoming" target="_blank" rel="noreferrer">Browse more upcoming releases</a></span>
             </div>
             <div className="release-grid">
-              {[...releases].sort((first, second) => first.date.localeCompare(second.date)).map((release) => (
+              {[...tvReleases].sort((first, second) => first.date.localeCompare(second.date)).map((release) => (
                 <article key={release.title} className="release">
                   <button className="thumbnail" aria-label={`Watch trailer for ${release.title}`} onClick={() => setTrailer({ title: release.title, video: release.trailer })}>
                     <img src={`https://i.ytimg.com/vi/${release.trailer}/hqdefault.jpg`} alt="" />
@@ -278,6 +300,8 @@ function App() {
           <div className="section-heading"><h2 id="trailer-title">{trailer.title}</h2><button onClick={() => trailerDialog.current?.close()}>Close</button></div>
           <iframe title={`Official trailer for ${trailer.title}`} src={`https://www.youtube-nocookie.com/embed/${trailer.video}`} allow="encrypted-media; picture-in-picture" allowFullScreen />
           <a href={`https://www.youtube.com/watch?v=${trailer.video}`} target="_blank" rel="noreferrer">Open on YouTube</a>
+          {trailer.movieId && <MovieDecision title={trailer.title} value={decisions[trailer.movieId]}
+            onChoose={(choice) => chooseMovie(trailer.movieId!, choice)} />}
         </>}
       </dialog>
     </div>

@@ -50,7 +50,7 @@ function App() {
         </div>
         <a className="project-card" href="/Watchlist/">
           <h3>Watchlist</h3>
-          <p>Keep movies and TV in one queue, browse upcoming trailers, and pick what to watch next.</p>
+          <p>Browse upcoming movies by studio or genre, watch trailers, and decide between theaters and home.</p>
           <span>Open Watchlist</span>
         </a>
         <a className="project-card" href="/BarBuddy">
