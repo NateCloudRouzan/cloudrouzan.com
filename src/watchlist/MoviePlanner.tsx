@@ -39,8 +39,9 @@ export default function MoviePlanner({ today, dateLabel, decisions, onChoose, on
       && (!studio || movie.companies.includes(studio)));
   const scheduleTitle = ["Upcoming", studio, genre, "movies"].filter(Boolean).join(" ");
 
-  function card(movie: (typeof movies)[number]) {
-    return <article className="release" key={movie.id}>
+  function renderMovie(movie: (typeof movies)[number]) {
+    const MovieItem = view === "My picks" ? "li" : "article";
+    return <MovieItem className={view === "My picks" ? "pick-row" : "release"} key={movie.id}>
       {view === "Trailers" && movie.video && <button className="thumbnail" aria-label={`Watch trailer for ${movie.title}`} onClick={() => onTrailer({ title: movie.title, video: movie.video!, movieId: movie.id })}>
         <img src={`https://i.ytimg.com/vi/${movie.video}/hqdefault.jpg`} alt="" loading="lazy" />
         <span aria-hidden="true">▶</span>
@@ -60,7 +61,7 @@ export default function MoviePlanner({ today, dateLabel, decisions, onChoose, on
         </div>
         <MovieDecision title={movie.title} value={decisions[movie.id]} onChoose={(choice) => onChoose(movie.id, choice)} />
       </div>
-    </article>;
+    </MovieItem>;
   }
 
   return <section className="planner" aria-labelledby="planner-title">
@@ -93,11 +94,11 @@ export default function MoviePlanner({ today, dateLabel, decisions, onChoose, on
       const picked = ordered.filter((movie) => decisions[movie.id] === choice);
       return <section key={choice} className="planner-results">
         <h2>{choice === "Skip" ? "Skipped" : choice}</h2>
-        {picked.length ? <div className="release-grid">{picked.map(card)}</div> : <p className="empty">No movies here yet.</p>}
+        {picked.length ? <ul className="picks-list" role="list">{picked.map(renderMovie)}</ul> : <p className="empty">No movies here yet.</p>}
       </section>;
     }) : <section className="planner-results">
       <h2>{view === "Trailers" ? "Upcoming trailers" : scheduleTitle}</h2>
-      {visible.length ? <div className="release-grid">{visible.map(card)}</div> : <p className="empty">No upcoming movies match this view.</p>}
+      {visible.length ? <div className="release-grid">{visible.map(renderMovie)}</div> : <p className="empty">No upcoming movies match this view.</p>}
     </section>}
   </section>;
 }
