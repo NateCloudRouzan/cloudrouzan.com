@@ -8,24 +8,33 @@ struct OutworkExportApp: App {
 
     var body: some Scene {
         WindowGroup {
-            Form {
-                Section("Workout export") {
-                    Button("Choose iCloud Drive folder") { exporter.choosingFolder = true }
-                    Button("Allow Health access and export now") {
-                        Task { await exporter.setup() }
-                    }
-                    .disabled(exporter.busy)
-                    Text(exporter.status)
-                }
-                Section {
-                    Text("Exports daily workout summaries and a separate Everest stair-session file from August 10, 2026 onward.")
-                }
-            }
-            .fileImporter(isPresented: $exporter.choosingFolder, allowedContentTypes: [.folder]) { result in
-                do { try exporter.selectFolder(result.get()) }
-                catch { exporter.status = error.localizedDescription }
+            TabView {
+                CalorieChallenge(exporter: exporter)
+                    .tabItem { Label("Challenge", systemImage: "flame") }
+                exportForm
+                    .tabItem { Label("Export", systemImage: "square.and.arrow.up") }
             }
             .task { exporter.observe() }
+        }
+    }
+
+    private var exportForm: some View {
+        Form {
+            Section("Workout export") {
+                Button("Choose iCloud Drive folder") { exporter.choosingFolder = true }
+                Button("Allow Health access and export now") {
+                    Task { await exporter.setup() }
+                }
+                .disabled(exporter.busy)
+                Text(exporter.status)
+            }
+            Section {
+                Text("Exports daily workout summaries and a separate Everest stair-session file from August 10, 2026 onward.")
+            }
+        }
+        .fileImporter(isPresented: $exporter.choosingFolder, allowedContentTypes: [.folder]) { result in
+            do { try exporter.selectFolder(result.get()) }
+            catch { exporter.status = error.localizedDescription }
         }
     }
 }
@@ -125,23 +134,27 @@ private final class WorkoutExporter: ObservableObject {
         } while exportAgain
     }
 
-    private func summaries() async throws -> ([String: Day], EverestExport) {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
-        let start = calendar.date(from: DateComponents(year: 2026, month: 8, day: 10))!
-        let predicate = HKQuery.predicateForSamples(withStart: start, end: Date(), options: .strictStartDate)
+    func challengeCalories(from start: Date, until end: Date) async throws -> (total: Double, missing: Int, count: Int) {
+        guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
+        try await store.requestAuthorization(toShare: [], read: [workoutType, energy])
+        let sessions = try await workoutSessions(from: start, until: end)
+        let calories = sessions.compactMap(activeCalories)
+        return (calories.reduce(0, +), sessions.count - calories.count, sessions.count)
+    }
+
+    private func activeCalories(_ group: [HKWorkout]) -> Double? {
+        group.sorted { $0.duration > $1.duration }.lazy.compactMap {
+            ($0.statistics(for: self.energy)?.sumQuantity() ?? $0.totalEnergyBurned)?.doubleValue(for: .kilocalorie())
+        }.first { $0.isFinite && $0 >= 0 }
+    }
+
+    private func workoutSessions(from start: Date, until end: Date) async throws -> [[HKWorkout]] {
+        let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
         let descriptor = HKSampleQueryDescriptor(predicates: [.workout(predicate)], sortDescriptors: [])
         let workouts = try await descriptor.result(for: store)
-        let bpm = HKUnit.count().unitDivided(by: .minute())
-        let format = DateFormatter()
-        format.calendar = calendar
-        format.locale = Locale(identifier: "en_US_POSIX")
-        format.timeZone = calendar.timeZone
-        format.dateFormat = "yyyy-MM-dd"
-
         // Group near-identical records across sources while preserving separate classes or intervals.
         var sessions: [[HKWorkout]] = []
-        for workout in workouts.filter({ $0.duration > 0 }).sorted(by: { $0.startDate < $1.startDate }) {
+        for workout in workouts.filter({ $0.duration > 0 && $0.startDate >= start && $0.startDate < end }).sorted(by: { $0.startDate < $1.startDate }) {
             if let index = sessions.lastIndex(where: { group in
                 group.contains { candidate in
                     candidate.workoutActivityType == workout.workoutActivityType &&
@@ -155,6 +168,19 @@ private final class WorkoutExporter: ObservableObject {
             }
         }
 
+        return sessions
+    }
+
+    private func summaries() async throws -> ([String: Day], EverestExport) {
+        let start = challengeCalendar.date(from: DateComponents(year: 2026, month: 8, day: 10))!
+        let sessions = try await workoutSessions(from: start, until: Date())
+        let bpm = HKUnit.count().unitDivided(by: .minute())
+        let format = DateFormatter()
+        format.calendar = challengeCalendar
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = challengeCalendar.timeZone
+        format.dateFormat = "yyyy-MM-dd"
+
         let byDay = Dictionary(grouping: sessions) { format.string(from: $0[0].startDate) }
         let days = byDay.mapValues { groups in
             var seconds = 0.0
@@ -166,9 +192,7 @@ private final class WorkoutExporter: ObservableObject {
                 let ordered = group.sorted { $0.duration > $1.duration }
                 let duration = ordered[0].duration
                 seconds += duration
-                if let kcal = ordered.lazy.compactMap({
-                    ($0.statistics(for: self.energy)?.sumQuantity() ?? $0.totalEnergyBurned)?.doubleValue(for: .kilocalorie())
-                }).first {
+                if let kcal = activeCalories(ordered) {
                     calories += kcal
                 } else {
                     completeCalories = false
@@ -230,4 +254,122 @@ private final class WorkoutExporter: ObservableObject {
 private enum ExportError: LocalizedError {
     case folder
     var errorDescription: String? { "Choose an accessible folder in iCloud Drive." }
+}
+
+private let challengeCalendar: Calendar = {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+    return calendar
+}()
+
+private enum ChallengeError: LocalizedError {
+    case healthUnavailable, feedUnavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .healthUnavailable: "Apple Health is unavailable on this device."
+        case .feedUnavailable: "Nate’s published calories are temporarily unavailable."
+        }
+    }
+}
+
+private struct CalorieChallenge: View {
+    @ObservedObject var exporter: WorkoutExporter
+    @StateObject private var model = ChallengeScores()
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    DatePicker("Week ending", selection: $model.endDate, in: ...Date(), displayedComponents: .date)
+                    Text("Seven days · Pacific time")
+                }
+                Section("Active workout calories") {
+                    LabeledContent("You", value: model.yourScore)
+                    LabeledContent("Nate", value: model.nateScore)
+                    if let result = model.result { Text(result) }
+                    if let note = model.note { Text(note).foregroundStyle(.secondary) }
+                }
+                Section {
+                    Button("Compare this week") { Task { await model.compare(using: exporter) } }
+                        .disabled(model.loading)
+                    if model.loading { ProgressView("Loading workout totals") }
+                    Text("Your workouts stay on your iPhone.")
+                }
+            }
+            .environment(\.timeZone, challengeCalendar.timeZone)
+            .navigationTitle("Calorie Challenge")
+            .onChange(of: model.endDate) { _, _ in model.clear() }
+        }
+    }
+}
+
+@MainActor
+private final class ChallengeScores: ObservableObject {
+    @Published var endDate = Date()
+    @Published var loading = false
+    @Published var yourScore = "—"
+    @Published var nateScore = "—"
+    @Published var result: String?
+    @Published var note: String?
+
+    func clear() {
+        yourScore = "—"
+        nateScore = "—"
+        result = nil
+        note = nil
+    }
+
+    func compare(using exporter: WorkoutExporter) async {
+        let selectedDate = endDate
+        let day = challengeCalendar.startOfDay(for: selectedDate)
+        let start = challengeCalendar.date(byAdding: .day, value: -6, to: day)!
+        let end = challengeCalendar.date(byAdding: .day, value: 1, to: day)!
+        clear()
+        loading = true
+        defer { loading = false }
+
+        do {
+            async let published = nateCalories()
+            let yours = try await exporter.challengeCalories(from: start, until: end)
+            let feed = try await published
+            guard selectedDate == endDate else { return }
+            let format = DateFormatter()
+            format.locale = Locale(identifier: "en_US_POSIX")
+            format.calendar = challengeCalendar
+            format.timeZone = challengeCalendar.timeZone
+            format.dateFormat = "yyyy-MM-dd"
+            let first = format.string(from: start)
+            let last = format.string(from: day)
+            let days = feed.filter { $0.key >= first && $0.key <= last }
+            let calories = days.values.compactMap { $0 }
+            let nate = calories.reduce(0, +)
+            yourScore = yours.count == 0 || yours.count == yours.missing ? "Unavailable" : kcal(yours.total)
+            nateScore = calories.isEmpty ? "Unavailable" : kcal(nate)
+            var notes: [String] = []
+            if yours.count == 0 { notes.append("No workouts were visible in Apple Health for this week.") }
+            if yours.missing > 0 { notes.append("Your total excludes \(yours.missing) workouts without calorie data.") }
+            if days.count > calories.count { notes.append("Nate’s total excludes published days with incomplete calorie data.") }
+            if let latest = feed.keys.max() { notes.append("Nate’s latest published workout: \(latest).") }
+            note = notes.joined(separator: " ")
+            if yours.count > yours.missing && !calories.isEmpty {
+                let difference = yours.total.rounded() - nate.rounded()
+                result = difference == 0 ? "Tied on available calories" :
+                    "\(difference > 0 ? "You lead" : "Nate leads") by \(kcal(abs(difference))) on available calories"
+            }
+        } catch {
+            if selectedDate == endDate { note = error.localizedDescription }
+        }
+    }
+
+    private func kcal(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(0))) + " kcal"
+    }
+
+    private func nateCalories() async throws -> [String: Double?] {
+        let url = URL(string: "https://cloudrouzan.com/OutworkNate/active-calories.json")!
+        let (data, response) = try await URLSession.shared.data(from: url)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ChallengeError.feedUnavailable }
+        return try JSONDecoder().decode([String: Double?].self, from: data)
+    }
 }

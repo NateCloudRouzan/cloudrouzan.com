@@ -628,5 +628,13 @@
     "workoutTypes": [
       16
     ]
+  },
+  "2026-11-30": {
+    "duration": 98.7,
+    "activeCalories": 1546.4,
+    "averageHeartRate": 160.9,
+    "workoutTypes": [
+      44
+    ]
   }
 }
