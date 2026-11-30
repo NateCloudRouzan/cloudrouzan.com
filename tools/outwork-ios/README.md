@@ -41,3 +41,15 @@ rate weights each available workout average by duration. Missing workout heart
 rate is excluded from that average, and missing calories for any session make
 that day’s calorie total unavailable. Sessions with the same activity type
 and near-matching start and end times are treated as possible duplicates.
+
+## Private Everest import
+
+The exporter also writes `everest-sessions.json` to the same private iCloud Drive
+folder. Grant Flights Climbed read access when prompted. The file includes Stair
+Climbing and Stairs workout sessions from the same history window as Outwork.
+It uses the exporter's existing duplicate groups. Flight counts come from
+workout statistics when HealthKit provides a positive count.
+
+The shape is `{ "sessions": [{ "id": "<HealthKit UUID>", "start": "<ISO 8601 UTC>", "end": "<ISO 8601 UTC>", "flights": 20 }] }`.
+The `flights` field can be absent. Import this file locally in Everest. Keep it
+outside the repository and the public site bundle.
