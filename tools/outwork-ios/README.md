@@ -53,3 +53,15 @@ workout statistics when HealthKit provides a positive count.
 The shape is `{ "sessions": [{ "id": "<HealthKit UUID>", "start": "<ISO 8601 UTC>", "end": "<ISO 8601 UTC>", "flights": 20 }] }`.
 The `flights` field can be absent. Import this file locally in Everest. Keep it
 outside the repository and the public site bundle.
+
+## Calorie Challenge
+
+In the Challenge tab, select the last day of a seven-day window and tap
+**Compare this week**. The app only requests Workouts and Active Energy for
+this view. It groups duplicate workouts using the same rules as the exporter,
+adds available active calories on-device, and flags missing calorie data.
+
+Nate's score comes from the site's date-to-calories JSON feed at
+`/OutworkNate/active-calories.json`. The Vite build derives that feed from the
+public daily summaries. The app shows the latest published workout date so
+people can tell if a recently completed Nate workout is still pending release.
