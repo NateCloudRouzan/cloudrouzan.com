@@ -1,0 +1,49 @@
+name: Refresh movie release catalog
+
+on:
+  schedule:
+    - cron: "23 8 * * *"
+      timezone: America/Los_Angeles
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: watchlist-release-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - name: Refresh catalog
+        run: node scripts/refresh-watchlist.mjs
+        env:
+          JUSTWATCH_PARTNER_TOKEN: ${{ secrets.JUSTWATCH_PARTNER_TOKEN }}
+      - name: Validate catalog
+        run: |
+          npm ci
+          npm run build
+          npx --no-install tsc --noEmit
+      - name: Propose catalog update
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
+        with:
+          add-paths: src/watchlist/release-feed.json
+          base: main
+          branch: automation/watchlist-refresh
+          delete-branch: true
+          title: Refresh movie release catalog
+          commit-message: Refresh movie release catalog
+          body: |
+            Daily update from the Universal Pictures release calendar and, when configured, the JustWatch U.S. partner feed. Each entry links to its source.
+
+            The build and TypeScript checks passed. Merging publishes the catalog through the existing Cloudflare deployment.

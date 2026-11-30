@@ -14,6 +14,11 @@ function monthLabel(month: string) {
   return releaseMonth.format(new Date(month + "-01T00:00:00Z"));
 }
 
+const providers = [...new Set(movies.flatMap((movie) => [
+  ...(movie.homeDate ? [movie.homeService ?? "Digital"] : []),
+  ...(movie.streaming ?? []).map((release) => release.provider),
+]))].sort();
+
 const views = ["Trailers", "Release schedule", "My picks"] as const;
 
 type Props = {
@@ -38,17 +43,28 @@ export default function MoviePlanner({ today, dateLabel, decisions, onChoose, on
   const [view, setView] = useState<(typeof views)[number]>("Trailers");
   const [genre, setGenre] = useState("");
   const [studio, setStudio] = useState("");
+  const [provider, setProvider] = useState("");
   const [showSkipped, setShowSkipped] = useState(false);
+  const homeReleases = (movie: Movie) => {
+    const releases = [...(movie.streaming ?? [])];
+    if (movie.homeDate) releases.push({ provider: movie.homeService ?? "Digital", date: movie.homeDate });
+    return releases.filter((release, index) => releases.findIndex((item) =>
+      item.provider === release.provider && item.date === release.date) === index)
+      .sort((a, b) => a.date.localeCompare(b.date));
+  };
   const releaseDate = (movie: Movie) => {
+    const home = homeReleases(movie).find((release) =>
+      release.date >= today && (view !== "Release schedule" || !provider || release.provider === provider));
+    if (view === "Release schedule" && provider) return home?.date;
     if (movie.date && movie.date >= today.slice(0, movie.date.length)) return movie.date;
-    if (movie.homeDate && movie.homeDate >= today) return movie.homeDate;
-    return movie.date ?? movie.homeDate;
+    if (home) return home.date;
+    return movie.date ?? movie.homeDate ?? movie.streaming?.[0]?.date;
   };
   const ordered = [...movies].sort((first, second) =>
     (releaseDate(first) ?? "9999").localeCompare(releaseDate(second) ?? "9999"));
   const upcoming = ordered.filter((movie) => {
     const date = releaseDate(movie);
-    return (!date || date >= today.slice(0, date.length))
+    return (date ? date >= today.slice(0, date.length) : view !== "Release schedule" || !provider)
       && (view === "Trailers" || showSkipped || decisions[movie.id] !== "Skip");
   });
   const visible = view === "Trailers"
@@ -69,8 +85,8 @@ export default function MoviePlanner({ today, dateLabel, decisions, onChoose, on
   function renderMovie(movie: Movie) {
     const theatricalDate = !movie.date ? "Date TBD"
       : movie.date.length === 7 ? monthLabel(movie.date) : dateLabel(movie.date);
-    const homeDate = movie.homeDate && dateLabel(movie.homeDate);
-    const homeRelease = homeDate && `${movie.homeService ?? "Digital"} · ${homeDate}`;
+    const homeRelease = homeReleases(movie).map(({ provider: name, date }) =>
+      `${name} · ${dateLabel(date)}`).join(" / ");
     const showHome = view === "My picks" && decisions[movie.id] === "At home";
     const MovieItem = view === "Trailers" ? "article" : "li";
     const MovieTitle = view === "My picks" ? "h3" : "h4";
@@ -82,7 +98,7 @@ export default function MoviePlanner({ today, dateLabel, decisions, onChoose, on
       <div className="release-copy">
         <p className="meta">{showHome ? `At home · ${homeRelease || "Date TBD"}`
           : [
-            (movie.date || !homeDate) && `U.S. theaters · ${theatricalDate}`,
+            (movie.date || !homeRelease) && `U.S. theaters · ${theatricalDate}`,
             homeRelease,
           ].filter(Boolean).join(" / ")}</p>
         <MovieTitle>{movie.title}</MovieTitle>
@@ -90,12 +106,13 @@ export default function MoviePlanner({ today, dateLabel, decisions, onChoose, on
           {movie.companies.map((company) => <StudioName key={company} name={company} />)}
         </div>}
         <p className="meta movie-genres">{movie.genres.join(" · ")}</p>
-        <p className="movie-summary">{movie.summary}</p>
+        {movie.summary && <p className="movie-summary">{movie.summary}</p>}
         <div className="actions">
           {movie.video ? <button onClick={() => onTrailer({ title: movie.title, video: movie.video!, movieId: movie.id })}>Watch trailer</button>
             : movie.studioTrailer ? <a href={movie.studioTrailer} target="_blank" rel="noreferrer">Trailer on {movie.homeService ?? "studio site"}</a>
             : <span className="meta">Trailer unavailable here</span>}
-          {movie.source !== movie.studioTrailer && <a href={movie.source} target="_blank" rel="noreferrer">Release source</a>}
+          {movie.justwatch && <a href={movie.justwatch} target="_blank" rel="noreferrer">JustWatch</a>}
+          {movie.source !== movie.justwatch && movie.source !== movie.studioTrailer && <a href={movie.source} target="_blank" rel="noreferrer">Release source</a>}
         </div>
         <MovieDecision title={movie.title} value={decisions[movie.id]} onChoose={(choice) => onChoose(movie.id, choice)} />
       </div>
@@ -115,6 +132,12 @@ export default function MoviePlanner({ today, dateLabel, decisions, onChoose, on
       {view === "Release schedule" && <label className="check"><input type="checkbox" checked={showSkipped} onChange={(event) => setShowSkipped(event.target.checked)} /> Show skipped movies</label>}
     </div>}
     {view === "Release schedule" && <div className="planner-filters">
+      <label>At-home service
+        <select value={provider} onChange={(event) => setProvider(event.target.value)}>
+          <option value="">All release types</option>
+          {providers.map((name) => <option key={name}>{name}</option>)}
+        </select>
+      </label>
       <fieldset>
         <legend>Genre</legend>
         <div className="actions">

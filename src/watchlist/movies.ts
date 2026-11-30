@@ -1,9 +1,14 @@
+import releaseFeed from "./release-feed.json";
+
 export type Movie = {
   id: string;
   title: string;
   date?: string; // U.S. theatrical date (YYYY-MM-DD) or announced month (YYYY-MM).
   homeDate?: string;
   homeService?: string;
+  streaming?: { provider: string; date: string }[];
+  justwatch?: string;
+  originalYear?: number;
   companies: string[];
   genres: string[];
   summary: string;
@@ -12,7 +17,7 @@ export type Movie = {
   studioTrailer?: string;
 };
 
-export const movies: Movie[] = [
+const curatedMovies: Movie[] = [
   {
     id: "remain",
     title: "Remain",
@@ -266,3 +271,39 @@ export const movies: Movie[] = [
     source: "https://www.neonrated.com/film/clarissa",
   },
 ];
+
+const titleKey = (title: string) => title.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]/g, "");
+const merged = new Map(curatedMovies.map((movie) => [movie.id, movie]));
+const universal: Movie[] = releaseFeed.universal;
+const streaming: Movie[] = releaseFeed.justwatch;
+
+for (const movie of universal) {
+  const existing = [...merged.values()].find((candidate) =>
+    candidate.companies.includes("Universal Pictures") && titleKey(candidate.title) === titleKey(movie.title));
+  if (existing) {
+    merged.set(existing.id, { ...existing, date: movie.date, video: movie.video ?? existing.video });
+  } else {
+    merged.set(movie.id, movie);
+  }
+}
+
+for (const movie of streaming) {
+  const matches = [...merged.values()].filter((candidate) => {
+    const candidateYear = candidate.originalYear
+      ?? Number(candidate.date?.slice(0, 4) ?? candidate.homeDate?.slice(0, 4));
+    return titleKey(candidate.title) === titleKey(movie.title) && candidateYear === movie.originalYear;
+  });
+  const existing = matches.length === 1 ? matches[0] : undefined;
+  if (existing) {
+    merged.set(existing.id, {
+      ...existing,
+      originalYear: movie.originalYear,
+      streaming: movie.streaming,
+      justwatch: movie.source,
+    });
+  } else {
+    merged.set(movie.id, { ...movie, justwatch: movie.source });
+  }
+}
+
+export const movies = [...merged.values()];
