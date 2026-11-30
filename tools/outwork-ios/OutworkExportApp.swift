@@ -18,7 +18,7 @@ struct OutworkExportApp: App {
                     Text(exporter.status)
                 }
                 Section {
-                    Text("Exports daily workout duration, active calories, and average workout heart rate from August 10, 2026 onward.")
+                    Text("Exports daily workout summaries and a separate Everest stair-session file from August 10, 2026 onward.")
                 }
             }
             .fileImporter(isPresented: $exporter.choosingFolder, allowedContentTypes: [.folder]) { result in
@@ -47,6 +47,17 @@ private struct Day: Encodable {
     }
 }
 
+private struct EverestExport: Encodable {
+    struct Session: Encodable {
+        let id: String
+        let start: Date
+        let end: Date
+        let flights: Double?
+    }
+
+    let sessions: [Session]
+}
+
 @MainActor
 private final class WorkoutExporter: ObservableObject {
     @Published var status = "Choose a private folder in iCloud Drive."
@@ -56,6 +67,7 @@ private final class WorkoutExporter: ObservableObject {
     private let workoutType = HKObjectType.workoutType()
     private let heart = HKQuantityType(.heartRate)
     private let energy = HKQuantityType(.activeEnergyBurned)
+    private let flights = HKQuantityType(.flightsClimbed)
     private let folderKey = "outworkExportFolder"
     private var observer: HKObserverQuery?
     private var exportAgain = false
@@ -74,7 +86,7 @@ private final class WorkoutExporter: ObservableObject {
             return
         }
         do {
-            try await store.requestAuthorization(toShare: [], read: [workoutType, heart, energy])
+            try await store.requestAuthorization(toShare: [], read: [workoutType, heart, energy, flights])
             observe()
             await refresh()
             try await store.enableBackgroundDelivery(for: workoutType, frequency: .immediate)
@@ -101,18 +113,19 @@ private final class WorkoutExporter: ObservableObject {
         repeat {
             exportAgain = false
             do {
-                let days = try await summaries()
+                let (days, everest) = try await summaries()
                 guard !days.isEmpty else {
                     status = "No workouts were visible to the app. Check Apple Health permissions."
                     return
                 }
-                try write(days)
+                try write(days, as: "outwork-workouts.json")
+                try write(everest, as: "everest-sessions.json")
                 status = "Exported \(days.count) workout days."
             } catch { status = error.localizedDescription }
         } while exportAgain
     }
 
-    private func summaries() async throws -> [String: Day] {
+    private func summaries() async throws -> ([String: Day], EverestExport) {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
         let start = calendar.date(from: DateComponents(year: 2026, month: 8, day: 10))!
@@ -143,7 +156,7 @@ private final class WorkoutExporter: ObservableObject {
         }
 
         let byDay = Dictionary(grouping: sessions) { format.string(from: $0[0].startDate) }
-        return byDay.mapValues { groups in
+        let days = byDay.mapValues { groups in
             var seconds = 0.0
             var calories = 0.0
             var completeCalories = true
@@ -171,9 +184,25 @@ private final class WorkoutExporter: ObservableObject {
             return Day(workoutTypes: types, duration: seconds / 60, activeCalories: completeCalories ? calories : nil,
                        averageHeartRate: measuredSeconds > 0 ? weightedHeartRate / measuredSeconds : nil)
         }
+        let stairSessions = sessions.compactMap { group -> EverestExport.Session? in
+            let type = group[0].workoutActivityType
+            guard type == .stairClimbing || type == .stairs else { return nil }
+            let ordered = group.sorted {
+                if $0.startDate != $1.startDate { return $0.startDate < $1.startDate }
+                return $0.uuid.uuidString < $1.uuid.uuidString
+            }
+            let workout = ordered[0]
+            guard workout.endDate > workout.startDate else { return nil }
+            let count = ordered.lazy.compactMap {
+                $0.statistics(for: self.flights)?.sumQuantity()?.doubleValue(for: .count())
+            }.first { $0.isFinite && $0 > 0 }
+            return EverestExport.Session(id: workout.uuid.uuidString, start: workout.startDate,
+                                         end: workout.endDate, flights: count)
+        }
+        return (days, EverestExport(sessions: stairSessions))
     }
 
-    private func write(_ days: [String: Day]) throws {
+    private func write<T: Encodable>(_ payload: T, as filename: String) throws {
         guard let bookmark = UserDefaults.standard.data(forKey: folderKey) else { throw ExportError.folder }
         var stale = false
         let folder = try URL(resolvingBookmarkData: bookmark, options: [.withoutUI],
@@ -183,10 +212,11 @@ private final class WorkoutExporter: ObservableObject {
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(days)
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(payload)
         var coordinationError: NSError?
         var writeError: Error?
-        let destination = folder.appendingPathComponent("outwork-workouts.json")
+        let destination = folder.appendingPathComponent(filename)
         NSFileCoordinator().coordinate(writingItemAt: destination, options: .forReplacing,
                                        error: &coordinationError) { url in
             do { try data.write(to: url, options: .atomic) }
