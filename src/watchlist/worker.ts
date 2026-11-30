@@ -22,7 +22,10 @@ function decode(segment: string) {
 }
 
 async function authorized(request: Request, issuer: string, audience: string) {
-  const token = request.headers.get("Cf-Access-Jwt-Assertion") ?? "";
+  // Access also sends its signed application token in the browser session cookie.
+  const token = request.headers.get("Cf-Access-Jwt-Assertion")
+    || request.headers.get("Cookie")?.match(/(?:^|;\s*)CF_Authorization=([^;]+)/)?.[1]
+    || "";
   if (token.length > 12000 || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) return false;
   try {
     const [encodedHeader, encodedClaims, signature] = token.split(".");
