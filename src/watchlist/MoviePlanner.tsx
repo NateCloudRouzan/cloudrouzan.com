@@ -70,6 +70,7 @@ export default function MoviePlanner({ today, dateLabel, decisions, onChoose, on
     const theatricalDate = !movie.date ? "Date TBD"
       : movie.date.length === 7 ? monthLabel(movie.date) : dateLabel(movie.date);
     const homeDate = movie.homeDate && dateLabel(movie.homeDate);
+    const homeRelease = homeDate && `${movie.homeService ?? "Digital"} · ${homeDate}`;
     const showHome = view === "My picks" && decisions[movie.id] === "At home";
     const MovieItem = view === "Trailers" ? "article" : "li";
     const MovieTitle = view === "My picks" ? "h3" : "h4";
@@ -79,20 +80,20 @@ export default function MoviePlanner({ today, dateLabel, decisions, onChoose, on
         <span aria-hidden="true">▶</span>
       </button>}
       <div className="release-copy">
-        <p className="meta">{showHome ? `At home · ${homeDate || "Date TBD"}`
+        <p className="meta">{showHome ? `At home · ${homeRelease || "Date TBD"}`
           : [
             (movie.date || !homeDate) && `U.S. theaters · ${theatricalDate}`,
-            homeDate && `Digital · ${homeDate}`,
+            homeRelease,
           ].filter(Boolean).join(" / ")}</p>
         <MovieTitle>{movie.title}</MovieTitle>
-        <div className="meta movie-companies">
+        {movie.companies.length > 0 && <div className="meta movie-companies">
           {movie.companies.map((company) => <StudioName key={company} name={company} />)}
-        </div>
+        </div>}
         <p className="meta movie-genres">{movie.genres.join(" · ")}</p>
         <p className="movie-summary">{movie.summary}</p>
         <div className="actions">
           {movie.video ? <button onClick={() => onTrailer({ title: movie.title, video: movie.video!, movieId: movie.id })}>Watch trailer</button>
-            : movie.studioTrailer ? <a href={movie.studioTrailer} target="_blank" rel="noreferrer">Trailer on studio site</a>
+            : movie.studioTrailer ? <a href={movie.studioTrailer} target="_blank" rel="noreferrer">Trailer on {movie.homeService ?? "studio site"}</a>
             : <span className="meta">Trailer unavailable here</span>}
           {movie.source !== movie.studioTrailer && <a href={movie.source} target="_blank" rel="noreferrer">Release source</a>}
         </div>
