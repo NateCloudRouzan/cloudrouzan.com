@@ -119,3 +119,24 @@ iframe { width: 100%; border: 0; aspect-ratio: 16 / 9; margin-bottom: .7rem; }
 @media (max-width: 420px) {
   header nav { flex-wrap: wrap; }
 }
+
+.picks-list { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+.pick-row { border-bottom: 1px solid var(--line); }
+.pick-row .release-copy { padding: 1rem 0; }
+.pick-row .movie-summary { max-width: 65ch; }
+.pick-row .actions { margin-top: .7rem; }
+
+@media (min-width: 701px) {
+  .pick-row .release-copy {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 1.25rem;
+  }
+  .pick-row .release-copy > * { grid-column: 1; }
+  .pick-row .release-copy > .decision {
+    grid-column: 2;
+    grid-row: 1 / span 5;
+    align-self: center;
+    margin-top: 0;
+  }
+}
