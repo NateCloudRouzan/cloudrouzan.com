@@ -3,6 +3,7 @@ export type Movie = {
   title: string;
   date?: string; // U.S. theatrical date (YYYY-MM-DD) or announced month (YYYY-MM).
   homeDate?: string;
+  homeService?: string;
   companies: string[];
   genres: string[];
   summary: string;
@@ -12,6 +13,27 @@ export type Movie = {
 };
 
 export const movies: Movie[] = [
+  {
+    id: "remain",
+    title: "Remain",
+    date: "2027-02-05",
+    companies: ["Warner Bros.", "Blinding Edge Pictures"],
+    genres: ["Romance", "Thriller"],
+    summary: "An architect takes on a project in a coastal town and meets a woman connected to a deadly mystery.",
+    source: "https://www.remainthemovie.com/",
+    video: "Fso81Ypg9T4",
+  },
+  {
+    id: "by-any-means",
+    title: "By Any Means",
+    homeDate: "2026-12-03",
+    homeService: "Paramount+",
+    companies: [],
+    genres: ["Crime", "Thriller"],
+    summary: "Mark Wahlberg and Yahya Abdul-Mateen II star in this historical crime thriller.",
+    source: "https://www.paramountplus.com/sneak-peak/new-movies-on-paramount-this-month",
+    studioTrailer: "https://www.paramountplus.com/movies/video/ALVE01M5FZ4WCJET3TQ42BMEZYM2TY/",
+  },
   {
     id: "the-caged",
     title: "The Caged",
