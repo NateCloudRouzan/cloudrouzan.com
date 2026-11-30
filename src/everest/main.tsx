@@ -9,6 +9,44 @@ const day = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 const sessionLabel = (session: Climb) =>
   (session.id.startsWith("manual:") ? day : stamp).format(new Date(session.start));
 
+function Mountain({ percent }: { percent: number }) {
+  const progress = Math.max(0, Math.min(100, percent));
+  // Each waypoint climbs the same vertical distance.
+  const route = [19, 38, 36, 55, 52, 64, 63];
+  const position = progress / 100 * (route.length - 1);
+  const segment = Math.min(Math.floor(position), route.length - 2);
+  const x = route[segment] + (route[segment + 1] - route[segment]) * (position - segment);
+
+  return (
+    <div className="mountain" aria-hidden="true">
+      <div className="mountain-far" />
+      <div className="mountain-face">
+        <div className="mountain-shadow" />
+        <div className="mountain-snow" />
+      </div>
+      <div className="mountain-foreground" />
+      <div className="mountain-route">
+        {route.slice(1).map((end, index) => {
+          const start = route[index];
+          const steps = 14;
+          return (
+            <div key={index}>
+              {Array.from({ length: steps }, (_, step) => (
+                <i key={step} style={{
+                  left: `${start + (end - start) * step / steps}%`,
+                  bottom: `${100 * (index + step / steps) / (route.length - 1)}%`,
+                }} />
+              ))}
+            </div>
+          );
+        })}
+        <span className="mountain-flag">⚑</span>
+        <span className="mountain-marker" style={{ left: `${x}%`, bottom: `${progress}%` }} />
+      </div>
+    </div>
+  );
+}
+
 function Everest() {
   const [db, setDb] = useState<IDBDatabase>();
   const [sessions, setSessions] = useState<Climb[]>([]);
@@ -115,7 +153,7 @@ function Everest() {
         <p className="kicker">StairMaster log</p>
         <h1 id="summit-title">Everest Stair Challenge</h1>
         <p className="ascent">{number.format(total)} <span>m climbed</span></p>
-        <progress aria-label="Everest progress" max={summit} value={Math.min(total, summit)} />
+        <Mountain percent={percent} />
         <p className="scale"><span>{number.format(percent)}% climbed</span><span>8,848.86 m summit</span></p>
         <dl className="stats">
           <div><dt>Sessions logged</dt><dd>{logged.length}</dd></div>

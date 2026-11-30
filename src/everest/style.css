@@ -16,7 +16,51 @@ h1 { font-size: clamp(2.2rem, 6vw, 4.75rem); letter-spacing: -.05em; line-height
 h2 { margin-top: 0; }
 .ascent { font-size: clamp(2rem, 5vw, 3.5rem); font-weight: 700; margin: 0 0 .6rem; font-variant-numeric: tabular-nums; }
 .ascent span { font-size: 1rem; font-weight: 500; }
-progress { display: block; width: 100%; height: 1rem; accent-color: #a7ead7; }
+.mountain {
+  position: relative;
+  isolation: isolate;
+  height: clamp(12rem, 40vw, 23rem);
+  overflow: hidden;
+  border: 1px solid #43626b;
+  border-radius: .8rem;
+  background: radial-gradient(ellipse at 67% 8%, #6a949e, #2c515e 65%, #203d48);
+}
+.mountain-far, .mountain-face, .mountain-shadow, .mountain-snow, .mountain-foreground {
+  position: absolute;
+  inset: 0;
+}
+.mountain-far {
+  background: #53727d;
+  clip-path: polygon(0 75%, 12% 53%, 20% 59%, 31% 40%, 39% 54%, 53% 37%, 72% 55%, 85% 37%, 95% 54%, 100% 50%, 100% 100%, 0 100%);
+}
+.mountain-face {
+  background: linear-gradient(145deg, #8ca7af 20%, #506e7d 65%, #304c59);
+  clip-path: polygon(0 100%, 11% 88%, 21% 76%, 30% 68%, 39% 48%, 44% 43%, 53% 27%, 58% 23%, 63% 14%, 68% 29%, 75% 40%, 82% 61%, 89% 71%, 100% 84%, 100% 100%);
+}
+.mountain-shadow {
+  background: #2c4d5e;
+  clip-path: polygon(63% 14%, 70% 42%, 68% 51%, 78% 64%, 77% 73%, 93% 100%, 100% 100%, 100% 14%);
+}
+.mountain-snow {
+  background: linear-gradient(150deg, #f0f8f8 39%, #97b4c2 66%);
+  clip-path: polygon(39% 48%, 44% 43%, 53% 27%, 58% 23%, 63% 14%, 68% 29%, 75% 40%, 80% 55%, 71% 47%, 69% 53%, 64% 38%, 61% 46%, 58% 35%, 50% 49%, 49% 42%);
+}
+.mountain-foreground {
+  background: #213d48;
+  clip-path: polygon(0 93%, 12% 90%, 26% 94%, 40% 97%, 52% 94%, 65% 98%, 78% 91%, 87% 92%, 100% 87%, 100% 100%, 0 100%);
+}
+.mountain-route { position: absolute; inset: 14% 0 9%; }
+.mountain-route i, .mountain-marker { position: absolute; translate: -50% 50%; border-radius: 50%; }
+.mountain-route i { width: 2px; height: 2px; background: #e6f7f3; opacity: .7; }
+.mountain-marker {
+  width: .9rem;
+  height: .9rem;
+  background: #bafbe3;
+  border: 2px solid #143a35;
+  box-shadow: 0 0 0 2px #eafff7;
+}
+.mountain-flag { position: absolute; left: 63%; bottom: 100%; color: #fff; font-size: 1.35rem; line-height: 1; }
+
 .scale, .stats { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; justify-content: space-between; }
 .stats { border-top: 1px solid #496269; margin: 1.5rem 0 0; padding-top: 1rem; justify-content: flex-start; }
 dt, small { color: #c0d5d6; font-size: .875rem; }
