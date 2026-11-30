@@ -12,5 +12,9 @@
     "database_name": "watchlist-household",
     "database_id": "8e70f2aa-52d4-4500-8193-8ba251283c4f"
   }],
+  "vars": {
+    "WATCHLIST_ACCESS_ISSUER": "https://blue-dream-ef2c.cloudflareaccess.com",
+    "WATCHLIST_ACCESS_AUD": "f62cccb4ff074563c402b92fd83bf461f77cecba228ffe82c9ad221d7f773c91"
+  },
   "previews": {}
 }
