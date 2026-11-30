@@ -39,7 +39,7 @@ async function authorized(request: Request, issuer: string, audience: string) {
       || (claims.nbf !== undefined && (typeof claims.nbf !== "number" || claims.nbf > now))
       || typeof claims.email !== "string" || !claims.email) return false;
 
-    const response = await fetch(issuer + "/cdn-cgi/access/certs", { redirect: "error" });
+    const response = await fetch(issuer + "/cdn-cgi/access/certs", { redirect: "manual" });
     if (!response.ok) return false;
     const document = await response.json() as { keys: (JsonWebKey & { kid: string })[] };
     const jwk = document.keys.find((key) => key.kid === kid && key.kty === "RSA");
