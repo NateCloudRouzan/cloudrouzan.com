@@ -1,0 +1,387 @@
+{
+  "2026-08-10": {
+    "duration": 71.3,
+    "activeCalories": 620.2,
+    "averageHeartRate": 136.3
+  },
+  "2026-08-11": {
+    "duration": 80,
+    "activeCalories": 721.9,
+    "averageHeartRate": 139.4
+  },
+  "2026-08-12": {
+    "duration": 30.7,
+    "activeCalories": 403.7,
+    "averageHeartRate": 149.4
+  },
+  "2026-08-13": {
+    "duration": 67.8,
+    "activeCalories": 574.5,
+    "averageHeartRate": 144.3
+  },
+  "2026-08-14": {
+    "duration": 61.2,
+    "activeCalories": 561.7,
+    "averageHeartRate": 138.4
+  },
+  "2026-08-17": {
+    "duration": 52.6,
+    "activeCalories": 536.6,
+    "averageHeartRate": 143.9
+  },
+  "2026-08-18": {
+    "duration": 40.7,
+    "activeCalories": 320.2,
+    "averageHeartRate": 145.6
+  },
+  "2026-08-19": {
+    "duration": 76.2,
+    "activeCalories": 643.7,
+    "averageHeartRate": 145.6
+  },
+  "2026-08-20": {
+    "duration": 45.2,
+    "activeCalories": 459.7,
+    "averageHeartRate": 150.5
+  },
+  "2026-08-21": {
+    "duration": 76,
+    "activeCalories": 689.1,
+    "averageHeartRate": 144.4
+  },
+  "2026-08-24": {
+    "duration": 58.7,
+    "activeCalories": 619.5,
+    "averageHeartRate": 143.4
+  },
+  "2026-08-25": {
+    "duration": 64.1,
+    "activeCalories": 536.3,
+    "averageHeartRate": 135.6
+  },
+  "2026-08-26": {
+    "duration": 30.1,
+    "activeCalories": 194.3,
+    "averageHeartRate": 111
+  },
+  "2026-08-27": {
+    "duration": 45.3,
+    "activeCalories": 739,
+    "averageHeartRate": 162
+  },
+  "2026-08-28": {
+    "duration": 112.5,
+    "activeCalories": 1099.6,
+    "averageHeartRate": 149.3
+  },
+  "2026-08-31": {
+    "duration": 94.1,
+    "activeCalories": 1073.5,
+    "averageHeartRate": 161.3
+  },
+  "2026-09-01": {
+    "duration": 45.7,
+    "activeCalories": 581,
+    "averageHeartRate": 138.4
+  },
+  "2026-09-02": {
+    "duration": 35,
+    "activeCalories": 535.1,
+    "averageHeartRate": 157.5
+  },
+  "2026-09-03": {
+    "duration": 48.7,
+    "activeCalories": 891,
+    "averageHeartRate": 179.2
+  },
+  "2026-09-04": {
+    "duration": 30.5,
+    "activeCalories": 407.5,
+    "averageHeartRate": 150.5
+  },
+  "2026-09-07": {
+    "duration": 45.3,
+    "activeCalories": 629.8,
+    "averageHeartRate": 145
+  },
+  "2026-09-08": {
+    "duration": 98.5,
+    "activeCalories": 1082.4,
+    "averageHeartRate": 154.8
+  },
+  "2026-09-09": {
+    "duration": 46.7,
+    "activeCalories": 771.3,
+    "averageHeartRate": 165.2
+  },
+  "2026-09-10": {
+    "duration": 97.1,
+    "activeCalories": 991.2,
+    "averageHeartRate": 158.2
+  },
+  "2026-09-11": {
+    "duration": 85.8,
+    "activeCalories": 1096.8,
+    "averageHeartRate": 141.4
+  },
+  "2026-09-14": {
+    "duration": 76.2,
+    "activeCalories": 926.9,
+    "averageHeartRate": 136.3
+  },
+  "2026-09-15": {
+    "duration": 95.3,
+    "activeCalories": 1109.7,
+    "averageHeartRate": 157.1
+  },
+  "2026-09-16": {
+    "duration": 45.4,
+    "activeCalories": 777.6,
+    "averageHeartRate": 170.5
+  },
+  "2026-09-17": {
+    "duration": 40.2,
+    "activeCalories": 434.1,
+    "averageHeartRate": 128.6
+  },
+  "2026-09-18": {
+    "duration": 30.1,
+    "activeCalories": 312.1,
+    "averageHeartRate": 144.6
+  },
+  "2026-09-21": {
+    "duration": 92.5,
+    "activeCalories": 1131.5,
+    "averageHeartRate": 166.3
+  },
+  "2026-09-22": {
+    "duration": 43.4,
+    "activeCalories": 566,
+    "averageHeartRate": 151.4
+  },
+  "2026-09-23": {
+    "duration": 41.7,
+    "activeCalories": 706,
+    "averageHeartRate": 171.8
+  },
+  "2026-09-24": {
+    "duration": 51.4,
+    "activeCalories": 544.6,
+    "averageHeartRate": 132.8
+  },
+  "2026-09-25": {
+    "duration": 42.3,
+    "activeCalories": 488.2,
+    "averageHeartRate": 134
+  },
+  "2026-09-28": {
+    "duration": 44.5,
+    "activeCalories": 733,
+    "averageHeartRate": 167.6
+  },
+  "2026-09-29": {
+    "duration": 43.5,
+    "activeCalories": 513.1,
+    "averageHeartRate": 136.2
+  },
+  "2026-09-30": {
+    "duration": 92,
+    "activeCalories": 1005.2,
+    "averageHeartRate": 171.2
+  },
+  "2026-10-01": {
+    "duration": 58.4,
+    "activeCalories": 758.3,
+    "averageHeartRate": 145.6
+  },
+  "2026-10-02": {
+    "duration": 48.6,
+    "activeCalories": 638.2,
+    "averageHeartRate": 154.6
+  },
+  "2026-10-05": {
+    "duration": 90.6,
+    "activeCalories": 1119.6,
+    "averageHeartRate": 169.1
+  },
+  "2026-10-06": {
+    "duration": 54.2,
+    "activeCalories": 725.4,
+    "averageHeartRate": 143.1
+  },
+  "2026-10-07": {
+    "duration": 46.9,
+    "activeCalories": 803.2,
+    "averageHeartRate": 169.2
+  },
+  "2026-10-08": {
+    "duration": 48.7,
+    "activeCalories": 525.1,
+    "averageHeartRate": 146.2
+  },
+  "2026-10-09": {
+    "duration": 61.1,
+    "activeCalories": 840.6,
+    "averageHeartRate": 161.6
+  },
+  "2026-10-12": {
+    "duration": 108.9,
+    "activeCalories": 1206.9,
+    "averageHeartRate": 159.4
+  },
+  "2026-10-13": {
+    "duration": 62.4,
+    "activeCalories": 891.2,
+    "averageHeartRate": 150.1
+  },
+  "2026-10-14": {
+    "duration": 46.3,
+    "activeCalories": 802.4,
+    "averageHeartRate": 171.5
+  },
+  "2026-10-15": {
+    "duration": 74.1,
+    "activeCalories": 939.3,
+    "averageHeartRate": 145.2
+  },
+  "2026-10-16": {
+    "duration": 72.6,
+    "activeCalories": 710.8,
+    "averageHeartRate": 133.7
+  },
+  "2026-10-19": {
+    "duration": 90.2,
+    "activeCalories": 1117,
+    "averageHeartRate": 166.8
+  },
+  "2026-10-20": {
+    "duration": 61.1,
+    "activeCalories": 1003.9,
+    "averageHeartRate": 167.4
+  },
+  "2026-10-21": {
+    "duration": 74.7,
+    "activeCalories": 938.8,
+    "averageHeartRate": 151.6
+  },
+  "2026-10-22": {
+    "duration": 63.1,
+    "activeCalories": 1051.3,
+    "averageHeartRate": 169.6
+  },
+  "2026-10-23": {
+    "duration": 60.9,
+    "activeCalories": 666.4,
+    "averageHeartRate": 130.7
+  },
+  "2026-10-26": {
+    "duration": 88.4,
+    "activeCalories": 1169.2,
+    "averageHeartRate": 168.7
+  },
+  "2026-10-27": {
+    "duration": 62.4,
+    "activeCalories": 966.7,
+    "averageHeartRate": 161.6
+  },
+  "2026-10-28": {
+    "duration": 72.1,
+    "activeCalories": 864.8,
+    "averageHeartRate": 144.5
+  },
+  "2026-10-29": {
+    "duration": 62.7,
+    "activeCalories": 1012.4,
+    "averageHeartRate": 168.1
+  },
+  "2026-10-30": {
+    "duration": 75.2,
+    "activeCalories": 1008.5,
+    "averageHeartRate": 147.9
+  },
+  "2026-11-02": {
+    "duration": 87.8,
+    "activeCalories": 1188.6,
+    "averageHeartRate": 168.2
+  },
+  "2026-11-03": {
+    "duration": 69.7,
+    "activeCalories": 1068.7,
+    "averageHeartRate": 162.4
+  },
+  "2026-11-04": {
+    "duration": 86,
+    "activeCalories": 1073.2,
+    "averageHeartRate": 151.5
+  },
+  "2026-11-05": {
+    "duration": 61.8,
+    "activeCalories": 1016.1,
+    "averageHeartRate": 170.8
+  },
+  "2026-11-06": {
+    "duration": 64.1,
+    "activeCalories": 829.8,
+    "averageHeartRate": 145.9
+  },
+  "2026-11-09": {
+    "duration": 88.2,
+    "activeCalories": 1122.1,
+    "averageHeartRate": 166.1
+  },
+  "2026-11-10": {
+    "duration": 81,
+    "activeCalories": 1215.4,
+    "averageHeartRate": 158.6
+  },
+  "2026-11-12": {
+    "duration": 100.1,
+    "activeCalories": 1076.3,
+    "averageHeartRate": 135.3
+  },
+  "2026-11-13": {
+    "duration": 78.8,
+    "activeCalories": 1218.3,
+    "averageHeartRate": 163.3
+  },
+  "2026-11-16": {
+    "duration": 98.6,
+    "activeCalories": 1189.1,
+    "averageHeartRate": 168.8
+  },
+  "2026-11-17": {
+    "duration": 80.3,
+    "activeCalories": 1188.8,
+    "averageHeartRate": 159.3
+  },
+  "2026-11-18": {
+    "duration": 92.4,
+    "activeCalories": 1131,
+    "averageHeartRate": 148.5
+  },
+  "2026-11-19": {
+    "duration": 71,
+    "activeCalories": 1036.3,
+    "averageHeartRate": 158.2
+  },
+  "2026-11-20": {
+    "duration": 89,
+    "activeCalories": 1080.1,
+    "averageHeartRate": 139.4
+  },
+  "2026-11-23": {
+    "duration": 91.1,
+    "activeCalories": 1198.6,
+    "averageHeartRate": 170.7
+  },
+  "2026-11-24": {
+    "duration": 79.9,
+    "activeCalories": 1178.8,
+    "averageHeartRate": 158.2
+  },
+  "2026-11-25": {
+    "duration": 61.2,
+    "activeCalories": 742.9,
+    "averageHeartRate": 139.9
+  }
+}
