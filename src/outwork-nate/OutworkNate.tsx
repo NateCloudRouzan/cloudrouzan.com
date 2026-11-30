@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { workouts, type WorkoutSummary } from "./workouts";
 import "./outwork-nate.css";
+import { workoutTypeLabels } from "./workout-types";
 
 const firstDate = "2026-08-10";
 const metrics = [
@@ -9,7 +10,7 @@ const metrics = [
   { key: "duration", label: "Workout duration", unit: "min", min: 0.1 },
 ] as const;
 
-const sample: WorkoutSummary = { averageHeartRate: 142, activeCalories: 380, duration: 45 };
+const sample: WorkoutSummary = { averageHeartRate: 142, activeCalories: 380, duration: 45, workoutTypes: [37] };
 const number = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 
 export default function OutworkNate() {
@@ -18,6 +19,7 @@ export default function OutworkNate() {
   const [demo, setDemo] = useState(false);
   const [entry, setEntry] = useState<WorkoutSummary | null>(null);
   const reference = demo ? sample : workouts[date];
+  const types = reference?.workoutTypes?.map((id) => workoutTypeLabels[id] ?? "Other");
 
   function compare(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -63,6 +65,7 @@ export default function OutworkNate() {
         <section className="outwork-panel" aria-live="polite">
           <h2>{demo ? "Sample workout" : "Nate’s workouts"}</h2>
           {demo && <p>Illustrative numbers for trying the comparison.</p>}
+          {reference && <p>Workout types · {types ? [...new Set(types)].join(", ") : "Unavailable"}</p>}
           {reference ? (
             <dl>
               {metrics.map(({ key, label, unit }) => {

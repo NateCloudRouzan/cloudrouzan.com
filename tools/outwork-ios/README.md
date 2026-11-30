@@ -35,6 +35,7 @@ Review the first import before committing or deploying it. A macOS LaunchAgent
 can run the second command on a daily schedule once the file path and the live
 export have been verified. The importer does not commit or deploy changes.
 
+The export lists the distinct HealthKit workout types for each day.
 Days use Pacific time. Calories and duration are workout totals. Daily heart
 rate weights each available workout average by duration. Missing workout heart
 rate is excluded from that average, and missing calories for any session make

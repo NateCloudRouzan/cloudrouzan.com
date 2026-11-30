@@ -23,10 +23,16 @@ const summaries = Object.fromEntries(Object.entries(source).sort(([a], [b]) => a
       new Date(date).toISOString().slice(0, 10) !== date || date < "2026-08-10" || date > currentDate) {
     throw new Error("Invalid workout date.");
   }
+  const types = day.workoutTypes;
+  if (types !== undefined && (!Array.isArray(types) || types.length === 0 ||
+      types.some((id) => !Number.isSafeInteger(id) || id <= 0))) {
+    throw new Error("Invalid workout types.");
+  }
   return [date, {
     duration: validateMetric(day.duration, 0.05),
     activeCalories: validateMetric(day.activeCalories, 0, true),
     averageHeartRate: validateMetric(day.averageHeartRate, 1, true),
+    ...(types && { workoutTypes: [...new Set(types)].sort((a, b) => a - b) }),
   }];
 }));
 
