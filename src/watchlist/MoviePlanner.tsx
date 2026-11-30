@@ -5,6 +5,9 @@ export type MovieChoice = "Theater" | "At home" | "Skip";
 const choices: MovieChoice[] = ["Theater", "At home", "Skip"];
 const genres = [...new Set(movies.flatMap((movie) => movie.genres))].sort();
 const studios = [...new Set(movies.flatMap((movie) => movie.companies))].sort();
+const releaseMonth = new Intl.DateTimeFormat("en-US", {
+  month: "long", year: "numeric", timeZone: "UTC",
+});
 const views = ["Trailers", "Release schedule", "My picks"] as const;
 
 type Props = {
@@ -30,8 +33,9 @@ export default function MoviePlanner({ today, dateLabel, decisions, onChoose, on
   const [genre, setGenre] = useState("");
   const [studio, setStudio] = useState("");
   const [showSkipped, setShowSkipped] = useState(false);
-  const ordered = [...movies].sort((first, second) => first.date.localeCompare(second.date));
-  const upcoming = ordered.filter((movie) => movie.date >= today
+  const ordered = [...movies].sort((first, second) =>
+    (first.date ?? "9999").localeCompare(second.date ?? "9999"));
+  const upcoming = ordered.filter((movie) => (!movie.date || movie.date >= today.slice(0, movie.date.length))
     && (showSkipped || decisions[movie.id] !== "Skip"));
   const visible = view === "Trailers"
     ? upcoming.filter((movie) => movie.video || movie.studioTrailer)
@@ -40,6 +44,9 @@ export default function MoviePlanner({ today, dateLabel, decisions, onChoose, on
   const scheduleTitle = ["Upcoming", studio, genre, "movies"].filter(Boolean).join(" ");
 
   function renderMovie(movie: (typeof movies)[number]) {
+    const theatricalDate = !movie.date ? "Date TBD"
+      : movie.date.length === 7 ? releaseMonth.format(new Date(movie.date + "-01T00:00:00Z"))
+      : dateLabel(movie.date);
     const MovieItem = view === "My picks" ? "li" : "article";
     return <MovieItem className={view === "My picks" ? "pick-row" : "release"} key={movie.id}>
       {view === "Trailers" && movie.video && <button className="thumbnail" aria-label={`Watch trailer for ${movie.title}`} onClick={() => onTrailer({ title: movie.title, video: movie.video!, movieId: movie.id })}>
@@ -49,7 +56,7 @@ export default function MoviePlanner({ today, dateLabel, decisions, onChoose, on
       <div className="release-copy">
         <p className="meta">{view === "My picks" && decisions[movie.id] === "At home"
           ? `At home · ${movie.homeDate ? dateLabel(movie.homeDate) : "Date TBD"}`
-          : `U.S. theaters · ${dateLabel(movie.date)}`}</p>
+          : `U.S. theaters · ${theatricalDate}`}</p>
         <h3>{movie.title}</h3>
         <p className="meta">{movie.companies.join(" · ")} / {movie.genres.join(" · ")}</p>
         <p className="movie-summary">{movie.summary}</p>
