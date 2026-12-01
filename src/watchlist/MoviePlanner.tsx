@@ -9,7 +9,9 @@ const genres = [...new Set(movies.flatMap((movie) => movie.genres))].sort();
 // Keep these distributors selectable between release announcements.
 const studios = [...new Set([
   "Independent Film Company",
+  "Magnet Releasing",
   "RLJE Films",
+  "Well Go USA",
   ...movies.flatMap((movie) => movie.companies),
 ])].sort();
 const releaseMonth = new Intl.DateTimeFormat("en-US", {
