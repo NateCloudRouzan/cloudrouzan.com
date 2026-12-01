@@ -11,6 +11,8 @@ type PublishedWorkout = {
   averageHeartRate?: number;
   floors?: number;
 };
+const feetPerFloor = 10;
+const metersPerFoot = 0.3048;
 const published: PublishedWorkout[] = publishedData;
 const pacificDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Los_Angeles" });
 const publicDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
@@ -120,15 +122,20 @@ function Everest() {
     };
   }, [db, folder]);
   const current = sessions.find((session) => session.id === selected);
-  const hasPublishedMatch = (session: Climb) => session.durationSeconds !== undefined && published.some((workout) =>
-    workout.date === pacificDate.format(new Date(session.start)) &&
-    Math.abs(workout.durationSeconds - session.durationSeconds!) <= 2
-  );
-  const workoutsInLog = published.length + sessions.filter((session) => !hasPublishedMatch(session)).length;
-  const logged = sessions.filter((session) => ascent(session) > 0);
-  const total = logged.reduce((sum, session) => sum + ascent(session), 0);
+  const localOnly = sessions.filter((session) => !published.some((workout) => {
+    if (workout.date !== pacificDate.format(new Date(session.start))) return false;
+    const duration = session.durationSeconds;
+    if (duration !== undefined) return Math.abs(workout.durationSeconds - duration) <= 2;
+    return session.unit === "floors" && session.count === workout.floors;
+  }));
+  const workoutsInLog = published.length + localOnly.length;
+  const measured = [
+    ...published.map((workout) => (workout.floors ?? 0) * feetPerFloor * metersPerFoot),
+    ...localOnly.map(ascent),
+  ].filter((meters) => meters > 0);
+  const total = measured.reduce((sum, meters) => sum + meters, 0);
   const percent = 100 * total / summit;
-  const remaining = logged.length ? Math.max(0, Math.ceil((summit - total) * logged.length / total)) : null;
+  const remaining = measured.length ? Math.max(0, Math.ceil((summit - total) * measured.length / total)) : null;
 
   useEffect(() => {
     let active = true;
@@ -222,14 +229,15 @@ function Everest() {
       <section className="summit" aria-labelledby="summit-title">
         <p className="kicker">StairMaster log</p>
         <h1 id="summit-title">Everest Stair Challenge</h1>
-        <p className="ascent">{number.format(total)} <span>m climbed</span></p>
+        <p className="ascent">{number.format(total / metersPerFoot)} <span>ft climbed</span></p>
         <Mountain percent={percent} />
-        <p className="scale"><span>{number.format(percent)}% climbed</span><span>8,848.86 m summit</span></p>
+        <p className="scale"><span>{number.format(percent)}% climbed</span><span>{number.format(summit / metersPerFoot)} ft summit</span></p>
         <dl className="stats">
           <div><dt>Workouts in log</dt><dd>{workoutsInLog}</dd></div>
-          <div><dt>Ascent left</dt><dd>{number.format(Math.max(0, summit - total))} m</dd></div>
+          <div><dt>Ascent left</dt><dd>{number.format(Math.max(0, summit - total) / metersPerFoot)} ft</dd></div>
           <div><dt>Est. sessions left</dt><dd>{remaining ?? "—"}</dd></div>
         </dl>
+        <p>Estimated ascent uses {feetPerFloor} vertical feet per reported console floor.</p>
       </section>
 
       <div className="panels everest-panels">
@@ -277,6 +285,7 @@ function Everest() {
                     <div><dt>Active calories</dt><dd>{workout.activeCalories === undefined ? "—" : `${number.format(workout.activeCalories)} kcal`}</dd></div>
                     <div><dt>Average heart rate</dt><dd>{workout.averageHeartRate === undefined ? "—" : `${number.format(workout.averageHeartRate)} bpm`}</dd></div>
                     <div><dt>Console floors</dt><dd>{workout.floors === undefined ? "Pending" : number.format(workout.floors)}</dd></div>
+                    <div><dt>Est. vertical gain</dt><dd>{workout.floors === undefined ? "—" : `${number.format(workout.floors * feetPerFloor)} ft`}</dd></div>
                   </dl>
                 </div>
               </li>
