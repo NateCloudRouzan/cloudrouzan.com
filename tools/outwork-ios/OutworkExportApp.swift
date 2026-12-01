@@ -550,12 +550,14 @@ private struct CalorieChallenge: View {
     @AppStorage("autoRefreshChallengeCalories") private var autoRefresh = false
     @Environment(\.scenePhase) private var scenePhase
 
+    private let yourColor = Color(red: 0.80, green: 1, blue: 0.12)
+    private let dieselColor = Color(red: 1, green: 0.66, blue: 0.35)
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 18) {
                     fightCard
-                    if !model.dailyRows.isEmpty { dailyBreakdown }
                     DatePicker("Week ending", selection: $model.endDate, in: ...Date(), displayedComponents: .date)
                     Toggle("Auto-import Apple Health calories", isOn: $autoRefresh)
                     Button {
@@ -601,13 +603,17 @@ private struct CalorieChallenge: View {
             Text(model.periodDescription)
                 .font(.caption).foregroundStyle(.white.opacity(0.75))
             HStack(spacing: 8) {
-                fighter("You", symbol: "bolt.fill", score: model.yourScore, color: Color(red: 0.80, green: 1, blue: 0.12))
+                fighter("You", symbol: "bolt.fill", score: model.yourScore, color: yourColor)
                 Text("VS").font(.system(.caption, design: .monospaced, weight: .black))
-                fighter("Diesel", symbol: "tram.fill", score: model.nateScore, color: Color(red: 1, green: 0.66, blue: 0.35))
+                fighter("Diesel", symbol: "tram.fill", score: model.nateScore, color: dieselColor)
             }
             comparisonLine("Workouts", yours: model.yourWorkouts, diesel: model.nateWorkouts)
-            comparisonLine("Avg heart rate", yours: model.yourHeartRate, diesel: model.nateHeartRate)
+            comparisonLine("Avg workout HR", yours: model.yourHeartRate, diesel: model.nateHeartRate)
             if let result = model.result { Text(result).font(.subheadline.bold()).multilineTextAlignment(.center) }
+            if !model.dailyRows.isEmpty {
+                Rectangle().fill(.white.opacity(0.18)).frame(height: 1).accessibilityHidden(true)
+                dailyBreakdown
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(20)
@@ -633,14 +639,14 @@ private struct CalorieChallenge: View {
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
                 GridRow {
                     Text("Day")
-                    Text("You").frame(maxWidth: .infinity, alignment: .trailing)
-                    Text("Diesel").frame(maxWidth: .infinity, alignment: .trailing)
+                    Text("You").foregroundStyle(yourColor).frame(maxWidth: .infinity, alignment: .trailing)
+                    Text("Diesel").foregroundStyle(dieselColor).frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 .font(.subheadline.bold())
-                Divider()
+                Rectangle().fill(.white.opacity(0.12)).frame(height: 1).accessibilityHidden(true)
                 ForEach(model.dailyRows) { row in
                     GridRow {
-                        Text(row.title)
+                        Text(row.title).foregroundStyle(.white.opacity(0.75))
                         Text(row.yours).frame(maxWidth: .infinity, alignment: .trailing)
                         Text(row.diesel).frame(maxWidth: .infinity, alignment: .trailing)
                     }
@@ -651,8 +657,6 @@ private struct CalorieChallenge: View {
                 }
             }
         }
-        .padding(16)
-        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func fighter(_ name: String, symbol: String, score: String, color: Color) -> some View {
