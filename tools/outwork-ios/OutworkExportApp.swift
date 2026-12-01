@@ -636,19 +636,20 @@ private struct CalorieChallenge: View {
     private var dailyBreakdown: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Daily active calories").font(.headline)
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+            Grid(alignment: .center, horizontalSpacing: 10, verticalSpacing: 10) {
                 GridRow {
-                    Text("Day")
-                    Text("You").foregroundStyle(yourColor).frame(maxWidth: .infinity, alignment: .trailing)
-                    Text("Diesel").foregroundStyle(dieselColor).frame(maxWidth: .infinity, alignment: .trailing)
+                    Text("You").foregroundStyle(yourColor).frame(maxWidth: .infinity)
+                    Text("Day").frame(maxWidth: .infinity)
+                    Text("Diesel").foregroundStyle(dieselColor).frame(maxWidth: .infinity)
                 }
                 .font(.subheadline.bold())
                 Rectangle().fill(.white.opacity(0.12)).frame(height: 1).accessibilityHidden(true)
                 ForEach(model.dailyRows) { row in
                     GridRow {
+                        Text(row.yours).frame(maxWidth: .infinity)
                         Text(row.title).foregroundStyle(.white.opacity(0.75))
-                        Text(row.yours).frame(maxWidth: .infinity, alignment: .trailing)
-                        Text(row.diesel).frame(maxWidth: .infinity, alignment: .trailing)
+                            .multilineTextAlignment(.center).frame(maxWidth: .infinity)
+                        Text(row.diesel).frame(maxWidth: .infinity)
                     }
                     .font(.subheadline)
                     .monospacedDigit()
