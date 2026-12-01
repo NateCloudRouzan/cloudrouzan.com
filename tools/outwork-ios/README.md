@@ -77,3 +77,17 @@ and optional `consoleFloors`. Older exports still import. On browsers that suppo
 the directory picker, use **Connect export folder** on Everest and select the
 synced iCloud folder. The open page checks for changes every 15 seconds and on
 focus. Reconnect after a reload. Use file import where the picker is unavailable.
+
+### Public Everest workout log
+
+The site includes an approved public summary with date, active duration, active
+calories, average heart rate and confirmed console floors. The Mac publisher
+uses `scripts/import-everest-workouts.mjs` to derive that summary from
+`everest-sessions.json`. The raw file and photo evidence stay private.
+A session without a confirmed console count can appear with floors pending.
+
+The optional Mac LaunchAgent runs `bash scripts/publish-everest-workouts.sh
+/path/to/everest-sessions.json` in a dedicated clean Git checkout on the branch
+`automation/everest-workouts`. It needs local access to the selected iCloud
+folder and working GitHub CLI authentication. It opens a data-only pull request
+when the summary changes and merges it on a later run after checks pass.

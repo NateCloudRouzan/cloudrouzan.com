@@ -2,6 +2,19 @@ import { useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { accessLog, ascent, mergeLog, openLog, parseLog, photoData, summit, type Climb } from "./log";
 import "./style.css";
+import publishedData from "./published-workouts.json";
+
+type PublishedWorkout = {
+  date: string;
+  durationSeconds: number;
+  activeCalories?: number;
+  averageHeartRate?: number;
+  floors?: number;
+};
+const published: PublishedWorkout[] = publishedData;
+const pacificDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Los_Angeles" });
+const publicDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
+
 
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const stamp = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -107,6 +120,11 @@ function Everest() {
     };
   }, [db, folder]);
   const current = sessions.find((session) => session.id === selected);
+  const hasPublishedMatch = (session: Climb) => session.durationSeconds !== undefined && published.some((workout) =>
+    workout.date === pacificDate.format(new Date(session.start)) &&
+    Math.abs(workout.durationSeconds - session.durationSeconds!) <= 2
+  );
+  const workoutsInLog = published.length + sessions.filter((session) => !hasPublishedMatch(session)).length;
   const logged = sessions.filter((session) => ascent(session) > 0);
   const total = logged.reduce((sum, session) => sum + ascent(session), 0);
   const percent = 100 * total / summit;
@@ -208,7 +226,7 @@ function Everest() {
         <Mountain percent={percent} />
         <p className="scale"><span>{number.format(percent)}% climbed</span><span>8,848.86 m summit</span></p>
         <dl className="stats">
-          <div><dt>Workouts in log</dt><dd>{sessions.length}</dd></div>
+          <div><dt>Workouts in log</dt><dd>{workoutsInLog}</dd></div>
           <div><dt>Ascent left</dt><dd>{number.format(Math.max(0, summit - total))} m</dd></div>
           <div><dt>Est. sessions left</dt><dd>{remaining ?? "—"}</dd></div>
         </dl>
@@ -248,7 +266,24 @@ function Everest() {
         </section>
 
         <section className="panel workout-log">
-          <h2>Session log</h2>
+          <h2>Workout log</h2>
+          <ul className="sessions">
+            {published.map((workout, index) => (
+              <li key={`${workout.date}-${index}`}>
+                <div>
+                  <strong>Stair Stepper · {publicDate.format(new Date(workout.date))}</strong>
+                  <dl className="workout-metrics">
+                    <div><dt>Duration</dt><dd>{durationLabel(workout.durationSeconds)}</dd></div>
+                    <div><dt>Active calories</dt><dd>{workout.activeCalories === undefined ? "—" : `${number.format(workout.activeCalories)} kcal`}</dd></div>
+                    <div><dt>Average heart rate</dt><dd>{workout.averageHeartRate === undefined ? "—" : `${number.format(workout.averageHeartRate)} bpm`}</dd></div>
+                    <div><dt>Console floors</dt><dd>{workout.floors === undefined ? "Pending" : number.format(workout.floors)}</dd></div>
+                  </dl>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <details>
+          <summary>Private notes and evidence</summary>
           <p>Import <code>everest-sessions.json</code> from the Outwork Export folder, or log a console count by date.</p>
           <p>Sessions and photos are saved in this browser. Download a backup to keep a copy or move them to another device.</p>
           <label>Import sessions or restore a backup
@@ -296,6 +331,7 @@ function Everest() {
               </li>
             ))}
           </ul>
+          </details>
         </section>
       </div>
     </main>
