@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		A00000000000000000000001 /* OutworkExportApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000002 /* OutworkExportApp.swift */; };
 		A0000000000000000000000E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000000F /* Assets.xcassets */; };
+		A00000000000000000000011 /* RunningRecords.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000012 /* RunningRecords.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -16,6 +17,7 @@
 		A00000000000000000000003 /* Outwork Export.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = "Outwork Export.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		A00000000000000000000004 /* OutworkExport.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = OutworkExport.entitlements; sourceTree = "<group>"; };
 		A0000000000000000000000F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A00000000000000000000012 /* RunningRecords.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunningRecords.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -23,6 +25,7 @@
 			isa = PBXGroup;
 			children = (
 				A00000000000000000000002 /* OutworkExportApp.swift */,
+				A00000000000000000000012 /* RunningRecords.swift */,
 				A00000000000000000000004 /* OutworkExport.entitlements */,
 				A0000000000000000000000F /* Assets.xcassets */,
 				A00000000000000000000006 /* Products */,
@@ -107,6 +110,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A00000000000000000000011 /* RunningRecords.swift in Sources */,
 				A00000000000000000000001 /* OutworkExportApp.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -131,7 +135,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_NSHealthShareUsageDescription = "Read workouts, active calories, heart rate, and flights climbed to export daily fitness summaries and private stair sessions.";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "Read workouts, active calories, heart rate, running distance, and flights climbed for personal records, daily fitness summaries, and private stair sessions.";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.cloudrouzan.outworkexport;

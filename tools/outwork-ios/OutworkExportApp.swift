@@ -12,6 +12,8 @@ struct OutworkExportApp: App {
             TabView {
                 CalorieChallenge(exporter: exporter)
                     .tabItem { Label("Challenge", systemImage: "flame") }
+                RunningRecordsView(load: exporter.runningRecords)
+                    .tabItem { Label("Records", systemImage: "trophy") }
                 everestLog
                     .tabItem { Label("Everest", systemImage: "mountain.2") }
                 exportForm
@@ -234,6 +236,51 @@ private final class WorkoutExporter: ObservableObject {
         let sessions = try await workoutSessions(from: start, until: end)
         let calories = sessions.compactMap(activeCalories)
         return (calories.reduce(0, +), sessions.count - calories.count, sessions.count)
+    }
+
+    func runningRecords() async throws -> [RecordDistance: RunningRecord] {
+        guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
+        let distance = HKQuantityType(.distanceWalkingRunning)
+        try await store.requestAuthorization(toShare: [], read: [workoutType, distance])
+        let running = HKQuery.predicateForWorkouts(with: .running)
+        let query = HKSampleQueryDescriptor(predicates: [.workout(running)], sortDescriptors: [])
+        let workouts = try await query.result(for: store)
+        var records: [RecordDistance: RunningRecord] = [:]
+
+        for workout in workouts {
+            try Task.checkCancellation()
+            let elapsed = workout.endDate.timeIntervalSince(workout.startDate)
+            guard elapsed > 0, workout.endDate <= Date() else { continue }
+            let total = (workout.statistics(for: distance)?.sumQuantity() ?? workout.totalDistance)?.doubleValue(for: .meter())
+            if let total, total < RecordDistance.mile.rawValue - 5 { continue }
+
+            let associated = HKQuery.predicateForObjects(from: workout)
+            let samples = HKSampleQueryDescriptor(
+                predicates: [.quantitySample(type: distance, predicate: associated)],
+                sortDescriptors: []
+            )
+            let measurements = try await samples.result(for: store)
+            let trace = RunningTrace(measurements.map {
+                TimedDistance(start: $0.startDate.timeIntervalSince(workout.startDate),
+                              end: $0.endDate.timeIntervalSince(workout.startDate),
+                              meters: $0.quantity.doubleValue(for: .meter()))
+            }, workoutLength: elapsed)
+
+            for target in RecordDistance.allCases {
+                let candidate: RunningRecord
+                if let time = trace.fastest(target.rawValue) {
+                    candidate = RunningRecord(seconds: time, date: workout.startDate, method: "Estimated split")
+                } else if let total, abs(total - target.rawValue) <= 5, total / elapsed <= 13 {
+                    candidate = RunningRecord(seconds: elapsed, date: workout.startDate, method: "Whole run")
+                } else {
+                    continue
+                }
+                if let current = records[target],
+                   (current.seconds, current.date) <= (candidate.seconds, candidate.date) { continue }
+                records[target] = candidate
+            }
+        }
+        return records
     }
 
     private func activeCalories(_ group: [HKWorkout]) -> Double? {

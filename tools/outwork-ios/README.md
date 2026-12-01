@@ -91,3 +91,13 @@ The optional Mac LaunchAgent runs `bash scripts/publish-everest-workouts.sh
 `automation/everest-workouts`. It needs local access to the selected iCloud
 folder and working GitHub CLI authentication. It opens a data-only pull request
 when the summary changes and merges it on a later run after checks pass.
+
+## All-Time Records
+
+Open **Records** and tap **Check Apple Health**. Grant read access to Workouts
+and Walking + Running Distance. The tab finds mile, 5K, and 10K personal bests
+across the running history Apple Health makes accessible. It uses elapsed time,
+interpolates splits from workout-associated distance samples, and can fall back
+to the whole workout when its recorded distance is within five meters of the
+target. Long gaps and overlapping samples break a split. Records are calculated
+on-device and are private in this version.
