@@ -119,3 +119,7 @@ try timestamped GPS points from the workout route. Allow Workout Routes in
 Apple Health when prompted. These results are labeled **GPS estimated split**.
 GPS gaps, poor accuracy, and implausible jumps break a split. Route coordinates
 are used on-device and are excluded from both exports.
+
+Longest Run uses the duration recorded by Apple Health. For a timed distance,
+if a split is unavailable and the workout covers up to 2% more than the target,
+Records can credit the whole elapsed time with a label explaining the result.

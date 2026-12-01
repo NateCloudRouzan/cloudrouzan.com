@@ -254,9 +254,11 @@ private final class WorkoutExporter: ObservableObject {
             let elapsed = workout.endDate.timeIntervalSince(workout.startDate)
             guard elapsed > 0, workout.endDate <= Date() else { continue }
             let total = (workout.statistics(for: distance)?.sumQuantity() ?? workout.totalDistance)?.doubleValue(for: .meter())
-            let longest = RunningRecord(seconds: elapsed, date: workout.startDate, method: "Whole run")
-            if records[.longest].map({ RecordCategory.longest.ranksBefore(longest, $0) }) ?? true {
-                records[.longest] = longest
+            if workout.duration.isFinite, workout.duration > 0, workout.duration <= elapsed {
+                let longest = RunningRecord(seconds: workout.duration, date: workout.startDate, method: "Recorded workout duration")
+                if records[.longest].map({ RecordCategory.longest.ranksBefore(longest, $0) }) ?? true {
+                    records[.longest] = longest
+                }
             }
             if let total, total.isFinite, total > 0, total / elapsed <= 13 {
                 let farthest = RunningRecord(seconds: elapsed, date: workout.startDate, method: "Whole run", meters: total)
@@ -290,8 +292,14 @@ private final class WorkoutExporter: ObservableObject {
                     if routeTraces == nil {
                         routeTraces = try await runningRouteTraces(for: workout, associated: associated, elapsed: elapsed)
                     }
-                    guard let time = routeTraces?.compactMap({ $0.fastest(meters) }).min() else { continue }
-                    candidate = RunningRecord(seconds: time, date: workout.startDate, method: "GPS estimated split")
+                    if let time = routeTraces?.compactMap({ $0.fastest(meters) }).min() {
+                        candidate = RunningRecord(seconds: time, date: workout.startDate, method: "GPS estimated split")
+                    } else if let total, (meters...(meters * 1.02)).contains(total), total / elapsed <= 13 {
+                        candidate = RunningRecord(seconds: elapsed, date: workout.startDate,
+                                                  method: "Full time for a slightly longer run")
+                    } else {
+                        continue
+                    }
                 }
                 if let current = records[target],
                    (current.seconds, current.date) <= (candidate.seconds, candidate.date) { continue }
