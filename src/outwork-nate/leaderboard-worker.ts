@@ -43,7 +43,7 @@ function periodFor(metric: string, current: ReturnType<typeof periods>) {
   return "all";
 }
 
-async function readPayload(request: Request): Promise<Record<string, unknown>> {
+async function readPayload(request: Request, limit = 4096): Promise<Record<string, unknown>> {
   const reader = request.body?.getReader();
   if (!reader || request.headers.get("Content-Type")?.split(";")[0] !== "application/json") throw new Error();
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -54,7 +54,7 @@ async function readPayload(request: Request): Promise<Record<string, unknown>> {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.length;
-      if (size > 4096) {
+      if (size > limit) {
         await reader.cancel();
         throw new Error();
       }
@@ -68,7 +68,7 @@ async function readPayload(request: Request): Promise<Record<string, unknown>> {
   }
 }
 
-type Member = { id: string; group_id: string; group_name: string };
+type Member = { id: string; group_id: string; group_name: string; avatar: string | null };
 type Score = { metric: string; value: number; achieved: string; source: string };
 
 function scoreFrom(raw: unknown, current: ReturnType<typeof periods>): Score {
@@ -112,10 +112,31 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
 
     const token = request.headers.get("Authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
     if (!token) return reply({ error: "Join a group first." }, 401);
-    const member = await db.prepare(`SELECT m.id, m.group_id, g.name AS group_name
+    const member = await db.prepare(`SELECT m.id, m.group_id, g.name AS group_name, m.avatar
       FROM outwork_members m JOIN outwork_groups g ON g.id = m.group_id WHERE m.token_hash = ?`)
       .bind(await hash(token)).first<Member>();
     if (!member) return reply({ error: "Group membership is unavailable." }, 401);
+
+    if (route === "profile" && request.method === "PUT") {
+      const payload = await readPayload(request, 17000).catch(() => null);
+      const avatar = payload?.avatar;
+      if (avatar !== null) {
+        if (typeof avatar !== "string" || avatar.length > 16000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(avatar)) {
+          return reply({ error: "Choose a smaller profile photo." }, 400);
+        }
+        let jpeg: string;
+        try { jpeg = atob(avatar); } catch { return reply({ error: "Choose a valid JPEG photo." }, 400); }
+        if (btoa(jpeg) !== avatar || !jpeg.startsWith("\xff\xd8\xff") || !jpeg.endsWith("\xff\xd9")) {
+          return reply({ error: "Choose a valid JPEG photo." }, 400);
+        }
+      }
+      if (avatar === null) {
+        await db.prepare("UPDATE outwork_members SET avatar = NULL WHERE id = ?").bind(member.id).run();
+      } else {
+        await db.prepare("UPDATE outwork_members SET avatar = ? WHERE id = ?").bind(avatar, member.id).run();
+      }
+      return reply({ saved: true });
+    }
 
     const current = periods();
     if (route === "scores" && request.method === "PUT") {
@@ -150,15 +171,15 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       const period = periodFor(metric, current);
       const board = await db.prepare(`WITH standings AS (
         SELECT row_number() OVER (ORDER BY s.value ${direction}, s.achieved, m.id) AS rank,
-          m.id, m.name, s.value, s.achieved, s.source, s.updated
+          m.id, m.name, m.avatar, s.value, s.achieved, s.source, s.updated
         FROM outwork_scores s JOIN outwork_members m ON m.id = s.member_id
         WHERE m.group_id = ? AND s.metric = ? AND s.period = ?
       )
       SELECT json_group_array(json_object('rank', rank, 'name', name, 'value', value,
-        'achieved', achieved, 'source', source, 'updated', updated, 'mine', id = ?)) AS rows
+        'avatar', avatar, 'achieved', achieved, 'source', source, 'updated', updated, 'mine', id = ?)) AS rows
       FROM (SELECT * FROM standings WHERE rank <= 20 OR id = ? ORDER BY rank)`)
         .bind(member.group_id, metric, period, member.id, member.id).first<{ rows: string }>();
-      return reply({ group: member.group_name, period, rows: JSON.parse(board?.rows ?? "[]") });
+      return reply({ group: member.group_name, period, avatar: member.avatar, rows: JSON.parse(board?.rows ?? "[]") });
     }
 
     if (route === "membership" && request.method === "DELETE") {

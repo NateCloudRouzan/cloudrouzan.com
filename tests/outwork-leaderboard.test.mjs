@@ -10,6 +10,7 @@ const migration = readFileSync(new URL("../migrations/0002_outwork_leaderboard.s
 function fixture() {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec(migration);
+  sqlite.exec(readFileSync(new URL("../migrations/0003_outwork_profile_photos.sql", import.meta.url), "utf8"));
   const insertGroup = sqlite.prepare("INSERT INTO outwork_groups VALUES (?, ?, ?)");
   const code = "1".repeat(32);
   const otherCode = "2".repeat(32);
@@ -96,4 +97,19 @@ test("period totals can be corrected, high-score records retain the best, and le
   assert.equal((await endpoint("board?metric=Farthest%20Run", { token: first })).body.rows[0].value, 20000);
   assert.equal((await endpoint("membership", { method: "DELETE", token: second })).status, 200);
   assert.equal((await board()).body.rows.length, 1);
+});
+
+
+test("profile photos can be uploaded and removed by their authenticated owner", async () => {
+  const { endpoint, join, share } = fixture();
+  const runner = await join("Runner");
+  const other = await join("Teammate");
+  await share(runner, "Mile", 420);
+  assert.equal((await endpoint("profile", { method: "PUT", data: { avatar: null } })).status, 401);
+  assert.equal((await endpoint("profile", { method: "PUT", token: runner, data: { avatar: "broken" } })).status, 400);
+  const jpeg = Buffer.from([255, 216, 255, 224, 255, 217]).toString("base64");
+  assert.equal((await endpoint("profile", { method: "PUT", token: runner, data: { avatar: jpeg } })).status, 200);
+  assert.equal((await endpoint("board?metric=Mile", { token: other })).body.rows[0].avatar, jpeg);
+  assert.equal((await endpoint("profile", { method: "PUT", token: runner, data: { avatar: null } })).status, 200);
+  assert.equal((await endpoint("board?metric=Mile", { token: other })).body.rows[0].avatar, null);
 });
