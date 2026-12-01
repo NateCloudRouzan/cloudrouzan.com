@@ -16,6 +16,7 @@ const studioIcons: Record<string, string> = {
   Shudder: "shudder",
   "Sony Pictures": "sony",
   "Universal Pictures": "universal",
+  Vertical: "vertical",
   "Warner Bros.": "warner",
 };
 
