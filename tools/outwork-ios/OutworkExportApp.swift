@@ -5,16 +5,62 @@ import UniformTypeIdentifiers
 @main
 struct OutworkExportApp: App {
     @StateObject private var exporter = WorkoutExporter()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             TabView {
                 CalorieChallenge(exporter: exporter)
                     .tabItem { Label("Challenge", systemImage: "flame") }
+                everestLog
+                    .tabItem { Label("Everest", systemImage: "mountain.2") }
                 exportForm
                     .tabItem { Label("Export", systemImage: "square.and.arrow.up") }
             }
             .task { exporter.observe() }
+            .onChange(of: scenePhase) { phase in
+                if phase == .active {
+                    Task { await exporter.refreshIfConfigured() }
+                }
+            }
+        }
+    }
+
+    private var everestLog: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text(exporter.status)
+                    if exporter.stairSessions.isEmpty {
+                        Button("Allow Health access and refresh") {
+                            Task { await exporter.setup() }
+                        }
+                        .disabled(exporter.busy)
+                    }
+                }
+                ForEach(exporter.stairSessions.reversed()) { session in
+                    Section(session.start.formatted(date: .abbreviated, time: .shortened)) {
+                        Text("Duration: \(Duration.seconds(session.durationSeconds).formatted(.time(pattern: .hourMinuteSecond)))")
+                        if let calories = session.activeCalories {
+                            Text("Active calories: \(calories.formatted(.number.precision(.fractionLength(0)))) kcal")
+                        }
+                        if let heartRate = session.averageHeartRate {
+                            Text("Average heart rate: \(heartRate.formatted(.number.precision(.fractionLength(0)))) bpm")
+                        }
+                        if let flights = session.flights {
+                            Text("Apple Health flights: \(flights.formatted())")
+                        }
+                        NavigationLink {
+                            FloorEditor(session: session, exporter: exporter)
+                        } label: {
+                            Text(session.consoleFloors.map { "Console floors: \($0)" } ?? "Add console floors")
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Everest workouts")
+            .task { await exporter.refresh() }
+            .refreshable { await exporter.refresh() }
         }
     }
 
@@ -39,6 +85,29 @@ struct OutworkExportApp: App {
     }
 }
 
+private struct FloorEditor: View {
+    let session: EverestExport.Session
+    @ObservedObject var exporter: WorkoutExporter
+    @Environment(\.dismiss) private var dismiss
+    @State private var floors = ""
+
+    var body: some View {
+        Form {
+            TextField("Console floors", text: $floors).keyboardType(.numberPad)
+            Button("Save floors") {
+                guard let count = Int(floors), count > 0 else { return }
+                Task {
+                    await exporter.saveFloors(count, for: session)
+                    dismiss()
+                }
+            }
+            .disabled((Int(floors) ?? 0) <= 0)
+        }
+        .navigationTitle("Console floors")
+        .onAppear { floors = session.consoleFloors.map(String.init) ?? "" }
+    }
+}
+
 private struct Day: Encodable {
     let workoutTypes: [UInt]
     let duration: Double
@@ -57,11 +126,15 @@ private struct Day: Encodable {
 }
 
 private struct EverestExport: Encodable {
-    struct Session: Encodable {
+    struct Session: Encodable, Identifiable {
         let id: String
         let start: Date
         let end: Date
         let flights: Double?
+        let consoleFloors: Int?
+        let durationSeconds: Double
+        let activeCalories: Double?
+        let averageHeartRate: Double?
     }
 
     let sessions: [Session]
@@ -72,6 +145,21 @@ private final class WorkoutExporter: ObservableObject {
     @Published var status = "Choose a private folder in iCloud Drive."
     @Published var busy = false
     @Published var choosingFolder = false
+    @Published private(set) var stairSessions: [EverestExport.Session] = []
+    private let floorKey = "everestConsoleFloors"
+
+    func refreshIfConfigured() async {
+        guard HKHealthStore.isHealthDataAvailable(),
+              UserDefaults.standard.data(forKey: folderKey) != nil else { return }
+        await refresh()
+    }
+
+    func saveFloors(_ count: Int, for session: EverestExport.Session) async {
+        var floors = UserDefaults.standard.dictionary(forKey: floorKey) as? [String: Int] ?? [:]
+        floors[session.id] = count
+        UserDefaults.standard.set(floors, forKey: floorKey)
+        await refresh()
+    }
     private let store = HKHealthStore()
     private let workoutType = HKObjectType.workoutType()
     private let heart = HKQuantityType(.heartRate)
@@ -115,7 +203,8 @@ private final class WorkoutExporter: ObservableObject {
         store.execute(query)
     }
 
-    private func refresh() async {
+    func refresh() async {
+        guard HKHealthStore.isHealthDataAvailable() else { return }
         guard !busy else { exportAgain = true; return }
         busy = true
         defer { busy = false }
@@ -123,13 +212,18 @@ private final class WorkoutExporter: ObservableObject {
             exportAgain = false
             do {
                 let (days, everest) = try await summaries()
+                stairSessions = everest.sessions
                 guard !days.isEmpty else {
                     status = "No workouts were visible to the app. Check Apple Health permissions."
                     return
                 }
+                guard UserDefaults.standard.data(forKey: folderKey) != nil else {
+                    status = "Loaded \(stairSessions.count) stair workouts. Choose an iCloud Drive folder in Export to sync them."
+                    continue
+                }
                 try write(days, as: "outwork-workouts.json")
                 try write(everest, as: "everest-sessions.json")
-                status = "Exported \(days.count) workout days."
+                status = "Exported \(days.count) workout days and \(stairSessions.count) stair workouts."
             } catch { status = error.localizedDescription }
         } while exportAgain
     }
@@ -208,6 +302,7 @@ private final class WorkoutExporter: ObservableObject {
             return Day(workoutTypes: types, duration: seconds / 60, activeCalories: completeCalories ? calories : nil,
                        averageHeartRate: measuredSeconds > 0 ? weightedHeartRate / measuredSeconds : nil)
         }
+        let floors = UserDefaults.standard.dictionary(forKey: floorKey) as? [String: Int] ?? [:]
         let stairSessions = sessions.compactMap { group -> EverestExport.Session? in
             let type = group[0].workoutActivityType
             guard type == .stairClimbing || type == .stairs else { return nil }
@@ -221,7 +316,13 @@ private final class WorkoutExporter: ObservableObject {
                 $0.statistics(for: self.flights)?.sumQuantity()?.doubleValue(for: .count())
             }.first { $0.isFinite && $0 > 0 }
             return EverestExport.Session(id: workout.uuid.uuidString, start: workout.startDate,
-                                         end: workout.endDate, flights: count)
+                                         end: workout.endDate, flights: count,
+                                         consoleFloors: ordered.lazy.compactMap { floors[$0.uuid.uuidString] }.first,
+                                         durationSeconds: group.map(\.duration).max() ?? workout.duration,
+                                         activeCalories: activeCalories(group),
+                                         averageHeartRate: ordered.lazy.compactMap {
+                                             $0.statistics(for: self.heart)?.averageQuantity()?.doubleValue(for: bpm)
+                                         }.first)
         }
         return (days, EverestExport(sessions: stairSessions))
     }

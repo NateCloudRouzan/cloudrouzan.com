@@ -6,6 +6,14 @@ import "./style.css";
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const stamp = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const durationLabel = (seconds: number) => {
+  const rounded = Math.round(seconds);
+  const hours = Math.floor(rounded / 3600);
+  const minutes = Math.floor(rounded / 60) % 60;
+  const remainder = rounded % 60;
+  return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${String(remainder).padStart(2, "0")}`
+    : `${minutes}:${String(remainder).padStart(2, "0")}`;
+};
 const sessionLabel = (session: Climb) =>
   (session.id.startsWith("manual:") ? day : stamp).format(new Date(session.start));
 
@@ -47,6 +55,11 @@ function Mountain({ percent }: { percent: number }) {
   );
 }
 
+type ExportFolder = { getFileHandle(name: string): Promise<{ getFile(): Promise<File> }> };
+const chooseExportFolder = (window as Window & {
+  showDirectoryPicker?: (options: { id: string; mode: "read" }) => Promise<ExportFolder>;
+}).showDirectoryPicker?.bind(window);
+
 function Everest() {
   const [db, setDb] = useState<IDBDatabase>();
   const [sessions, setSessions] = useState<Climb[]>([]);
@@ -54,6 +67,45 @@ function Everest() {
   const [unit, setUnit] = useState<NonNullable<Climb["unit"]>>("meters");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [folder, setFolder] = useState<ExportFolder>();
+  const [syncStatus, setSyncStatus] = useState("");
+
+  useEffect(() => {
+    if (!db || !folder) return;
+    let active = true;
+    let running = false;
+    let lastText: string | undefined;
+    async function sync() {
+      if (!active || running || !db || !folder) return;
+      running = true;
+      try {
+        const handle = await folder.getFileHandle("everest-sessions.json");
+        const text = await (await handle.getFile()).text();
+        if (!active) return;
+        if (text !== lastText) {
+          const { sessions, backup } = parseLog(text);
+          if (backup) throw new Error("The export folder contains a backup in place of the session feed.");
+          const next = await accessLog(db, (previous) => mergeLog(previous, sessions));
+          if (!active) return;
+          setSessions(next);
+          lastText = text;
+        }
+        setSyncStatus("Automatic import is active while this page stays open.");
+      } catch {
+        if (active) setSyncStatus("Couldn’t read the session file. The tracker will retry.");
+      } finally {
+        running = false;
+      }
+    }
+    void sync();
+    const timer = window.setInterval(sync, 15_000);
+    window.addEventListener("focus", sync);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", sync);
+    };
+  }, [db, folder]);
   const current = sessions.find((session) => session.id === selected);
   const logged = sessions.filter((session) => ascent(session) > 0);
   const total = logged.reduce((sum, session) => sum + ascent(session), 0);
@@ -104,11 +156,11 @@ function Everest() {
     const formElement = event.currentTarget;
     const form = new FormData(formElement);
     const count = Number(form.get("count"));
-    const metersPerUnit = unit === "meters" ? 1 : Number(form.get("conversion"));
+    const metersPerUnit = unit === "meters" ? 1 : Number(form.get("conversion")) || undefined;
     const date = new Date(`${form.get("date")}T12:00:00`);
     const file = form.get("photo");
     const linkId = String(form.get("link") ?? "");
-    if (!Number.isFinite(count * metersPerUnit) || count <= 0 || metersPerUnit <= 0) {
+    if (!Number.isFinite(count) || count <= 0 || (metersPerUnit !== undefined && (!Number.isFinite(count * metersPerUnit) || metersPerUnit <= 0))) {
       setNotice("Enter a positive console count and conversion.");
       return;
     }
@@ -124,7 +176,7 @@ function Everest() {
       const entry = { ...manual, count, unit, metersPerUnit, photo };
       const next = await accessLog(db, (previous) => {
         const linked = previous.find((session) => session.id === linkId && !session.count);
-        const saved = linked ? { ...entry, id: linked.id, start: linked.start, end: linked.end, flights: linked.flights } : entry;
+        const saved = linked ? { ...linked, count, unit, metersPerUnit, photo, evidence: entry.evidence } : entry;
         return [...previous.filter((session) => session.id !== saved.id && session.id !== manual.id), saved];
       });
       setSessions(next);
@@ -156,13 +208,13 @@ function Everest() {
         <Mountain percent={percent} />
         <p className="scale"><span>{number.format(percent)}% climbed</span><span>8,848.86 m summit</span></p>
         <dl className="stats">
-          <div><dt>Sessions logged</dt><dd>{logged.length}</dd></div>
+          <div><dt>Workouts in log</dt><dd>{sessions.length}</dd></div>
           <div><dt>Ascent left</dt><dd>{number.format(Math.max(0, summit - total))} m</dd></div>
           <div><dt>Est. sessions left</dt><dd>{remaining ?? "—"}</dd></div>
         </dl>
       </section>
 
-      <div className="panels">
+      <div className="panels everest-panels">
         <section className="panel">
           <h2 id="editor" tabIndex={-1}>{current ? "Edit climb" : "Log a climb"}</h2>
           <form onSubmit={save} key={selected}>
@@ -176,8 +228,8 @@ function Everest() {
                 </select></label>
               </div>
               {unit !== "meters" && <label>Meters per {unit === "steps" ? "step" : "floor"}
-                <input key={unit} name="conversion" type="number" min="0.001" step="any" inputMode="decimal" required defaultValue={current?.unit === unit ? current.metersPerUnit : undefined} />
-                <small>Use the conversion for your machine.</small>
+                <input key={unit} name="conversion" type="number" min="0.001" step="any" inputMode="decimal" defaultValue={current?.unit === unit ? current.metersPerUnit : undefined} />
+                <small>Add your machine’s conversion to credit vertical ascent.</small>
               </label>}
               {current?.id.startsWith("manual:") && sessions.some((s) => !s.count) && <label>Link to imported workout
                 <select name="link"><option value="">Keep as manual entry</option>
@@ -195,7 +247,7 @@ function Everest() {
           <p role="status">{notice}</p>
         </section>
 
-        <section className="panel">
+        <section className="panel workout-log">
           <h2>Session log</h2>
           <p>Import <code>everest-sessions.json</code> from the Outwork Export folder, or log a console count by date.</p>
           <p>Sessions and photos are saved in this browser. Download a backup to keep a copy or move them to another device.</p>
@@ -206,14 +258,35 @@ function Everest() {
               if (file) void importFile(file);
             }} />
           </label>
+          {chooseExportFolder && <>
+            <div className="actions">
+              {folder ? <button className="secondary" onClick={() => { setFolder(undefined); setSyncStatus(""); }}>Stop automatic import</button>
+                : <button className="secondary" disabled={!db || busy} onClick={() => {
+                  void chooseExportFolder({ id: "everest-export", mode: "read" }).then(setFolder).catch((error) => {
+                    if (error?.name !== "AbortError") setSyncStatus("Couldn’t connect the export folder.");
+                  });
+                }}>Connect export folder</button>}
+            </div>
+            <p role="status">{syncStatus}</p>
+          </>}
           <button className="secondary" onClick={backup} disabled={!sessions.length || busy}>Download backup</button>
           {sessions.length === 0 && <p>No sessions yet.</p>}
           <ul className="sessions">
             {[...sessions].sort((a, b) => Date.parse(b.start) - Date.parse(a.start)).map((session) => (
               <li key={session.id}>
                 <div>
-                  <strong>{sessionLabel(session)}</strong>
-                  <p>{session.count ? `${number.format(ascent(session))} m · ${number.format(session.count)} ${session.unit}` : "Awaiting console count"}</p>
+                  <strong>Stair Stepper · {sessionLabel(session)}</strong>
+                  <dl className="workout-metrics">
+                    <div><dt>Duration</dt><dd>{session.durationSeconds ? durationLabel(session.durationSeconds) : "—"}</dd></div>
+                    <div><dt>Active calories</dt><dd>{session.activeCalories === undefined ? "—" : `${number.format(session.activeCalories)} kcal`}</dd></div>
+                    <div><dt>Average heart rate</dt><dd>{session.averageHeartRate ? `${number.format(session.averageHeartRate)} bpm` : "—"}</dd></div>
+                    <div><dt>Console count</dt><dd>{session.count ? `${number.format(session.count)} ${session.unit}` : "Pending"}</dd></div>
+                    <div><dt>Apple Health flights</dt><dd>{session.flights ? number.format(session.flights) : "—"}</dd></div>
+                    <div><dt>Vertical gain</dt><dd>{ascent(session) ? `${number.format(ascent(session))} m` : session.count ? "Needs conversion" : "—"}</dd></div>
+                  </dl>
+                  {session.evidence?.length ? <details><summary>Evidence photos</summary>{session.evidence.map((photo, index) => (
+                    <img key={index} loading="lazy" src={photo} alt={`Workout evidence ${index + 1}`} />
+                  ))}</details> : null}
                   {session.photo && <details><summary>Console photo</summary><img loading="lazy" src={session.photo} alt="StairMaster console after the session" /></details>}
                 </div>
                 <button className="secondary" disabled={busy} onClick={() => {
