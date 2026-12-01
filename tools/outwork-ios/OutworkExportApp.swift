@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 @main
 struct OutworkExportApp: App {
     @StateObject private var exporter = WorkoutExporter()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -17,14 +18,25 @@ struct OutworkExportApp: App {
                     .tabItem { Label("Export", systemImage: "square.and.arrow.up") }
             }
             .task { exporter.observe() }
+            .onChange(of: scenePhase) { phase in
+                if phase == .active {
+                    Task { await exporter.refreshIfConfigured() }
+                }
+            }
         }
     }
 
     private var everestLog: some View {
         NavigationStack {
             List {
-                if exporter.stairSessions.isEmpty {
-                    Text("Stair Stepper workouts appear here after Apple Health syncs.")
+                Section {
+                    Text(exporter.status)
+                    if exporter.stairSessions.isEmpty {
+                        Button("Allow Health access and refresh") {
+                            Task { await exporter.setup() }
+                        }
+                        .disabled(exporter.busy)
+                    }
                 }
                 ForEach(exporter.stairSessions.reversed()) { session in
                     Section(session.start.formatted(date: .abbreviated, time: .shortened)) {
@@ -47,8 +59,8 @@ struct OutworkExportApp: App {
                 }
             }
             .navigationTitle("Everest workouts")
-            .task { await exporter.refreshIfConfigured() }
-            .refreshable { await exporter.refreshIfConfigured() }
+            .task { await exporter.refresh() }
+            .refreshable { await exporter.refresh() }
         }
     }
 
@@ -146,7 +158,7 @@ private final class WorkoutExporter: ObservableObject {
         var floors = UserDefaults.standard.dictionary(forKey: floorKey) as? [String: Int] ?? [:]
         floors[session.id] = count
         UserDefaults.standard.set(floors, forKey: floorKey)
-        await refreshIfConfigured()
+        await refresh()
     }
     private let store = HKHealthStore()
     private let workoutType = HKObjectType.workoutType()
@@ -191,7 +203,8 @@ private final class WorkoutExporter: ObservableObject {
         store.execute(query)
     }
 
-    private func refresh() async {
+    func refresh() async {
+        guard HKHealthStore.isHealthDataAvailable() else { return }
         guard !busy else { exportAgain = true; return }
         busy = true
         defer { busy = false }
@@ -199,14 +212,18 @@ private final class WorkoutExporter: ObservableObject {
             exportAgain = false
             do {
                 let (days, everest) = try await summaries()
+                stairSessions = everest.sessions
                 guard !days.isEmpty else {
                     status = "No workouts were visible to the app. Check Apple Health permissions."
                     return
                 }
-                stairSessions = everest.sessions
+                guard UserDefaults.standard.data(forKey: folderKey) != nil else {
+                    status = "Loaded \(stairSessions.count) stair workouts. Choose an iCloud Drive folder in Export to sync them."
+                    continue
+                }
                 try write(days, as: "outwork-workouts.json")
                 try write(everest, as: "everest-sessions.json")
-                status = "Exported \(days.count) workout days."
+                status = "Exported \(days.count) workout days and \(stairSessions.count) stair workouts."
             } catch { status = error.localizedDescription }
         } while exportAgain
     }
