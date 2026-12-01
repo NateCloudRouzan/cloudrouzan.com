@@ -189,3 +189,21 @@ Running and calorie record results are saved in the app's local data after
 identifier and restore those results and manually saved Nike entries. A refresh
 with no visible Health results leaves existing scores available. Deleting the
 app removes local records and evidence.
+
+## Friends TestFlight build
+
+The **Outwrk** shared Xcode scheme archives the separate friends target with
+bundle ID `com.cloudrouzan.outwrk`. Its source excludes the admin export,
+iCloud Drive writer, Health background delivery, and Sisyphus tools at compile
+time. The **Outwork Export** target keeps bundle ID
+`com.cloudrouzan.outworkexport` for the existing admin install and local data.
+
+After the Apple Developer Program membership activates, select the paid team
+in **Outwrk → Signing & Capabilities**. Create the matching Outwrk record in
+App Store Connect. Archive the **Outwrk** scheme for a generic iOS device and
+upload it for external TestFlight distribution. Use
+`https://cloudrouzan.com/OutworkNate/privacy/` as the privacy and support URL.
+Complete App Store Connect's privacy questionnaire for the display name,
+membership identifier, optional group photo, and intentionally shared fitness
+results. Set up an external tester group and provide review instructions with a
+separate invite for Apple’s reviewer. Share the real crew code only with the crew.
