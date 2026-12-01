@@ -1,5 +1,8 @@
+import ImageIO
+import PhotosUI
 import Security
 import SwiftUI
+import UIKit
 
 private enum BoardMetric: Hashable, Identifiable {
     case run(RecordCategory)
@@ -41,6 +44,7 @@ struct OutworkGroupBoard: View {
     @State private var board: GroupBoard?
     @State private var loading = false
     @State private var submitting = false
+    @State private var editingPhoto = false
     @State private var confirmShare = false
     @State private var confirmLeave = false
     @State private var message: String?
@@ -61,6 +65,15 @@ struct OutworkGroupBoard: View {
                     }
                 } else {
                     Section {
+                        Button {
+                            editingPhoto = true
+                        } label: {
+                            HStack {
+                                BoardAvatar(photo: board?.avatar, name: "You")
+                                Text("Edit profile photo")
+                            }
+                        }
+                        .disabled(submitting)
                         Picker("Standings", selection: $metric) {
                             Text("This Week").tag(BoardMetric.week)
                             Text("This Month").tag(BoardMetric.month)
@@ -79,13 +92,18 @@ struct OutworkGroupBoard: View {
                             if board.rows.isEmpty { Text("No scores shared yet.") }
                             ForEach(board.rows) { row in
                                 if row.rank > 20 { Text("Your rank").font(.caption).foregroundStyle(.secondary) }
-                                LabeledContent("#\(row.rank) \(row.mine == 1 ? "You" : row.name)") {
+                                LabeledContent {
                                     VStack(alignment: .trailing) {
                                         Text(metric.display(row.value)).monospacedDigit()
                                         Text(row.sourceLabel + " · " + row.achieved)
                                             .font(.caption).foregroundStyle(.secondary)
                                         Text("Updated " + row.updated.prefix(10))
                                             .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                } label: {
+                                    HStack {
+                                        BoardAvatar(photo: row.avatar, name: row.name)
+                                        Text("#\(row.rank) \(row.mine == 1 ? "You" : row.name)")
                                     }
                                 }
                             }
@@ -98,6 +116,12 @@ struct OutworkGroupBoard: View {
             }
             .navigationTitle("Leaderboard")
             .refreshable { await refresh() }
+            .sheet(isPresented: $editingPhoto) {
+                BoardPhotoEditor(current: board?.avatar) { photo in
+                    _ = try await send("profile", method: "PUT", body: JSONEncoder().encode(BoardPhotoPayload(photo: photo)))
+                    await refresh()
+                }
+            }
             .task {
                 token = try? BoardCredential.load()
                 if token != nil { await refresh() }
@@ -255,6 +279,7 @@ private struct GroupBoard: Decodable {
     let group: String
     let period: String
     let rows: [BoardRow]
+    let avatar: String?
 }
 private struct BoardRow: Decodable, Identifiable {
     let rank: Int
@@ -264,6 +289,7 @@ private struct BoardRow: Decodable, Identifiable {
     let source: String
     let updated: String
     let mine: Int
+    let avatar: String?
 
     var id: Int { rank }
     var sourceLabel: String {
@@ -315,5 +341,111 @@ private enum BoardCredential {
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw BoardError.message("Couldn’t clear your local membership.")
         }
+    }
+}
+
+
+private struct BoardPhotoPayload: Encodable {
+    let photo: String?
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(photo, forKey: .avatar)
+    }
+
+    private enum CodingKeys: String, CodingKey { case avatar }
+}
+
+private struct BoardAvatar: View {
+    let photo: String?
+    let name: String
+
+    var body: some View {
+        Group {
+            if let photo, let data = Data(base64Encoded: photo), let image = UIImage(data: data) {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                Text(name.prefix(1).uppercased())
+                    .font(.caption.bold())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(.quaternary)
+            }
+        }
+        .frame(width: 38, height: 38)
+        .clipShape(Circle())
+        .accessibilityHidden(true)
+    }
+}
+
+private struct BoardPhotoEditor: View {
+    let current: String?
+    let save: (String?) async throws -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected: PhotosPickerItem?
+    @State private var photo: String?
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    BoardAvatar(photo: photo, name: "You")
+                    PhotosPicker("Choose a photo", selection: $selected, matching: .images)
+                        .disabled(busy)
+                    if photo != nil {
+                        Button("Remove photo", role: .destructive) { photo = nil }
+                            .disabled(busy)
+                    }
+                    Text("Your profile photo is visible to members of your group.")
+                }
+                if let error { Text(error) }
+            }
+            .navigationTitle("Profile photo")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(busy)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { Task { await submit() } }
+                        .disabled(busy || photo == current)
+                }
+            }
+            .onAppear { photo = current }
+            .onChange(of: selected) { _, item in
+                guard let item else { return }
+                busy = true
+                Task { await load(item) }
+            }
+        }
+    }
+
+    @MainActor
+    private func load(_ item: PhotosPickerItem) async {
+        defer { busy = false }
+        do {
+            guard let data = try await item.loadTransferable(type: Data.self),
+                  let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 128,
+                  ] as CFDictionary) else { throw BoardError.message("Couldn’t open that photo.") }
+            let image = UIImage(cgImage: thumbnail)
+            guard let jpeg = [0.75, 0.5, 0.3].lazy.compactMap({ image.jpegData(compressionQuality: $0) })
+                .first(where: { $0.count <= 12000 }) else { throw BoardError.message("Choose a smaller photo.") }
+            photo = jpeg.base64EncodedString()
+            error = nil
+        } catch { self.error = error.localizedDescription }
+    }
+
+    @MainActor
+    private func submit() async {
+        busy = true
+        defer { busy = false }
+        do {
+            try await save(photo)
+            dismiss()
+        } catch { self.error = error.localizedDescription }
     }
 }

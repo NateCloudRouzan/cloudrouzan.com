@@ -12,7 +12,7 @@ struct OutworkExportApp: App {
         WindowGroup {
             TabView {
                 CalorieChallenge(exporter: exporter)
-                    .tabItem { Label("Challenge", systemImage: "flame") }
+                    .tabItem { Label("Me vs Diesel", systemImage: "flame") }
                 RunningRecordsView(load: exporter.runningRecords, loadCalories: exporter.calorieRecords)
                     .tabItem { Label("Records", systemImage: "trophy") }
                 OutworkGroupBoard(running: exporter.runningRecords, calories: exporter.calorieRecords,
@@ -520,7 +520,7 @@ private enum ChallengeError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .healthUnavailable: "Apple Health is unavailable on this device."
-        case .feedUnavailable: "Nate’s published calories are temporarily unavailable."
+        case .feedUnavailable: "Diesel’s published calories are temporarily unavailable."
         }
     }
 }
@@ -528,31 +528,83 @@ private enum ChallengeError: LocalizedError {
 private struct CalorieChallenge: View {
     @ObservedObject var exporter: WorkoutExporter
     @StateObject private var model = ChallengeScores()
+    @AppStorage("autoRefreshChallengeCalories") private var autoRefresh = false
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
+            ScrollView {
+                VStack(spacing: 18) {
+                    fightCard
                     DatePicker("Week ending", selection: $model.endDate, in: ...Date(), displayedComponents: .date)
-                    Text("Seven days · Pacific time")
+                    Toggle("Auto-import Apple Health calories", isOn: $autoRefresh)
+                    Button {
+                        Task { await model.compare(using: exporter) }
+                    } label: {
+                        Label(model.loading ? "Refreshing…" : "Refresh comparison", systemImage: "arrow.clockwise")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.loading)
+                    if let note = model.note {
+                        Text(note).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Text("Your workout data stays on this iPhone.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
-                Section("Active workout calories") {
-                    LabeledContent("You", value: model.yourScore)
-                    LabeledContent("Nate", value: model.nateScore)
-                    if let result = model.result { Text(result) }
-                    if let note = model.note { Text(note).foregroundStyle(.secondary) }
-                }
-                Section {
-                    Button("Compare this week") { Task { await model.compare(using: exporter) } }
-                        .disabled(model.loading)
-                    if model.loading { ProgressView("Loading workout totals") }
-                    Text("Your workouts stay on your iPhone.")
-                }
+                .padding()
             }
             .environment(\.timeZone, challengeCalendar.timeZone)
-            .navigationTitle("Calorie Challenge")
-            .onChange(of: model.endDate) { _, _ in model.clear() }
+            .navigationTitle("Me vs Diesel")
+            .task(id: autoRefresh) {
+                if autoRefresh { await model.compare(using: exporter) }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if autoRefresh && phase == .active {
+                    Task { await model.compare(using: exporter) }
+                }
+            }
+            .onChange(of: model.endDate) { _, _ in
+                model.clear()
+                if autoRefresh { Task { await model.compare(using: exporter) } }
+            }
         }
+    }
+
+    private var fightCard: some View {
+        VStack(spacing: 16) {
+            Text("TALE OF THE TAPE")
+                .font(.system(.caption, design: .monospaced, weight: .heavy))
+                .tracking(3)
+            Text("Active workout calories")
+                .font(.headline)
+            Text(model.periodDescription)
+                .font(.caption).foregroundStyle(.white.opacity(0.75))
+            HStack(spacing: 8) {
+                fighter("You", symbol: "bolt.fill", score: model.yourScore, color: Color(red: 0.80, green: 1, blue: 0.12))
+                Text("VS").font(.system(.caption, design: .monospaced, weight: .black))
+                fighter("Diesel", symbol: "tram.fill", score: model.nateScore, color: Color(red: 1, green: 0.66, blue: 0.35))
+            }
+            if let result = model.result { Text(result).font(.subheadline.bold()).multilineTextAlignment(.center) }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(20)
+        .foregroundStyle(.white)
+        .background(Color(red: 0.07, green: 0.09, blue: 0.12), in: RoundedRectangle(cornerRadius: 22))
+    }
+
+    private func fighter(_ name: String, symbol: String, score: String, color: Color) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: symbol).font(.title2.bold()).accessibilityHidden(true)
+            Text(name.uppercased()).font(.system(.headline, design: .monospaced, weight: .black))
+            Text(score).font(.system(.title3, design: .monospaced, weight: .heavy))
+                .lineLimit(1).minimumScaleFactor(0.55)
+        }
+        .foregroundStyle(color)
+        .padding(.vertical, 16)
+        .frame(maxWidth: .infinity)
+        .background(color.opacity(0.1), in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -564,6 +616,17 @@ private final class ChallengeScores: ObservableObject {
     @Published var nateScore = "—"
     @Published var result: String?
     @Published var note: String?
+    private var refreshID = UUID()
+
+    var periodDescription: String {
+        let day = challengeCalendar.startOfDay(for: endDate)
+        let start = challengeCalendar.date(byAdding: .day, value: -6, to: day)!
+        let format = DateFormatter()
+        format.calendar = challengeCalendar
+        format.timeZone = challengeCalendar.timeZone
+        format.setLocalizedDateFormatFromTemplate("MMM d")
+        return format.string(from: start) + " – " + format.string(from: day) + " · Pacific time"
+    }
 
     func clear() {
         yourScore = "—"
@@ -577,15 +640,16 @@ private final class ChallengeScores: ObservableObject {
         let day = challengeCalendar.startOfDay(for: selectedDate)
         let start = challengeCalendar.date(byAdding: .day, value: -6, to: day)!
         let end = challengeCalendar.date(byAdding: .day, value: 1, to: day)!
-        clear()
+        let id = UUID()
+        refreshID = id
         loading = true
-        defer { loading = false }
+        defer { if refreshID == id { loading = false } }
 
         do {
             async let published = nateCalories()
             let yours = try await exporter.challengeCalories(from: start, until: end)
             let feed = try await published
-            guard selectedDate == endDate else { return }
+            guard selectedDate == endDate, refreshID == id else { return }
             let format = DateFormatter()
             format.locale = Locale(identifier: "en_US_POSIX")
             format.calendar = challengeCalendar
@@ -601,16 +665,16 @@ private final class ChallengeScores: ObservableObject {
             var notes: [String] = []
             if yours.count == 0 { notes.append("No workouts were visible in Apple Health for this week.") }
             if yours.missing > 0 { notes.append("Your total excludes \(yours.missing) workouts without calorie data.") }
-            if days.count > calories.count { notes.append("Nate’s total excludes published days with incomplete calorie data.") }
-            if let latest = feed.keys.max() { notes.append("Nate’s latest published workout: \(latest).") }
+            if days.count > calories.count { notes.append("Diesel’s total excludes published days with incomplete calorie data.") }
+            if let latest = feed.keys.max() { notes.append("Diesel’s latest published workout: \(latest).") }
             note = notes.joined(separator: " ")
             if yours.count > yours.missing && !calories.isEmpty {
                 let difference = yours.total.rounded() - nate.rounded()
                 result = difference == 0 ? "Tied on available calories" :
-                    "\(difference > 0 ? "You lead" : "Nate leads") by \(kcal(abs(difference))) on available calories"
+                    "\(difference > 0 ? "You lead" : "Diesel leads") by \(kcal(abs(difference))) on available calories"
             }
         } catch {
-            if selectedDate == endDate { note = error.localizedDescription }
+            if selectedDate == endDate, refreshID == id, !Task.isCancelled { note = error.localizedDescription }
         }
     }
 

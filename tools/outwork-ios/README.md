@@ -147,3 +147,15 @@ digest in the database. Avoid adding real codes to migrations or Git.
 
 Run `node --test tests/outwork-leaderboard.test.mjs` to validate standings,
 private group isolation, updates, and removal with an in-memory database.
+
+## Outwrk appearance and automatic comparison
+
+The Home Screen name is **Outwrk**. In **Me vs Diesel**, enable **Auto-import
+Apple Health calories** to refresh the selected seven-day comparison when the
+tab opens, the app returns to the foreground, or the date changes. The toggle
+only refreshes the on-device comparison. Sharing to the leaderboard is a separate
+action, and Diesel's score reflects the latest published site snapshot.
+
+Members can change or remove their **Profile photo** from the Leaderboard tab.
+Only the selected, resized photo is stored and displayed to authenticated group
+members. Apply D1 migration `0003_outwork_profile_photos.sql` before deployment.
