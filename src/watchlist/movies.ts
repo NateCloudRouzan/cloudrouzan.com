@@ -194,7 +194,7 @@ const curatedMovies: Movie[] = [
     id: "river",
     title: "River",
     date: "2027-01-15",
-    companies: ["Universal Pictures", "Blumhouse", "Atomic Monster", "Spooky Pictures", "Shudder"],
+    companies: ["Universal Pictures", "Blumhouse", "Atomic Monster", "Independent Film Company", "Spooky Pictures", "Shudder"],
     genres: ["Horror", "Thriller"],
     summary: "Three siblings return home to scatter their father’s ashes and encounter a masked stranger.",
     source: "https://www.universalpictures.com/movies/river/",
