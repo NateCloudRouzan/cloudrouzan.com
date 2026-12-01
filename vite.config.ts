@@ -13,7 +13,13 @@ export default defineConfig({
       async generateBundle() {
         const days = JSON.parse(await readFile(workoutData, "utf8")) as Record<
           string,
-          { activeCalories: number | null }
+          {
+            activeCalories: number | null;
+            averageHeartRate: number | null;
+            duration: number;
+            workoutCount?: number;
+            heartRateMinutes?: number;
+          }
         >;
         this.emitFile({
           type: "asset",
@@ -21,6 +27,19 @@ export default defineConfig({
           source: JSON.stringify(
             Object.fromEntries(Object.entries(days).map(([date, day]) => [date, day.activeCalories])),
           ),
+        });
+        this.emitFile({
+          type: "asset",
+          fileName: "OutworkNate/comparison-days.json",
+          source: JSON.stringify(Object.fromEntries(
+            Object.entries(days).map(([date, day]) => [date, {
+              activeCalories: day.activeCalories,
+              averageHeartRate: day.averageHeartRate,
+              duration: day.duration,
+              workoutCount: day.workoutCount,
+              heartRateMinutes: day.heartRateMinutes,
+            }]),
+          )),
         });
       },
     },

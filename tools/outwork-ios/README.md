@@ -159,3 +159,12 @@ action, and Diesel's score reflects the latest published site snapshot.
 Members can change or remove their **Profile photo** from the Leaderboard tab.
 Only the selected, resized photo is stored and displayed to authenticated group
 members. Apply D1 migration `0003_outwork_profile_photos.sql` before deployment.
+
+The Me vs Diesel card shows total active calories, deduplicated workout count,
+and duration-weighted workout heart rate for the selected seven days, plus
+one calorie row per day. Days with incomplete calorie data display a dash
+and are excluded from both sides' calorie totals. The published
+`/OutworkNate/comparison-days.json` uses the same daily source as the classic
+page. Exports from older app builds have no workout count. A fresh export
+backfills counts and duration with recorded heart rate for older workouts
+still available in HealthKit.

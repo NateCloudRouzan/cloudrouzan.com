@@ -28,10 +28,21 @@ const summaries = Object.fromEntries(Object.entries(source).sort(([a], [b]) => a
       types.some((id) => !Number.isSafeInteger(id) || id <= 0))) {
     throw new Error("Invalid workout types.");
   }
+  const { workoutCount, heartRateMinutes } = day;
+  if (workoutCount !== undefined && (!Number.isSafeInteger(workoutCount) || workoutCount < 1)) {
+    throw new Error("Invalid workout count.");
+  }
+  if (heartRateMinutes !== undefined && (
+    !Number.isFinite(heartRateMinutes) || heartRateMinutes < 0 || heartRateMinutes > day.duration ||
+    ((heartRateMinutes === 0) !== (day.averageHeartRate === null))
+  )) throw new Error("Invalid heart-rate coverage.");
+  const duration = validateMetric(day.duration, 0.05);
   return [date, {
-    duration: validateMetric(day.duration, 0.05),
+    duration,
     activeCalories: validateMetric(day.activeCalories, 0, true),
     averageHeartRate: validateMetric(day.averageHeartRate, 1, true),
+    ...(workoutCount !== undefined && { workoutCount }),
+    ...(heartRateMinutes !== undefined && { heartRateMinutes: Math.min(heartRateMinutes, duration) }),
     ...(types && { workoutTypes: [...new Set(types)].sort((a, b) => a - b) }),
   }];
 }));
