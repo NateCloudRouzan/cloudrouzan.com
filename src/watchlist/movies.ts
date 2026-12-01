@@ -47,6 +47,16 @@ const curatedMovies: Movie[] = [
     source: "https://www.productionlist.com/production/the-conjuring-first-communion",
   },
   {
+    id: "pendulum",
+    title: "Pendulum",
+    date: "2027-01-01",
+    companies: ["Vertical", "Protozoa Pictures"],
+    genres: ["Horror", "Thriller"],
+    summary: "A couple seeking healing at a New Mexico retreat grows divided over its charismatic leader.",
+    source: "https://www.youtube.com/watch?v=0z9o6EP6wvw",
+    video: "0z9o6EP6wvw",
+  },
+  {
     id: "the-gallerist",
     title: "The Gallerist",
     date: "2026-12-04",
