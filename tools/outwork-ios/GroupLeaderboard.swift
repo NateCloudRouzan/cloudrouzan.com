@@ -119,6 +119,9 @@ struct OutworkGroupBoard: View {
                         .disabled(submitting)
                 }
                 if let message { Text(message) }
+                Section {
+                    Link("Privacy & support", destination: URL(string: "https://cloudrouzan.com/OutworkNate/privacy/")!)
+                }
             }
             .navigationTitle("Leaderboard")
             .refreshable { await refresh() }

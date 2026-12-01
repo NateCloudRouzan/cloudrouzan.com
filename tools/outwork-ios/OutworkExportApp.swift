@@ -1,9 +1,14 @@
 import CoreLocation
 import HealthKit
+#if OUTWRK_ADMIN
 import ImageIO
 import PhotosUI
+#endif
+
 import SwiftUI
+#if OUTWRK_ADMIN
 import UniformTypeIdentifiers
+#endif
 
 @main
 struct OutworkExportApp: App {
@@ -11,7 +16,9 @@ struct OutworkExportApp: App {
     @StateObject private var healthSync = HealthSync()
     @StateObject private var comparison = ChallengeScores()
     @AppStorage("autoRefreshChallengeCalories") private var wasAutoRefreshing = false
+    #if OUTWRK_ADMIN
     @Environment(\.scenePhase) private var scenePhase
+    #endif
 
     var body: some Scene {
         WindowGroup {
@@ -36,20 +43,26 @@ struct OutworkExportApp: App {
                     }
                 )
                     .tabItem { Label("Leaderboard", systemImage: "list.number") }
+                #if OUTWRK_ADMIN
                 everestLog
                     .tabItem { Label("Sisyphus", systemImage: "mountain.2") }
                 exportForm
                     .tabItem { Label("Export", systemImage: "square.and.arrow.up") }
+                #endif
             }
             .task {
+                #if OUTWRK_ADMIN
                 exporter.observe()
+                #endif
                 if OutworkGroupBoard.hasSavedMembership || wasAutoRefreshing { await syncAll() }
             }
+            #if OUTWRK_ADMIN
             .onChange(of: scenePhase) { phase in
                 if phase == .active {
                     Task { await exporter.refreshIfConfigured() }
                 }
             }
+            #endif
         }
     }
 
@@ -57,6 +70,7 @@ struct OutworkExportApp: App {
         await healthSync.refresh(using: exporter, comparison: comparison)
     }
 
+    #if OUTWRK_ADMIN
     private var everestLog: some View {
         NavigationStack {
             List {
@@ -125,8 +139,10 @@ struct OutworkExportApp: App {
             catch { exporter.status = error.localizedDescription }
         }
     }
+    #endif
 }
 
+#if OUTWRK_ADMIN
 private struct StairWorkoutDetail: View {
     let session: EverestExport.Session
     @ObservedObject var exporter: WorkoutExporter
@@ -181,6 +197,8 @@ private struct FloorEditor: View {
     }
 }
 
+#endif
+
 private struct Day: Encodable {
     let workoutTypes: [UInt]
     let duration: Double
@@ -204,6 +222,7 @@ private struct Day: Encodable {
     }
 }
 
+#if OUTWRK_ADMIN
 private struct EverestExport: Encodable {
     struct Session: Encodable, Identifiable {
         let id: String
@@ -219,8 +238,11 @@ private struct EverestExport: Encodable {
     let sessions: [Session]
 }
 
+#endif
+
 @MainActor
 private final class WorkoutExporter: ObservableObject {
+#if OUTWRK_ADMIN
     @Published var status = "Choose a private folder in iCloud Drive."
     @Published var busy = false
     @Published var choosingFolder = false
@@ -239,10 +261,13 @@ private final class WorkoutExporter: ObservableObject {
         UserDefaults.standard.set(floors, forKey: floorKey)
         await refresh()
     }
+#endif
+
     private let store = HKHealthStore()
     private let workoutType = HKObjectType.workoutType()
     private let heart = HKQuantityType(.heartRate)
     private let energy = HKQuantityType(.activeEnergyBurned)
+#if OUTWRK_ADMIN
     private let flights = HKQuantityType(.flightsClimbed)
     private let folderKey = "outworkExportFolder"
     private var observer: HKObserverQuery?
@@ -306,6 +331,8 @@ private final class WorkoutExporter: ObservableObject {
             } catch { status = error.localizedDescription }
         } while exportAgain
     }
+
+#endif
 
     func challengeCalories(from start: Date, until end: Date) async throws -> WorkoutCalories {
         guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
@@ -556,6 +583,7 @@ private final class WorkoutExporter: ObservableObject {
         }
     }
 
+#if OUTWRK_ADMIN
     private func summaries() async throws -> ([String: Day], EverestExport) {
         let start = challengeCalendar.date(from: DateComponents(year: 2026, month: 8, day: 10))!
         let sessions = try await workoutSessions(from: start, until: Date())
@@ -608,13 +636,18 @@ private final class WorkoutExporter: ObservableObject {
         }
         if let error = writeError { throw error }
         if let error = coordinationError { throw error }
-    }
+    }#endif
+
+
 }
 
+#if OUTWRK_ADMIN
 private enum ExportError: LocalizedError {
     case folder
     var errorDescription: String? { "Choose an accessible folder in iCloud Drive." }
 }
+
+#endif
 
 private let challengeCalendar: Calendar = {
     var calendar = Calendar(identifier: .gregorian)
@@ -622,6 +655,7 @@ private let challengeCalendar: Calendar = {
     return calendar
 }()
 
+#if OUTWRK_ADMIN
 private struct SisyphusClimbArtwork: View {
     let progress: Double
     let portrait: UIImage?
@@ -962,6 +996,8 @@ private struct SisyphusChallenge: View {
         return data
     }
 }
+
+#endif
 
 private enum ChallengeError: LocalizedError {
     case healthUnavailable, feedUnavailable
