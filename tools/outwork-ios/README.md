@@ -94,7 +94,7 @@ when the summary changes and merges it on a later run after checks pass.
 
 ## All-Time Records
 
-Open **Records** and tap **Check Apple Health**. Grant read access to Workouts
+Tap **Sync Health Data** in Me vs Diesel, then open **Records**. Grant read access to Workouts
 and Walking + Running Distance. The tab finds Farthest Run, Longest Run, and fastest 1K, mile, 5K, 10K, half marathon, and marathon
 across the running history Apple Health makes accessible. It uses elapsed time,
 interpolates splits from workout-associated distance samples, and can fall back
@@ -107,7 +107,7 @@ Enter the badge result and original date, then attach a screenshot to save. The 
 and the manual entry appears under **Your personal bests**. Manual entries
 are labeled by source and stored on the phone.
 
-Under **Active calorie records**, tap **Check calorie records** to find the
+Run **Sync Health Data**, then open **Active calorie records** to find the
 highest active workout calories in an hour, day, week, or month. Calendar
 records credit each workout to its start date in Pacific time, with weeks
 starting Monday. The hour score uses the end timestamps of short,
@@ -150,11 +150,12 @@ private group isolation, updates, and removal with an in-memory database.
 
 ## Outwrk appearance and automatic comparison
 
-The Home Screen name is **Outwrk**. In **Me vs Diesel**, enable **Auto-import
-Apple Health calories** to refresh the selected seven-day comparison when the
-tab opens, the app returns to the foreground, or the date changes. The toggle
-only refreshes the on-device comparison. Sharing to the leaderboard is a separate
-action, and Diesel's score reflects the latest published site snapshot.
+The Home Screen name is **Outwrk**. Signing into a group or launching with a saved
+membership refreshes Health data. In **Me vs Diesel**, tap **Sync Health Data**
+to refresh the current comparison, personal running and calorie records, and
+current week and month totals. Changing the comparison date after authorizing
+Health refreshes that comparison. Sharing a score remains a separate action,
+and Diesel's score reflects the latest published site snapshot.
 
 Members can change or remove their **Profile photo** from the Leaderboard tab.
 Only the selected, resized photo is stored and displayed to authenticated group
@@ -184,7 +185,7 @@ a loss. Only weekday console floors since enrollment and after the last loss
 move the boulder, at an estimated 10 feet per floor.
 
 Running and calorie record results are saved in the app's local data after
-**Check Apple Health** or **Check calorie records**. Updates use the same bundle
+**Sync Health Data**. Updates use the same bundle
 identifier and restore those results and manually saved Nike entries. A refresh
 with no visible Health results leaves existing scores available. Deleting the
 app removes local records and evidence.

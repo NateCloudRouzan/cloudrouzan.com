@@ -6,30 +6,53 @@ import UniformTypeIdentifiers
 @main
 struct OutworkExportApp: App {
     @StateObject private var exporter = WorkoutExporter()
+    @StateObject private var healthSync = HealthSync()
+    @StateObject private var comparison = ChallengeScores()
+    @AppStorage("autoRefreshChallengeCalories") private var wasAutoRefreshing = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             TabView {
-                CalorieChallenge(exporter: exporter)
+                CalorieChallenge(exporter: exporter, model: comparison, healthSync: healthSync, sync: syncAll)
                     .tabItem { Label("Me vs Diesel", systemImage: "flame") }
-                RunningRecordsView(load: exporter.runningRecords, loadCalories: exporter.calorieRecords)
+                RunningRecordsView(cached: healthSync.cached, syncMessage: healthSync.message)
                     .tabItem { Label("Records", systemImage: "trophy") }
-                OutworkGroupBoard(running: exporter.runningRecords, calories: exporter.calorieRecords,
-                                  periodCalories: exporter.challengeCalories)
+                OutworkGroupBoard(
+                    onJoin: syncAll, lastHealthSync: healthSync.lastSync, healthSyncInProgress: healthSync.running,
+                    running: {
+                        if let cached = healthSync.cached.running { return cached }
+                        return try await exporter.runningRecords()
+                    },
+                    calories: {
+                        if let cached = healthSync.cached.calories { return cached }
+                        return try await exporter.calorieRecords()
+                    },
+                    periodCalories: { start, end in
+                        if let score = healthSync.recentScore(from: start) { return score }
+                        return try await exporter.challengeCalories(from: start, until: end)
+                    }
+                )
                     .tabItem { Label("Leaderboard", systemImage: "list.number") }
                 everestLog
                     .tabItem { Label("Sisyphus", systemImage: "mountain.2") }
                 exportForm
                     .tabItem { Label("Export", systemImage: "square.and.arrow.up") }
             }
-            .task { exporter.observe() }
+            .task {
+                exporter.observe()
+                if OutworkGroupBoard.hasSavedMembership || wasAutoRefreshing { await syncAll() }
+            }
             .onChange(of: scenePhase) { phase in
                 if phase == .active {
                     Task { await exporter.refreshIfConfigured() }
                 }
             }
         }
+    }
+
+    private func syncAll() async {
+        await healthSync.refresh(using: exporter, comparison: comparison)
     }
 
     private var everestLog: some View {
@@ -241,7 +264,7 @@ private final class WorkoutExporter: ObservableObject {
         } while exportAgain
     }
 
-    func challengeCalories(from start: Date, until end: Date) async throws -> (total: Double, missing: Int, count: Int) {
+    func challengeCalories(from start: Date, until end: Date) async throws -> WorkoutCalories {
         guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
         try await store.requestAuthorization(toShare: [], read: [workoutType, energy])
         let sessions = try await workoutSessions(from: start, until: end)
@@ -249,18 +272,40 @@ private final class WorkoutExporter: ObservableObject {
         return (calories.reduce(0, +), sessions.count - calories.count, sessions.count)
     }
 
-    func comparisonDays(from start: Date, until end: Date) async throws -> [String: Day] {
+    func authorizeHealthSync() async throws {
         guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
-        try await store.requestAuthorization(toShare: [], read: [workoutType, energy, heart])
+        try await store.requestAuthorization(toShare: [], read: [
+            workoutType, energy, heart, HKQuantityType(.distanceWalkingRunning), HKSeriesType.workoutRoute()
+        ])
+    }
+
+    func currentPeriodCalories(until now: Date) async throws -> [Date: WorkoutCalories] {
+        var calendar = challengeCalendar
+        calendar.firstWeekday = 2
+        let starts = Set([.weekOfYear, Calendar.Component.month].compactMap {
+            calendar.dateInterval(of: $0, for: now)?.start
+        })
+        guard let first = starts.min() else { return [:] }
+        let groups = try await workoutSessions(from: first, until: now)
+        return Dictionary(uniqueKeysWithValues: starts.map { start in
+            let eligible = groups.filter { $0[0].startDate >= start }
+            let calories = eligible.compactMap(activeCalories)
+            return (start, (calories.reduce(0, +), eligible.count - calories.count, eligible.count))
+        })
+    }
+
+    func comparisonDays(from start: Date, until end: Date, requestAccess: Bool = true) async throws -> [String: Day] {
+        guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
+        if requestAccess { try await store.requestAuthorization(toShare: [], read: [workoutType, energy, heart]) }
         let sessions = try await workoutSessions(from: start, until: end)
         return dailySummaries(sessions)
     }
 
-    func runningRecords() async throws -> [RecordCategory: RunningRecord] {
+    func runningRecords(requestAccess: Bool = true) async throws -> [RecordCategory: RunningRecord] {
         guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
         let distance = HKQuantityType(.distanceWalkingRunning)
         let routeType = HKSeriesType.workoutRoute()
-        try await store.requestAuthorization(toShare: [], read: [workoutType, distance, routeType])
+        if requestAccess { try await store.requestAuthorization(toShare: [], read: [workoutType, distance, routeType]) }
         let running = HKQuery.predicateForWorkouts(with: .running)
         let query = HKSampleQueryDescriptor(predicates: [.workout(running)], sortDescriptors: [])
         let workouts = try await query.result(for: store)
@@ -354,9 +399,9 @@ private final class WorkoutExporter: ObservableObject {
         return traces
     }
 
-    func calorieRecords() async throws -> [CaloriePeriod: CalorieRecord] {
+    func calorieRecords(requestAccess: Bool = true) async throws -> [CaloriePeriod: CalorieRecord] {
         guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
-        try await store.requestAuthorization(toShare: [], read: [workoutType, energy])
+        if requestAccess { try await store.requestAuthorization(toShare: [], read: [workoutType, energy]) }
         let sessions = try await workoutSessions(from: .distantPast, until: Date())
         var calendar = challengeCalendar
         calendar.firstWeekday = 2
@@ -749,9 +794,9 @@ private enum ChallengeError: LocalizedError {
 
 private struct CalorieChallenge: View {
     @ObservedObject var exporter: WorkoutExporter
-    @StateObject private var model = ChallengeScores()
-    @AppStorage("autoRefreshChallengeCalories") private var autoRefresh = false
-    @Environment(\.scenePhase) private var scenePhase
+    @ObservedObject var model: ChallengeScores
+    @ObservedObject var healthSync: HealthSync
+    let sync: () async -> Void
 
     private let yourColor = Color(red: 0.80, green: 1, blue: 0.12)
     private let dieselColor = Color(red: 1, green: 0.66, blue: 0.35)
@@ -760,17 +805,19 @@ private struct CalorieChallenge: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 18) {
-                    fightCard
-                    DatePicker("Week ending", selection: $model.endDate, in: ...Date(), displayedComponents: .date)
-                    Toggle("Auto-import Apple Health calories", isOn: $autoRefresh)
                     Button {
-                        Task { await model.compare(using: exporter) }
+                        Task { await sync() }
                     } label: {
-                        Label(model.loading ? "Refreshing…" : "Refresh comparison", systemImage: "arrow.clockwise")
+                        Label(healthSync.running ? "Syncing Health Data…" : "Sync Health Data", systemImage: "arrow.clockwise")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(model.loading)
+                    .disabled(healthSync.running)
+                    fightCard
+                    DatePicker("Week ending", selection: $model.endDate, in: ...Date(), displayedComponents: .date)
+                    if let message = healthSync.message {
+                        Text(message).font(.footnote).foregroundStyle(.secondary)
+                    }
                     if let note = model.note {
                         Text(note).font(.footnote).foregroundStyle(.secondary)
                     }
@@ -781,17 +828,9 @@ private struct CalorieChallenge: View {
             }
             .environment(\.timeZone, challengeCalendar.timeZone)
             .navigationTitle("Me vs Diesel")
-            .task(id: autoRefresh) {
-                if autoRefresh { await model.compare(using: exporter) }
-            }
-            .onChange(of: scenePhase) { _, phase in
-                if autoRefresh && phase == .active {
-                    Task { await model.compare(using: exporter) }
-                }
-            }
             .onChange(of: model.endDate) { _, _ in
                 model.clear()
-                if autoRefresh { Task { await model.compare(using: exporter) } }
+                if healthSync.authorized { Task { await model.compare(using: exporter, requestAccess: false) } }
             }
         }
     }
@@ -904,7 +943,6 @@ private struct DailyComparisonRow: Identifiable {
 @MainActor
 private final class ChallengeScores: ObservableObject {
     @Published var endDate = Date()
-    @Published var loading = false
     @Published var yourScore = "—"
     @Published var nateScore = "—"
     @Published var result: String?
@@ -938,21 +976,20 @@ private final class ChallengeScores: ObservableObject {
         note = nil
     }
 
-    func compare(using exporter: WorkoutExporter) async {
+    @discardableResult
+    func compare(using exporter: WorkoutExporter, requestAccess: Bool = true) async -> Bool {
         let selectedDate = endDate
         let day = challengeCalendar.startOfDay(for: selectedDate)
         let start = challengeCalendar.date(byAdding: .day, value: -6, to: day)!
         let end = challengeCalendar.date(byAdding: .day, value: 1, to: day)!
         let id = UUID()
         refreshID = id
-        loading = true
-        defer { if refreshID == id { loading = false } }
 
         do {
             async let published = dieselDays()
-            let yours = try await exporter.comparisonDays(from: start, until: end).mapValues(ComparisonDay.init)
+            let yours = try await exporter.comparisonDays(from: start, until: end, requestAccess: requestAccess).mapValues(ComparisonDay.init)
             let feed = try await published
-            guard selectedDate == endDate, refreshID == id else { return }
+            guard selectedDate == endDate, refreshID == id else { return false }
             let format = DateFormatter()
             format.locale = Locale(identifier: "en_US_POSIX")
             format.calendar = challengeCalendar
@@ -1000,8 +1037,10 @@ private final class ChallengeScores: ObservableObject {
                 result = difference == 0 ? "Tied on available calories" :
                     "\(difference > 0 ? "You lead" : "Diesel leads") by \(kcal(abs(difference))) on available calories"
             }
+            return true
         } catch {
             if selectedDate == endDate, refreshID == id, !Task.isCancelled { note = error.localizedDescription }
+            return false
         }
     }
 
@@ -1031,5 +1070,87 @@ private final class ChallengeScores: ObservableObject {
         let (data, response) = try await URLSession.shared.data(from: url)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ChallengeError.feedUnavailable }
         return try JSONDecoder().decode([String: ComparisonDay].self, from: data)
+    }
+}
+
+
+private typealias WorkoutCalories = (total: Double, missing: Int, count: Int)
+
+@MainActor
+private final class HealthSync: ObservableObject {
+    @Published private(set) var cached: CachedHealthRecords
+    @Published private(set) var running = false
+    @Published private(set) var message: String?
+    @Published private(set) var lastSync: Date?
+    private(set) var authorized = false
+    private var periodScores: [Date: WorkoutCalories] = [:]
+
+    init() {
+        do {
+            cached = try CachedHealthRecords.load()
+        } catch {
+            cached = CachedHealthRecords()
+            message = "Saved Apple Health results could not be opened."
+        }
+    }
+
+    func recentScore(from start: Date) -> WorkoutCalories? {
+        guard let lastSync, Date().timeIntervalSince(lastSync) < 300 else { return nil }
+        return periodScores[start]
+    }
+
+    func refresh(using exporter: WorkoutExporter, comparison: ChallengeScores) async {
+        guard !running else { return }
+        running = true
+        message = nil
+        defer { running = false }
+
+        do {
+            try await exporter.authorizeHealthSync()
+            authorized = true
+        } catch {
+            if !Task.isCancelled { message = error.localizedDescription }
+            return
+        }
+
+        async let runningResults = exporter.runningRecords(requestAccess: false)
+        async let calorieResults = exporter.calorieRecords(requestAccess: false)
+        async let periods = exporter.currentPeriodCalories(until: Date())
+        let comparisonUpdated = await comparison.compare(using: exporter, requestAccess: false)
+
+        var next = cached
+        var problems: [String] = comparisonUpdated ? [] : ["Me vs Diesel could not be refreshed."]
+        do {
+            let refreshed = try await runningResults
+            if refreshed.isEmpty, let previous = cached.running, !previous.isEmpty {
+                problems.append("Showing saved running records.")
+            } else {
+                next.running = refreshed
+            }
+        } catch { problems.append("Running records could not be refreshed.") }
+        do {
+            let refreshed = try await calorieResults
+            if refreshed.isEmpty, let previous = cached.calories, !previous.isEmpty {
+                problems.append("Showing saved calorie records.")
+            } else {
+                next.calories = refreshed
+            }
+        } catch { problems.append("Calorie records could not be refreshed.") }
+        do { periodScores = try await periods }
+        catch {
+            periodScores = [:]
+            problems.append("Weekly and monthly totals could not be refreshed.")
+        }
+
+        guard !Task.isCancelled else { return }
+        do {
+            try next.save()
+            cached = next
+        } catch {
+            cached = next
+            problems.append("Updated records could not be saved on this iPhone.")
+        }
+        lastSync = Date()
+        message = problems.isEmpty ? "Health data synced." : problems.joined(separator: " ")
     }
 }
