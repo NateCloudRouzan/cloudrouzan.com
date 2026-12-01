@@ -640,6 +640,8 @@ private struct SisyphusClimbArtwork: View {
 
             let base = point(0.24, 0.87)
             let summit = point(0.72, 0.25)
+            let foothill = point(0, 0.95)
+            let farSlope = point(0.83, 0.68)
             let ascent = CGFloat(progress)
             let anchor = CGPoint(x: base.x + (summit.x - base.x) * ascent,
                                  y: base.y + (summit.y - base.y) * ascent)
@@ -652,7 +654,7 @@ private struct SisyphusClimbArtwork: View {
                                   point(0.58, 0.45), point(0.76, 0.67), point(0.91, 0.45),
                                   point(1, 0.62), point(1, 1), point(0, 1)]),
                          with: .color(.white.opacity(0.17)))
-            context.fill(polygon([point(0, 0.95), base, summit, point(0.83, 0.68), point(1, 0.88),
+            context.fill(polygon([foothill, base, summit, farSlope, point(1, 0.88),
                                   point(1, 1), point(0, 1)]),
                          with: .color(Color(red: 0.31, green: 0.21, blue: 0.20)))
             context.fill(polygon([summit, point(0.63, 0.37), point(0.69, 0.35), point(0.72, 0.44),
@@ -672,16 +674,34 @@ private struct SisyphusClimbArtwork: View {
                 context.stroke(path, with: .color(pale),
                                style: StrokeStyle(lineWidth: width * scale, lineCap: .round, lineJoin: .round))
             }
-            context.fill(polygon([pose(-3, -34), pose(8, -37), pose(16, -33), pose(19, -24),
-                                  pose(16, -16), pose(6, -13), pose(-4, -18), pose(-8, -26)]),
+            func ground(_ x: CGFloat) -> CGPoint {
+                let (left, right) = x < base.x ? (foothill, base)
+                    : x <= summit.x ? (base, summit) : (summit, farSlope)
+                let offset = (x - left.x) / (right.x - left.x)
+                return CGPoint(x: x, y: left.y + (right.y - left.y) * offset)
+            }
+
+            // Anchor the rock and both feet to the illustrated terrain at every elevation.
+            let contact = pose(6, -13)
+            let rockOffset = ground(contact.x).y - contact.y
+            func rock(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                let original = pose(x, y)
+                return CGPoint(x: original.x, y: original.y + rockOffset)
+            }
+            func foot(_ offset: CGFloat) -> CGPoint {
+                ground(pose(offset, 0).x)
+            }
+
+            context.fill(polygon([rock(-3, -34), rock(8, -37), rock(16, -33), rock(19, -24),
+                                  rock(16, -16), rock(6, -13), rock(-4, -18), rock(-8, -26)]),
                          with: .color(ochre))
-            context.fill(polygon([pose(8, -37), pose(16, -33), pose(19, -24), pose(16, -16),
-                                  pose(6, -13), pose(9, -24)]), with: .color(.black.opacity(0.25)))
-            limb([pose(-22, -23), pose(-29, -13), pose(-37, 4), pose(-43, 4)], width: 3.5)
-            limb([pose(-22, -23), pose(-15, -16), pose(-23, -2), pose(-17, -2)], width: 3.5)
+            context.fill(polygon([rock(8, -37), rock(16, -33), rock(19, -24), rock(16, -16),
+                                  rock(6, -13), rock(9, -24)]), with: .color(.black.opacity(0.25)))
+            limb([pose(-22, -23), pose(-29, -13), foot(-37), foot(-43)], width: 3.5)
+            limb([pose(-22, -23), pose(-15, -16), foot(-23), foot(-17)], width: 3.5)
             limb([pose(-23, -23), pose(-14, -34)], width: 6)
-            limb([pose(-15, -33), pose(-9, -30), pose(-5, -31)], width: 3)
-            limb([pose(-14, -35), pose(-8, -37), pose(-3, -36)], width: 3)
+            limb([pose(-15, -33), rock(-9, -30), rock(-5, -31)], width: 3)
+            limb([pose(-14, -35), rock(-8, -37), rock(-3, -36)], width: 3)
             if let portrait {
                 let side = 24 * scale
                 let head = CGRect(origin: pose(-26, -58), size: CGSize(width: side, height: side))
