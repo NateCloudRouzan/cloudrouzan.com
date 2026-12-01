@@ -106,3 +106,10 @@ Older Nike Run Club badges can be entered under **Nike Run Club records**.
 Enter the badge result and original date, then attach a screenshot to save. The better of the Apple Health result
 and the manual entry appears under **Your personal bests**. Manual entries
 are labeled by source and stored on the phone.
+
+Under **Active calorie records**, tap **Check calorie records** to find the
+highest active workout calories in an hour, day, week, or month. Calendar
+records credit each workout to its start date in Pacific time, with weeks
+starting Monday. The hour score uses the end timestamps of short,
+workout-associated energy samples. Workouts without those samples can still
+contribute their recorded calorie total to a calendar record.

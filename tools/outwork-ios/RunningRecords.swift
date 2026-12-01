@@ -53,8 +53,60 @@ struct RunningRecord: Codable {
     var meters: Double? = nil
 }
 
+enum CaloriePeriod: String, CaseIterable, Identifiable {
+    case hour = "Most in an hour"
+    case day = "Most in a day"
+    case week = "Most in a week"
+    case month = "Most in a month"
+
+    var id: Self { self }
+
+    var calendarComponent: Calendar.Component? {
+        switch self {
+        case .hour: nil
+        case .day: .day
+        case .week: .weekOfYear
+        case .month: .month
+        }
+    }
+}
+
+struct CalorieRecord {
+    let start: Date
+    let calories: Double
+}
+
+struct CalorieSample {
+    let end: Date
+    let calories: Double
+}
+
+func rollingHourRecord(_ samples: [CalorieSample]) -> CalorieRecord? {
+    let sorted = samples.sorted { $0.end < $1.end }
+    var first = 0
+    var total = 0.0
+    var best: CalorieRecord?
+    for (last, sample) in sorted.enumerated() {
+        let start = sample.end.addingTimeInterval(-3600)
+        total += sample.calories
+        while first <= last && sorted[first].end <= start {
+            total -= sorted[first].calories
+            first += 1
+        }
+        if total > (best?.calories ?? 0) {
+            best = CalorieRecord(start: start, calories: total)
+        }
+    }
+    return best
+}
+
 struct RunningRecordsView: View {
     let load: () async throws -> [RecordCategory: RunningRecord]
+    let loadCalories: () async throws -> [CaloriePeriod: CalorieRecord]
+    @State private var calorieRecords: [CaloriePeriod: CalorieRecord] = [:]
+    @State private var loadingCalories = false
+    @State private var checkedCalories = false
+    @State private var calorieError: String?
     @State private var nikeRecords: [String: NikeRecord] = [:]
     @State private var editingDistance: RecordCategory?
     @State private var records: [RecordCategory: RunningRecord] = [:]
@@ -85,6 +137,26 @@ struct RunningRecordsView: View {
                             LabeledContent(distance.title, value: checked ? "No qualifying run" : "—")
                         }
                     }
+                }
+                Section("Active calorie records") {
+                    ForEach(CaloriePeriod.allCases) { period in
+                        if let record = calorieRecords[period] {
+                            LabeledContent(period.rawValue) {
+                                VStack(alignment: .trailing) {
+                                    Text(record.calories.formatted(.number.precision(.fractionLength(0))) + " kcal")
+                                        .monospacedDigit()
+                                    Text(calorieDate(record.start, period: period)).foregroundStyle(.secondary)
+                                }
+                            }
+                        } else {
+                            LabeledContent(period.rawValue, value: checkedCalories ? "No data" : "—")
+                        }
+                    }
+                    Button("Check calorie records") { Task { await refreshCalories() } }
+                        .disabled(loadingCalories)
+                    if loadingCalories { ProgressView("Checking workout calories") }
+                    if let calorieError { Text(calorieError) }
+                    Text("Pacific time. Weeks start Monday. Hour records use timestamped samples. Calendar totals use recorded workout calories.")
                 }
                 Section("Nike Run Club records") {
                     ForEach(RecordCategory.allCases) { distance in
@@ -118,6 +190,35 @@ struct RunningRecordsView: View {
                 do { nikeRecords = try NikeRecord.load() }
                 catch { errorMessage = "Saved Nike records could not be opened." }
             }
+        }
+    }
+
+    private func calorieDate(_ date: Date, period: CaloriePeriod) -> String {
+        let format = DateFormatter()
+        format.timeZone = TimeZone(identifier: "America/Los_Angeles")
+        switch period {
+        case .hour:
+            format.dateStyle = .medium
+            format.timeStyle = .short
+        case .month:
+            format.setLocalizedDateFormatFromTemplate("MMMM yyyy")
+        default:
+            format.dateStyle = .medium
+        }
+        let text = format.string(from: date)
+        return period == .week || period == .hour ? "Starts " + text : text
+    }
+
+    @MainActor
+    private func refreshCalories() async {
+        loadingCalories = true
+        calorieError = nil
+        defer { loadingCalories = false }
+        do {
+            calorieRecords = try await loadCalories()
+            checkedCalories = true
+        } catch {
+            calorieError = error.localizedDescription
         }
     }
 

@@ -12,7 +12,7 @@ struct OutworkExportApp: App {
             TabView {
                 CalorieChallenge(exporter: exporter)
                     .tabItem { Label("Challenge", systemImage: "flame") }
-                RunningRecordsView(load: exporter.runningRecords)
+                RunningRecordsView(load: exporter.runningRecords, loadCalories: exporter.calorieRecords)
                     .tabItem { Label("Records", systemImage: "trophy") }
                 everestLog
                     .tabItem { Label("Everest", systemImage: "mountain.2") }
@@ -291,6 +291,53 @@ private final class WorkoutExporter: ObservableObject {
                 records[target] = candidate
             }
         }
+        return records
+    }
+
+    func calorieRecords() async throws -> [CaloriePeriod: CalorieRecord] {
+        guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
+        try await store.requestAuthorization(toShare: [], read: [workoutType, energy])
+        let sessions = try await workoutSessions(from: .distantPast, until: Date())
+        var calendar = challengeCalendar
+        calendar.firstWeekday = 2
+        var totals: [CaloriePeriod: [Date: Double]] = [:]
+        var samples: [CalorieSample] = []
+
+        for group in sessions {
+            try Task.checkCancellation()
+            let start = group[0].startDate
+            if let calories = activeCalories(group), calories > 0 {
+                for period in CaloriePeriod.allCases {
+                    guard let component = period.calendarComponent,
+                          let interval = calendar.dateInterval(of: component, for: start) else { continue }
+                    totals[period, default: [:]][interval.start, default: 0] += calories
+                }
+            }
+
+            // Select one recording per deduplicated workout for the hour score.
+            for workout in group.sorted(by: { $0.duration > $1.duration }) {
+                let predicate = HKQuery.predicateForObjects(from: workout)
+                let query = HKSampleQueryDescriptor(
+                    predicates: [.quantitySample(type: energy, predicate: predicate)],
+                    sortDescriptors: []
+                )
+                let timed = try await query.result(for: store).compactMap { sample -> CalorieSample? in
+                    let calories = sample.quantity.doubleValue(for: .kilocalorie())
+                    let duration = sample.endDate.timeIntervalSince(sample.startDate)
+                    guard duration >= 0, duration <= 300, sample.startDate >= workout.startDate,
+                          sample.endDate <= workout.endDate, calories.isFinite, calories > 0 else { return nil }
+                    return CalorieSample(end: sample.endDate, calories: calories)
+                }
+                guard timed.count > 1 else { continue }
+                samples.append(contentsOf: timed)
+                break
+            }
+        }
+        var records = totals.compactMapValues { periods -> CalorieRecord? in
+            periods.min { (-$0.value, $0.key) < (-$1.value, $1.key) }
+                .map { CalorieRecord(start: $0.key, calories: $0.value) }
+        }
+        records[.hour] = rollingHourRecord(samples)
         return records
     }
 
