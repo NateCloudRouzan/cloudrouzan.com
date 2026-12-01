@@ -91,3 +91,35 @@ The optional Mac LaunchAgent runs `bash scripts/publish-everest-workouts.sh
 `automation/everest-workouts`. It needs local access to the selected iCloud
 folder and working GitHub CLI authentication. It opens a data-only pull request
 when the summary changes and merges it on a later run after checks pass.
+
+## All-Time Records
+
+Open **Records** and tap **Check Apple Health**. Grant read access to Workouts
+and Walking + Running Distance. The tab finds Farthest Run, Longest Run, and fastest 1K, mile, 5K, 10K, half marathon, and marathon
+across the running history Apple Health makes accessible. It uses elapsed time,
+interpolates splits from workout-associated distance samples, and can fall back
+to the whole workout when its recorded distance is within five meters of the
+target. Long gaps and overlapping samples break a split. Records are calculated
+on-device and are private in this version.
+
+Older Nike Run Club badges can be entered under **Nike Run Club records**.
+Enter the badge result and original date, then attach a screenshot to save. The better of the Apple Health result
+and the manual entry appears under **Your personal bests**. Manual entries
+are labeled by source and stored on the phone.
+
+Under **Active calorie records**, tap **Check calorie records** to find the
+highest active workout calories in an hour, day, week, or month. Calendar
+records credit each workout to its start date in Pacific time, with weeks
+starting Monday. The hour score uses the end timestamps of short,
+workout-associated energy samples. Workouts without those samples can still
+contribute their recorded calorie total to a calendar record.
+
+When workout distance samples cannot provide an eligible split, Records can
+try timestamped GPS points from the workout route. Allow Workout Routes in
+Apple Health when prompted. These results are labeled **GPS estimated split**.
+GPS gaps, poor accuracy, and implausible jumps break a split. Route coordinates
+are used on-device and are excluded from both exports.
+
+Longest Run uses the duration recorded by Apple Health. For a timed distance,
+if a split is unavailable and the workout covers up to 2% more than the target,
+Records can credit the whole elapsed time with a label explaining the result.
