@@ -6,7 +6,12 @@ export type MovieChoice = "Theater" | "At home" | "Skip";
 const choices: MovieChoice[] = ["Theater", "At home", "Skip"];
 const trailerGroups = ["Undecided", "At home", "Theater", "Skip"] as const;
 const genres = [...new Set(movies.flatMap((movie) => movie.genres))].sort();
-const studios = [...new Set(movies.flatMap((movie) => movie.companies))].sort();
+// Keep these distributors selectable between release announcements.
+const studios = [...new Set([
+  "Independent Film Company",
+  "RLJE Films",
+  ...movies.flatMap((movie) => movie.companies),
+])].sort();
 const releaseMonth = new Intl.DateTimeFormat("en-US", {
   month: "long", year: "numeric", timeZone: "UTC",
 });
