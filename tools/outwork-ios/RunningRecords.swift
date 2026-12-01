@@ -1,4 +1,7 @@
+import ImageIO
+import PhotosUI
 import SwiftUI
+import UIKit
 
 enum RecordDistance: Double, CaseIterable, Identifiable {
     case mile = 1609.344
@@ -15,7 +18,7 @@ enum RecordDistance: Double, CaseIterable, Identifiable {
     }
 }
 
-struct RunningRecord {
+struct RunningRecord: Codable {
     let seconds: Double
     let date: Date
     let method: String
@@ -23,17 +26,24 @@ struct RunningRecord {
 
 struct RunningRecordsView: View {
     let load: () async throws -> [RecordDistance: RunningRecord]
+    @State private var nikeRecords: [String: NikeRecord] = [:]
+    @State private var editingDistance: RecordDistance?
     @State private var records: [RecordDistance: RunningRecord] = [:]
     @State private var loading = false
     @State private var checked = false
     @State private var errorMessage: String?
+
+    private func best(for distance: RecordDistance) -> RunningRecord? {
+        [records[distance], nikeRecords[distance.title]?.record].compactMap { $0 }
+            .min { ($0.seconds, $0.date) < ($1.seconds, $1.date) }
+    }
 
     var body: some View {
         NavigationStack {
             List {
                 Section("Your personal bests") {
                     ForEach(RecordDistance.allCases) { distance in
-                        if let record = records[distance] {
+                        if let record = best(for: distance) {
                             LabeledContent(distance.title) {
                                 VStack(alignment: .trailing) {
                                     Text(Duration.seconds(record.seconds.rounded()).formatted(.time(pattern: .minuteSecond)))
@@ -47,6 +57,17 @@ struct RunningRecordsView: View {
                         }
                     }
                 }
+                Section("Nike Run Club records") {
+                    ForEach(RecordDistance.allCases) { distance in
+                        Button {
+                            editingDistance = distance
+                        } label: {
+                            LabeledContent(distance.title, value: nikeRecords[distance.title].map {
+                                Duration.seconds($0.record.seconds).formatted(.time(pattern: .minuteSecond))
+                            } ?? "Add time")
+                        }
+                    }
+                }
                 Section {
                     Button("Check Apple Health") { Task { await refresh() } }
                         .disabled(loading)
@@ -56,6 +77,18 @@ struct RunningRecordsView: View {
                 }
             }
             .navigationTitle("All-Time Records")
+            .sheet(item: $editingDistance) { distance in
+                NikeRecordEditor(distance: distance, record: nikeRecords[distance.title]) { record in
+                    var next = nikeRecords
+                    next[distance.title] = record
+                    try NikeRecord.save(next)
+                    nikeRecords = next
+                }
+            }
+            .onAppear {
+                do { nikeRecords = try NikeRecord.load() }
+                catch { errorMessage = "Saved Nike records could not be opened." }
+            }
         }
     }
 
@@ -70,6 +103,136 @@ struct RunningRecordsView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+private struct NikeRecord: Codable {
+    let record: RunningRecord
+    let evidence: Data
+
+    private static var file: URL {
+        URL.applicationSupportDirectory.appending(path: "nike-running-records.json")
+    }
+
+    static func load() throws -> [String: Self] {
+        do {
+            return try JSONDecoder().decode([String: Self].self, from: Data(contentsOf: file))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return [:]
+        }
+    }
+
+    static func save(_ records: [String: Self]) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(records).write(to: file, options: [.atomic, .completeFileProtection])
+    }
+}
+
+private struct NikeRecordEditor: View {
+    let distance: RecordDistance
+    let record: NikeRecord?
+    let save: (NikeRecord?) throws -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var time = ""
+    @State private var date = Date()
+    @State private var photo: PhotosPickerItem?
+    @State private var evidence: Data?
+    @State private var loadingPhoto = false
+    @State private var errorMessage: String?
+
+    private var seconds: Double? {
+        let fields = time.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":", omittingEmptySubsequences: false)
+        guard (2...3).contains(fields.count) else { return nil }
+        let values = fields.compactMap { Int($0) }
+        guard values.count == fields.count, values.allSatisfy({ (0...1439).contains($0) }),
+              values.last! < 60, values.count == 2 || (values[0] < 24 && values[1] < 60) else { return nil }
+        let total = values.reduce(0) { $0 * 60 + $1 }
+        return (1..<86400).contains(total) ? Double(total) : nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Time (M:SS or H:MM:SS)", text: $time)
+                    .keyboardType(.numbersAndPunctuation)
+                DatePicker("Date set", selection: $date, in: ...Date(), displayedComponents: .date)
+                Section("Evidence") {
+                    PhotosPicker(selection: $photo, matching: .images) {
+                        Label(evidence == nil ? "Attach screenshot" : "Replace screenshot", systemImage: "photo")
+                    }
+                    .disabled(loadingPhoto)
+                    if loadingPhoto { ProgressView("Loading screenshot") }
+                    if let evidence, let image = UIImage(data: evidence) {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxHeight: 340)
+                            .accessibilityLabel("Nike Run Club record evidence")
+                    }
+                    Text("A screenshot showing the time and date is required.")
+                }
+                if let errorMessage { Text(errorMessage) }
+                if record != nil {
+                    Button("Remove record", role: .destructive) { persist(nil) }
+                }
+            }
+            .navigationTitle("Nike Run Club · \(distance.title)")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        guard let seconds, let evidence else { return }
+                        let best = RunningRecord(seconds: seconds, date: date, method: "Nike Run Club · entered manually")
+                        persist(NikeRecord(record: best, evidence: evidence))
+                    }
+                    .disabled(seconds == nil || evidence == nil || loadingPhoto)
+                }
+            }
+            .onAppear {
+                guard let record else { return }
+                date = record.record.date
+                evidence = record.evidence
+                let total = Int(record.record.seconds)
+                time = String(format: "%d:%02d", total / 60, total % 60)
+            }
+            .onChange(of: photo) { _, item in
+                guard let item else { return }
+                loadingPhoto = true
+                Task { await loadEvidence(item) }
+            }
+        }
+    }
+
+    private func persist(_ entry: NikeRecord?) {
+        do {
+            try save(entry)
+            dismiss()
+        } catch {
+            errorMessage = "Couldn’t save the change on this iPhone."
+        }
+    }
+
+    @MainActor
+    private func loadEvidence(_ item: PhotosPickerItem) async {
+        defer { loadingPhoto = false }
+        errorMessage = nil
+        do {
+            if let data = try await item.loadTransferable(type: Data.self),
+               let source = CGImageSourceCreateWithData(data as CFData, nil),
+               let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 1600
+               ] as CFDictionary),
+               let jpeg = UIImage(cgImage: thumbnail).jpegData(compressionQuality: 0.85) {
+                evidence = jpeg
+                return
+            }
+        } catch {}
+        errorMessage = "Couldn’t open that photo. Choose a screenshot to continue."
     }
 }
 

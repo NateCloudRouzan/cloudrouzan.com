@@ -101,3 +101,8 @@ interpolates splits from workout-associated distance samples, and can fall back
 to the whole workout when its recorded distance is within five meters of the
 target. Long gaps and overlapping samples break a split. Records are calculated
 on-device and are private in this version.
+
+Older Nike Run Club badges can be entered under **Nike Run Club records**.
+Enter the badge time and original date, then attach a screenshot to save. The faster of the Apple Health result
+and the manual entry appears under **Your personal bests**. Manual entries
+are labeled by source and stored on the phone.
