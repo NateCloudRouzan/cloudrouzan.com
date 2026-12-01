@@ -113,3 +113,9 @@ records credit each workout to its start date in Pacific time, with weeks
 starting Monday. The hour score uses the end timestamps of short,
 workout-associated energy samples. Workouts without those samples can still
 contribute their recorded calorie total to a calendar record.
+
+When workout distance samples cannot provide an eligible split, Records can
+try timestamped GPS points from the workout route. Allow Workout Routes in
+Apple Health when prompted. These results are labeled **GPS estimated split**.
+GPS gaps, poor accuracy, and implausible jumps break a split. Route coordinates
+are used on-device and are excluded from both exports.

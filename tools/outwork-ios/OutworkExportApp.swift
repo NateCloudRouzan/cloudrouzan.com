@@ -1,3 +1,4 @@
+import CoreLocation
 import HealthKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -241,7 +242,8 @@ private final class WorkoutExporter: ObservableObject {
     func runningRecords() async throws -> [RecordCategory: RunningRecord] {
         guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
         let distance = HKQuantityType(.distanceWalkingRunning)
-        try await store.requestAuthorization(toShare: [], read: [workoutType, distance])
+        let routeType = HKSeriesType.workoutRoute()
+        try await store.requestAuthorization(toShare: [], read: [workoutType, distance, routeType])
         let running = HKQuery.predicateForWorkouts(with: .running)
         let query = HKSampleQueryDescriptor(predicates: [.workout(running)], sortDescriptors: [])
         let workouts = try await query.result(for: store)
@@ -276,15 +278,20 @@ private final class WorkoutExporter: ObservableObject {
                               meters: $0.quantity.doubleValue(for: .meter()))
             }, workoutLength: elapsed)
 
+            var routeTraces: [RunningTrace]?
             for target in RecordCategory.allCases {
-                guard let meters = target.targetMeters else { continue }
+                guard let meters = target.targetMeters, total.map({ $0 + 5 >= meters }) ?? true else { continue }
                 let candidate: RunningRecord
                 if let time = trace.fastest(meters) {
                     candidate = RunningRecord(seconds: time, date: workout.startDate, method: "Estimated split")
                 } else if let total, abs(total - meters) <= 5, total / elapsed <= 13 {
                     candidate = RunningRecord(seconds: elapsed, date: workout.startDate, method: "Whole run")
                 } else {
-                    continue
+                    if routeTraces == nil {
+                        routeTraces = try await runningRouteTraces(for: workout, associated: associated, elapsed: elapsed)
+                    }
+                    guard let time = routeTraces?.compactMap({ $0.fastest(meters) }).min() else { continue }
+                    candidate = RunningRecord(seconds: time, date: workout.startDate, method: "GPS estimated split")
                 }
                 if let current = records[target],
                    (current.seconds, current.date) <= (candidate.seconds, candidate.date) { continue }
@@ -292,6 +299,34 @@ private final class WorkoutExporter: ObservableObject {
             }
         }
         return records
+    }
+
+    private func runningRouteTraces(for workout: HKWorkout, associated: NSPredicate, elapsed: Double) async throws -> [RunningTrace] {
+        let query = HKSampleQueryDescriptor(predicates: [.workoutRoute(associated)], sortDescriptors: [])
+        var traces: [RunningTrace] = []
+        do {
+            for route in try await query.result(for: store) {
+                var points: [CLLocation] = []
+                for try await location in HKWorkoutRouteQueryDescriptor(route).results(for: store) {
+                    points.append(location)
+                }
+                let ordered = points.sorted { $0.timestamp < $1.timestamp }
+                let samples = zip(ordered, ordered.dropFirst()).map { previous, current in
+                    let accurate = [previous, current].allSatisfy {
+                        (0...25).contains($0.horizontalAccuracy) && CLLocationCoordinate2DIsValid($0.coordinate)
+                    }
+                    let start = previous.timestamp.timeIntervalSince(workout.startDate)
+                    let end = current.timestamp.timeIntervalSince(workout.startDate)
+                    let meters = accurate && end - start <= 15 ? current.distance(from: previous) : 0
+                    return TimedDistance(start: start, end: end, meters: meters)
+                }
+                traces.append(RunningTrace(samples, workoutLength: elapsed))
+            }
+        } catch {
+            try Task.checkCancellation()
+            // A missing or unreadable route should not discard other workout results.
+        }
+        return traces
     }
 
     func calorieRecords() async throws -> [CaloriePeriod: CalorieRecord] {
