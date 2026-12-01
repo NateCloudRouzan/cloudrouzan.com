@@ -33,6 +33,11 @@ private enum BoardMetric: Hashable, Identifiable {
 }
 
 struct OutworkGroupBoard: View {
+    static var hasSavedMembership: Bool { (try? BoardCredential.load()) != nil }
+
+    let onJoin: () async -> Void
+    let lastHealthSync: Date?
+    let healthSyncInProgress: Bool
     let running: () async throws -> [RecordCategory: RunningRecord]
     let calories: () async throws -> [CaloriePeriod: CalorieRecord]
     let periodCalories: (Date, Date) async throws -> (total: Double, missing: Int, count: Int)
@@ -83,7 +88,8 @@ struct OutworkGroupBoard: View {
                         }
                         .disabled(submitting)
                         Button("Share my result") { confirmShare = true }
-                            .disabled(submitting)
+                            .disabled(submitting || healthSyncInProgress)
+                        if healthSyncInProgress { ProgressView("Syncing Health Data") }
                     }
                     Section(board?.group ?? "Top 20") {
                         if loading { ProgressView("Loading standings") }
@@ -126,6 +132,9 @@ struct OutworkGroupBoard: View {
                 token = try? BoardCredential.load()
                 if token != nil { await refresh() }
             }
+            .onChange(of: lastHealthSync) { _, _ in
+                if token != nil { Task { await refresh() } }
+            }
             .onChange(of: metric) { _, _ in
                 board = nil
                 Task { await refresh() }
@@ -154,7 +163,9 @@ struct OutworkGroupBoard: View {
             try BoardCredential.save(joined.token)
             token = joined.token
             code = ""
+            async let sync: Void = onJoin()
             await refresh()
+            await sync
         } catch { message = error.localizedDescription }
     }
 

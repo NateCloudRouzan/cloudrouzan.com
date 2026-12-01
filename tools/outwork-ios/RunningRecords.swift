@@ -123,7 +123,7 @@ private enum RecordStorage {
     }
 }
 
-private struct CachedHealthRecords: Codable {
+struct CachedHealthRecords: Codable {
     private static let filename = "health-records.json"
     var running: [RecordCategory: RunningRecord]?
     var calories: [CaloriePeriod: CalorieRecord]?
@@ -138,22 +138,15 @@ private struct CachedHealthRecords: Codable {
 }
 
 struct RunningRecordsView: View {
-    let load: () async throws -> [RecordCategory: RunningRecord]
-    let loadCalories: () async throws -> [CaloriePeriod: CalorieRecord]
-    @State private var calorieRecords: [CaloriePeriod: CalorieRecord] = [:]
-    @State private var loadingCalories = false
-    @State private var checkedCalories = false
-    @State private var calorieError: String?
+    let cached: CachedHealthRecords
+    let syncMessage: String?
     @State private var manualStoreReady = false
     @State private var nikeRecords: [String: NikeRecord] = [:]
     @State private var editingDistance: RecordCategory?
-    @State private var records: [RecordCategory: RunningRecord] = [:]
-    @State private var loading = false
-    @State private var checked = false
     @State private var errorMessage: String?
 
     private func best(for distance: RecordCategory) -> RunningRecord? {
-        [records[distance], nikeRecords[distance.title]?.record].compactMap { $0 }
+        [cached.running?[distance], nikeRecords[distance.title]?.record].compactMap { $0 }
             .min(by: distance.ranksBefore)
     }
 
@@ -172,13 +165,13 @@ struct RunningRecordsView: View {
                                 }
                             }
                         } else {
-                            LabeledContent(distance.title, value: checked ? "No qualifying run" : "—")
+                            LabeledContent(distance.title, value: cached.running != nil ? "No qualifying run" : "—")
                         }
                     }
                 }
                 Section("Active calorie records") {
                     ForEach(CaloriePeriod.allCases) { period in
-                        if let record = calorieRecords[period] {
+                        if let record = cached.calories?[period] {
                             LabeledContent(period.rawValue) {
                                 VStack(alignment: .trailing) {
                                     Text(record.calories.formatted(.number.precision(.fractionLength(0))) + " kcal")
@@ -187,13 +180,9 @@ struct RunningRecordsView: View {
                                 }
                             }
                         } else {
-                            LabeledContent(period.rawValue, value: checkedCalories ? "No data" : "—")
+                            LabeledContent(period.rawValue, value: cached.calories != nil ? "No data" : "—")
                         }
                     }
-                    Button("Check calorie records") { Task { await refreshCalories() } }
-                        .disabled(loadingCalories)
-                    if loadingCalories { ProgressView("Checking workout calories") }
-                    if let calorieError { Text(calorieError) }
                     Text("Pacific time. Weeks start Monday. Hour records use timestamped samples. Calendar totals use recorded workout calories.")
                 }
                 Section("Nike Run Club records") {
@@ -209,10 +198,9 @@ struct RunningRecordsView: View {
                     }
                 }
                 Section {
-                    Button("Check Apple Health") { Task { await refresh() } }
-                        .disabled(loading)
-                    if loading { ProgressView("Checking running workouts") }
                     if let errorMessage { Text(errorMessage) }
+                    if let syncMessage { Text(syncMessage) }
+                    Text("Use Sync Health Data in Me vs Diesel to update these records.")
                     Text("Results use elapsed time and stay on this iPhone.")
                 }
             }
@@ -237,19 +225,6 @@ struct RunningRecordsView: View {
             manualStoreReady = false
             errorMessage = "Saved Nike records could not be opened. Existing entries were preserved."
         }
-        do {
-            let cached = try CachedHealthRecords.load()
-            if let running = cached.running {
-                records = running
-                checked = true
-            }
-            if let calories = cached.calories {
-                calorieRecords = calories
-                checkedCalories = true
-            }
-        } catch {
-            errorMessage = "Saved Apple Health results could not be opened."
-        }
     }
 
     private func calorieDate(_ date: Date, period: CaloriePeriod) -> String {
@@ -268,47 +243,6 @@ struct RunningRecordsView: View {
         return period == .week || period == .hour ? "Starts " + text : text
     }
 
-    @MainActor
-    private func refreshCalories() async {
-        loadingCalories = true
-        calorieError = nil
-        defer { loadingCalories = false }
-        do {
-            let latest = try await loadCalories()
-            var cached = try CachedHealthRecords.load()
-            if latest.isEmpty, let previous = cached.calories, !previous.isEmpty {
-                calorieError = "No calorie records were visible in Apple Health. Showing your saved results."
-                return
-            }
-            cached.calories = latest
-            try cached.save()
-            calorieRecords = latest
-            checkedCalories = true
-        } catch {
-            calorieError = error.localizedDescription
-        }
-    }
-
-    @MainActor
-    private func refresh() async {
-        loading = true
-        errorMessage = nil
-        defer { loading = false }
-        do {
-            let latest = try await load()
-            var cached = try CachedHealthRecords.load()
-            if latest.isEmpty, let previous = cached.running, !previous.isEmpty {
-                errorMessage = "No running records were visible in Apple Health. Showing your saved results."
-                return
-            }
-            cached.running = latest
-            try cached.save()
-            records = latest
-            checked = true
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
 }
 
 struct NikeRecord: Codable {
