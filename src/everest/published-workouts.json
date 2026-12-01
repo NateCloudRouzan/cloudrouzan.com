@@ -5,5 +5,119 @@
     "activeCalories": 1546,
     "averageHeartRate": 161,
     "floors": 281
+  },
+  {
+    "date": "2026-11-24",
+    "durationSeconds": 4795,
+    "activeCalories": 1179,
+    "averageHeartRate": 158
+  },
+  {
+    "date": "2026-11-19",
+    "durationSeconds": 4261,
+    "activeCalories": 1036,
+    "averageHeartRate": 158
+  },
+  {
+    "date": "2026-11-17",
+    "durationSeconds": 4815,
+    "activeCalories": 1189,
+    "averageHeartRate": 159
+  },
+  {
+    "date": "2026-11-13",
+    "durationSeconds": 4727,
+    "activeCalories": 1218,
+    "averageHeartRate": 163
+  },
+  {
+    "date": "2026-11-10",
+    "durationSeconds": 4859,
+    "activeCalories": 1215,
+    "averageHeartRate": 159
+  },
+  {
+    "date": "2026-11-05",
+    "durationSeconds": 3709,
+    "activeCalories": 1016,
+    "averageHeartRate": 171
+  },
+  {
+    "date": "2026-11-03",
+    "durationSeconds": 4183,
+    "activeCalories": 1069,
+    "averageHeartRate": 162
+  },
+  {
+    "date": "2026-10-29",
+    "durationSeconds": 3760,
+    "activeCalories": 1012,
+    "averageHeartRate": 168
+  },
+  {
+    "date": "2026-10-27",
+    "durationSeconds": 3746,
+    "activeCalories": 967,
+    "averageHeartRate": 162
+  },
+  {
+    "date": "2026-10-26",
+    "durationSeconds": 351,
+    "activeCalories": 100,
+    "averageHeartRate": 178
+  },
+  {
+    "date": "2026-10-22",
+    "durationSeconds": 3787,
+    "activeCalories": 1051,
+    "averageHeartRate": 170
+  },
+  {
+    "date": "2026-10-20",
+    "durationSeconds": 3668,
+    "activeCalories": 1004,
+    "averageHeartRate": 167
+  },
+  {
+    "date": "2026-10-14",
+    "durationSeconds": 2777,
+    "activeCalories": 802,
+    "averageHeartRate": 171
+  },
+  {
+    "date": "2026-10-07",
+    "durationSeconds": 2811,
+    "activeCalories": 803,
+    "averageHeartRate": 169
+  },
+  {
+    "date": "2026-09-28",
+    "durationSeconds": 2669,
+    "activeCalories": 733,
+    "averageHeartRate": 168
+  },
+  {
+    "date": "2026-09-23",
+    "durationSeconds": 2499,
+    "activeCalories": 706,
+    "averageHeartRate": 172
+  },
+  {
+    "date": "2026-09-16",
+    "durationSeconds": 2725,
+    "activeCalories": 778,
+    "averageHeartRate": 171
+  },
+  {
+    "date": "2026-09-09",
+    "durationSeconds": 2803,
+    "activeCalories": 771,
+    "averageHeartRate": 165
+  },
+  {
+    "date": "2026-09-03",
+    "durationSeconds": 2922,
+    "activeCalories": 891,
+    "averageHeartRate": 179
   }
 ]
