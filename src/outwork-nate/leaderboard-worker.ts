@@ -1,0 +1,172 @@
+type Value = string | number;
+type Statement = {
+  bind: (...values: Value[]) => Statement;
+  first: <T>() => Promise<T | null>;
+  run: () => Promise<{ meta: { changes: number } }>;
+};
+export type LeaderboardDatabase = {
+  prepare(sql: string): Statement;
+  batch(statements: Statement[]): Promise<unknown>;
+};
+
+export const leaderboardPrefix = "/api/outwork/";
+const fastest = new Set(["1K", "Mile", "5K", "10K", "Half Marathon", "Marathon"]);
+const periodic = new Set(["week-calories", "month-calories"]);
+const metrics = new Set([
+  ...fastest, ...periodic, "Farthest Run", "Longest Run",
+  "Most in an hour", "Most in a day", "Most in a week", "Most in a month",
+]);
+const sources = new Set(["health", "gps", "screenshot", "whole-run"]);
+const reply = (value: unknown, status = 200) => Response.json(value, {
+  status, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" },
+});
+
+function hex(bytes: Uint8Array) {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function hash(value: string) {
+  return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))));
+}
+
+const pacific = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Los_Angeles" });
+function periods(now = new Date()) {
+  const today = pacific.format(now);
+  const date = new Date(today + "T00:00:00Z");
+  date.setUTCDate(date.getUTCDate() - (date.getUTCDay() + 6) % 7);
+  return { today, week: date.toISOString().slice(0, 10), month: today.slice(0, 7) + "-01" };
+}
+
+function periodFor(metric: string, current: ReturnType<typeof periods>) {
+  if (metric === "week-calories") return current.week;
+  if (metric === "month-calories") return current.month;
+  return "all";
+}
+
+async function readPayload(request: Request): Promise<Record<string, unknown>> {
+  const reader = request.body?.getReader();
+  if (!reader || request.headers.get("Content-Type")?.split(";")[0] !== "application/json") throw new Error();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let size = 0;
+  let body = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > 4096) {
+        await reader.cancel();
+        throw new Error();
+      }
+      body += decoder.decode(value, { stream: true });
+    }
+    const data = JSON.parse(body + decoder.decode()) as unknown;
+    if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error();
+    return data as Record<string, unknown>;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+type Member = { id: string; group_id: string; group_name: string };
+type Score = { metric: string; value: number; achieved: string; source: string };
+
+function scoreFrom(raw: unknown, current: ReturnType<typeof periods>): Score {
+  if (!raw || typeof raw !== "object") throw new Error();
+  const { metric, value, achieved, source } = raw as Partial<Score>;
+  if (typeof metric !== "string" || !metrics.has(metric)
+      || typeof value !== "number" || !Number.isFinite(value) || value < 0.01 || value > 1_700_000
+      || typeof achieved !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(achieved)
+      || !Number.isFinite(Date.parse(achieved)) || new Date(achieved).toISOString().slice(0, 10) !== achieved
+      || achieved < "1900-01-01" || achieved > current.today
+      || typeof source !== "string" || !sources.has(source)) throw new Error();
+  if (periodic.has(metric) && (source !== "health" || achieved !== periodFor(metric, current))) throw new Error();
+  return { metric, value: Math.round(value * 100) / 100, achieved, source };
+}
+
+export async function outworkLeaderboard(request: Request, url: URL, db?: LeaderboardDatabase): Promise<Response> {
+  if (url.hostname !== "cloudrouzan.com" && url.hostname !== "localhost" && url.hostname !== "127.0.0.1") {
+    return reply({ error: "Not found" }, 404);
+  }
+  if (!db) return reply({ error: "Leaderboard unavailable" }, 503);
+  const route = url.pathname.slice(leaderboardPrefix.length);
+  try {
+    if (route === "join" && request.method === "POST") {
+      const payload = await readPayload(request).catch(() => null);
+      const name = typeof payload?.name === "string" ? payload.name.trim() : "";
+      const code = typeof payload?.code === "string" ? payload.code.trim().toLowerCase() : "";
+      if (!/^[a-f0-9]{32}$/.test(code) || !name || name.length > 32 || /[\p{Cc}\p{Cf}]/u.test(name)) {
+        return reply({ error: "Enter a valid invite code and display name." }, 400);
+      }
+      const group = await db.prepare("SELECT id, name FROM outwork_groups WHERE invite_hash = ?")
+        .bind(await hash(code)).first<{ id: string; name: string }>();
+      if (!group) return reply({ error: "Invite code was not recognized." }, 403);
+      const id = crypto.randomUUID();
+      const token = hex(crypto.getRandomValues(new Uint8Array(32)));
+      const result = await db.prepare(`INSERT OR IGNORE INTO outwork_members (id, group_id, name, token_hash)
+        SELECT ?, ?, ?, ? WHERE (SELECT count(*) FROM outwork_members WHERE group_id = ?) < 100`)
+        .bind(id, group.id, name, await hash(token), group.id).run();
+      return result.meta.changes === 1 ? reply({ token, group: group.name }, 201)
+        : reply({ error: "That display name is taken or the group is full." }, 409);
+    }
+
+    const token = request.headers.get("Authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+    if (!token) return reply({ error: "Join a group first." }, 401);
+    const member = await db.prepare(`SELECT m.id, m.group_id, g.name AS group_name
+      FROM outwork_members m JOIN outwork_groups g ON g.id = m.group_id WHERE m.token_hash = ?`)
+      .bind(await hash(token)).first<Member>();
+    if (!member) return reply({ error: "Group membership is unavailable." }, 401);
+
+    const current = periods();
+    if (route === "scores" && request.method === "PUT") {
+      const payload = await readPayload(request).catch(() => null);
+      if (!Array.isArray(payload?.scores) || payload.scores.length === 0 || payload.scores.length > metrics.size) {
+        return reply({ error: "Invalid scores." }, 400);
+      }
+      let scores: Score[];
+      try {
+        scores = payload.scores.map((score) => scoreFrom(score, current));
+        if (new Set(scores.map((score) => score.metric)).size !== scores.length) throw new Error();
+      } catch {
+        return reply({ error: "Invalid score or a calorie period just ended. Refresh and try again." }, 400);
+      }
+      const updated = new Date().toISOString();
+      await db.batch(scores.map(({ metric, value, achieved, source }) => {
+        const comparison = fastest.has(metric) ? "<" : ">";
+        const update = periodic.has(metric) ? "1" : `excluded.value ${comparison} outwork_scores.value
+          OR (excluded.value = outwork_scores.value AND excluded.achieved < outwork_scores.achieved)`;
+        return db.prepare(`INSERT INTO outwork_scores (member_id, metric, period, value, achieved, source, updated)
+          VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (member_id, metric, period) DO UPDATE SET
+          value = excluded.value, achieved = excluded.achieved, source = excluded.source, updated = excluded.updated
+          WHERE ${update}`).bind(member.id, metric, periodFor(metric, current), value, achieved, source, updated);
+      }));
+      return reply({ saved: scores.length });
+    }
+
+    if (route === "board" && request.method === "GET") {
+      const metric = url.searchParams.get("metric") ?? "";
+      if (!metrics.has(metric)) return reply({ error: "Unknown metric." }, 400);
+      const direction = fastest.has(metric) ? "ASC" : "DESC";
+      const period = periodFor(metric, current);
+      const board = await db.prepare(`WITH standings AS (
+        SELECT row_number() OVER (ORDER BY s.value ${direction}, s.achieved, m.id) AS rank,
+          m.id, m.name, s.value, s.achieved, s.source, s.updated
+        FROM outwork_scores s JOIN outwork_members m ON m.id = s.member_id
+        WHERE m.group_id = ? AND s.metric = ? AND s.period = ?
+      )
+      SELECT json_group_array(json_object('rank', rank, 'name', name, 'value', value,
+        'achieved', achieved, 'source', source, 'updated', updated, 'mine', id = ?)) AS rows
+      FROM (SELECT * FROM standings WHERE rank <= 20 OR id = ? ORDER BY rank)`)
+        .bind(member.group_id, metric, period, member.id, member.id).first<{ rows: string }>();
+      return reply({ group: member.group_name, period, rows: JSON.parse(board?.rows ?? "[]") });
+    }
+
+    if (route === "membership" && request.method === "DELETE") {
+      await db.prepare("DELETE FROM outwork_members WHERE id = ?").bind(member.id).run();
+      return reply({ removed: true });
+    }
+    return reply({ error: "Not found" }, 404);
+  } catch {
+    return reply({ error: "Leaderboard temporarily unavailable." }, 503);
+  }
+}

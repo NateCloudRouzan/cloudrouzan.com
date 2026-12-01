@@ -1,0 +1,99 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { outworkLeaderboard } from "../src/outwork-nate/leaderboard-worker.ts";
+
+const migration = readFileSync(new URL("../migrations/0002_outwork_leaderboard.sql", import.meta.url), "utf8");
+
+function fixture() {
+  const sqlite = new DatabaseSync(":memory:");
+  sqlite.exec(migration);
+  const insertGroup = sqlite.prepare("INSERT INTO outwork_groups VALUES (?, ?, ?)");
+  const code = "1".repeat(32);
+  const otherCode = "2".repeat(32);
+  insertGroup.run("group-a", "Run Club", createHash("sha256").update(code).digest("hex"));
+  insertGroup.run("group-b", "Other Club", createHash("sha256").update(otherCode).digest("hex"));
+  const db = {
+    prepare(sql) {
+      const statement = sqlite.prepare(sql);
+      return {
+        bind(...args) {
+          return {
+            async first() { return statement.get(...args) ?? null; },
+            async run() { return { meta: { changes: statement.run(...args).changes } }; },
+          };
+        },
+      };
+    },
+    async batch(statements) { for (const statement of statements) await statement.run(); },
+  };
+
+  async function endpoint(path, { method = "GET", token, data } = {}) {
+    const url = new URL("https://cloudrouzan.com/api/outwork/" + path);
+    const response = await outworkLeaderboard(new Request(url, {
+      method,
+      headers: {
+        ...(token && { Authorization: "Bearer " + token }),
+        ...(data && { "Content-Type": "application/json" }),
+      },
+      body: data && JSON.stringify(data),
+    }), url, db);
+    return { status: response.status, body: await response.json() };
+  }
+
+  async function join(name, invite = code) {
+    const { status, body } = await endpoint("join", { method: "POST", data: { name, code: invite } });
+    assert.equal(status, 201);
+    return body.token;
+  }
+
+  async function share(token, metric, value, achieved = "2024-06-01") {
+    const result = await endpoint("scores", { method: "PUT", token,
+      data: { scores: [{ metric, value, achieved, source: "health" }] } });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+  }
+
+  return { endpoint, join, share, otherCode };
+}
+
+test("invite-only standings return the top twenty plus the viewer and keep groups isolated", async () => {
+  const { endpoint, join, share, otherCode } = fixture();
+  assert.equal((await endpoint("board?metric=Mile")).status, 401);
+  assert.equal((await endpoint("join", { method: "POST", data: { name: "Stranger", code: "0".repeat(32) } })).status, 403);
+  const viewer = await join("Nate");
+  await share(viewer, "Mile", 700);
+  for (let index = 0; index < 21; index += 1) {
+    await share(await join("Runner " + index), "Mile", 350 + index);
+  }
+  await share(await join("Outsider", otherCode), "Mile", 100);
+  const { body } = await endpoint("board?metric=Mile", { token: viewer });
+  assert.equal(body.rows.length, 21);
+  assert.equal(body.rows[0].value, 350);
+  assert.equal(body.rows[19].rank, 20);
+  assert.equal(body.rows[20].rank, 22);
+  assert.equal(body.rows[20].mine, 1);
+  await share(viewer, "Mile", 340);
+  await share(viewer, "Mile", 500);
+  const promoted = (await endpoint("board?metric=Mile", { token: viewer })).body.rows;
+  assert.equal(promoted.length, 20);
+  assert.equal(promoted[0].value, 340);
+});
+
+test("period totals can be corrected, high-score records retain the best, and leaving removes scores", async () => {
+  const { endpoint, join, share } = fixture();
+  const first = await join("First");
+  const second = await join("Second");
+  const month = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Los_Angeles" }).format(new Date()).slice(0, 7) + "-01";
+  await share(first, "month-calories", 1200, month);
+  await share(first, "month-calories", 1100, month);
+  await share(second, "month-calories", 1150, month);
+  const board = () => endpoint("board?metric=month-calories", { token: first });
+  assert.deepEqual((await board()).body.rows.map(row => row.value), [1150, 1100]);
+  await share(first, "Farthest Run", 20000);
+  await share(first, "Farthest Run", 15000);
+  assert.equal((await endpoint("board?metric=Farthest%20Run", { token: first })).body.rows[0].value, 20000);
+  assert.equal((await endpoint("membership", { method: "DELETE", token: second })).status, 200);
+  assert.equal((await board()).body.rows.length, 1);
+});

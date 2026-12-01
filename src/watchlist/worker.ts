@@ -1,14 +1,10 @@
+import { leaderboardPrefix, outworkLeaderboard, type LeaderboardDatabase } from "../outwork-nate/leaderboard-worker";
 import { backupLimit, parseBackup } from "./backup";
 
 type Snapshot = { revision: string; backup: string };
-type Statement = {
-  bind: (...values: string[]) => Statement;
-  first: <T>() => Promise<T | null>;
-  run: () => Promise<{ meta: { changes: number } }>;
-};
 type Env = {
   ASSETS: { fetch: (request: Request) => Promise<Response> };
-  WATCHLIST_DB?: { prepare: (sql: string) => Statement };
+  WATCHLIST_DB?: LeaderboardDatabase;
   WATCHLIST_ACCESS_ISSUER?: string;
   WATCHLIST_ACCESS_AUD?: string;
 };
@@ -83,6 +79,7 @@ async function readWrite(request: Request) {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname.startsWith(leaderboardPrefix)) return outworkLeaderboard(request, url, env.WATCHLIST_DB);
     if (!url.pathname.startsWith(api)) return env.ASSETS.fetch(request);
     if (url.hostname !== "cloudrouzan.com") return reply({ error: "Not found" }, 404);
     const issuer = env.WATCHLIST_ACCESS_ISSUER;

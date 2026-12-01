@@ -1,3 +1,4 @@
+import CoreLocation
 import HealthKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -12,6 +13,11 @@ struct OutworkExportApp: App {
             TabView {
                 CalorieChallenge(exporter: exporter)
                     .tabItem { Label("Challenge", systemImage: "flame") }
+                RunningRecordsView(load: exporter.runningRecords, loadCalories: exporter.calorieRecords)
+                    .tabItem { Label("Records", systemImage: "trophy") }
+                OutworkGroupBoard(running: exporter.runningRecords, calories: exporter.calorieRecords,
+                                  periodCalories: exporter.challengeCalories)
+                    .tabItem { Label("Leaderboard", systemImage: "list.number") }
                 everestLog
                     .tabItem { Label("Everest", systemImage: "mountain.2") }
                 exportForm
@@ -234,6 +240,151 @@ private final class WorkoutExporter: ObservableObject {
         let sessions = try await workoutSessions(from: start, until: end)
         let calories = sessions.compactMap(activeCalories)
         return (calories.reduce(0, +), sessions.count - calories.count, sessions.count)
+    }
+
+    func runningRecords() async throws -> [RecordCategory: RunningRecord] {
+        guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
+        let distance = HKQuantityType(.distanceWalkingRunning)
+        let routeType = HKSeriesType.workoutRoute()
+        try await store.requestAuthorization(toShare: [], read: [workoutType, distance, routeType])
+        let running = HKQuery.predicateForWorkouts(with: .running)
+        let query = HKSampleQueryDescriptor(predicates: [.workout(running)], sortDescriptors: [])
+        let workouts = try await query.result(for: store)
+        var records: [RecordCategory: RunningRecord] = [:]
+
+        for workout in workouts {
+            try Task.checkCancellation()
+            let elapsed = workout.endDate.timeIntervalSince(workout.startDate)
+            guard elapsed > 0, workout.endDate <= Date() else { continue }
+            let total = (workout.statistics(for: distance)?.sumQuantity() ?? workout.totalDistance)?.doubleValue(for: .meter())
+            if workout.duration.isFinite, workout.duration > 0, workout.duration <= elapsed {
+                let longest = RunningRecord(seconds: workout.duration, date: workout.startDate, method: "Recorded workout duration")
+                if records[.longest].map({ RecordCategory.longest.ranksBefore(longest, $0) }) ?? true {
+                    records[.longest] = longest
+                }
+            }
+            if let total, total.isFinite, total > 0, total / elapsed <= 13 {
+                let farthest = RunningRecord(seconds: elapsed, date: workout.startDate, method: "Whole run", meters: total)
+                if records[.farthest].map({ RecordCategory.farthest.ranksBefore(farthest, $0) }) ?? true {
+                    records[.farthest] = farthest
+                }
+            }
+            if let total, total < 995 { continue }
+
+            let associated = HKQuery.predicateForObjects(from: workout)
+            let samples = HKSampleQueryDescriptor(
+                predicates: [.quantitySample(type: distance, predicate: associated)],
+                sortDescriptors: []
+            )
+            let measurements = try await samples.result(for: store)
+            let trace = RunningTrace(measurements.map {
+                TimedDistance(start: $0.startDate.timeIntervalSince(workout.startDate),
+                              end: $0.endDate.timeIntervalSince(workout.startDate),
+                              meters: $0.quantity.doubleValue(for: .meter()))
+            }, workoutLength: elapsed)
+
+            var routeTraces: [RunningTrace]?
+            for target in RecordCategory.allCases {
+                guard let meters = target.targetMeters, total.map({ $0 + 5 >= meters }) ?? true else { continue }
+                let candidate: RunningRecord
+                if let time = trace.fastest(meters) {
+                    candidate = RunningRecord(seconds: time, date: workout.startDate, method: "Estimated split")
+                } else if let total, abs(total - meters) <= 5, total / elapsed <= 13 {
+                    candidate = RunningRecord(seconds: elapsed, date: workout.startDate, method: "Whole run")
+                } else {
+                    if routeTraces == nil {
+                        routeTraces = try await runningRouteTraces(for: workout, associated: associated, elapsed: elapsed)
+                    }
+                    if let time = routeTraces?.compactMap({ $0.fastest(meters) }).min() {
+                        candidate = RunningRecord(seconds: time, date: workout.startDate, method: "GPS estimated split")
+                    } else if let total, (meters...(meters * 1.02)).contains(total), total / elapsed <= 13 {
+                        candidate = RunningRecord(seconds: elapsed, date: workout.startDate,
+                                                  method: "Full time for a slightly longer run")
+                    } else {
+                        continue
+                    }
+                }
+                if let current = records[target],
+                   (current.seconds, current.date) <= (candidate.seconds, candidate.date) { continue }
+                records[target] = candidate
+            }
+        }
+        return records
+    }
+
+    private func runningRouteTraces(for workout: HKWorkout, associated: NSPredicate, elapsed: Double) async throws -> [RunningTrace] {
+        let query = HKSampleQueryDescriptor(predicates: [.workoutRoute(associated)], sortDescriptors: [])
+        var traces: [RunningTrace] = []
+        do {
+            for route in try await query.result(for: store) {
+                var points: [CLLocation] = []
+                for try await location in HKWorkoutRouteQueryDescriptor(route).results(for: store) {
+                    points.append(location)
+                }
+                let ordered = points.sorted { $0.timestamp < $1.timestamp }
+                let samples = zip(ordered, ordered.dropFirst()).map { previous, current in
+                    let accurate = [previous, current].allSatisfy {
+                        (0...25).contains($0.horizontalAccuracy) && CLLocationCoordinate2DIsValid($0.coordinate)
+                    }
+                    let start = previous.timestamp.timeIntervalSince(workout.startDate)
+                    let end = current.timestamp.timeIntervalSince(workout.startDate)
+                    let meters = accurate && end - start <= 15 ? current.distance(from: previous) : 0
+                    return TimedDistance(start: start, end: end, meters: meters)
+                }
+                traces.append(RunningTrace(samples, workoutLength: elapsed))
+            }
+        } catch {
+            try Task.checkCancellation()
+            // A missing or unreadable route should not discard other workout results.
+        }
+        return traces
+    }
+
+    func calorieRecords() async throws -> [CaloriePeriod: CalorieRecord] {
+        guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
+        try await store.requestAuthorization(toShare: [], read: [workoutType, energy])
+        let sessions = try await workoutSessions(from: .distantPast, until: Date())
+        var calendar = challengeCalendar
+        calendar.firstWeekday = 2
+        var totals: [CaloriePeriod: [Date: Double]] = [:]
+        var samples: [CalorieSample] = []
+
+        for group in sessions {
+            try Task.checkCancellation()
+            let start = group[0].startDate
+            if let calories = activeCalories(group), calories > 0 {
+                for period in CaloriePeriod.allCases {
+                    guard let component = period.calendarComponent,
+                          let interval = calendar.dateInterval(of: component, for: start) else { continue }
+                    totals[period, default: [:]][interval.start, default: 0] += calories
+                }
+            }
+
+            // Select one recording per deduplicated workout for the hour score.
+            for workout in group.sorted(by: { $0.duration > $1.duration }) {
+                let predicate = HKQuery.predicateForObjects(from: workout)
+                let query = HKSampleQueryDescriptor(
+                    predicates: [.quantitySample(type: energy, predicate: predicate)],
+                    sortDescriptors: []
+                )
+                let timed = try await query.result(for: store).compactMap { sample -> CalorieSample? in
+                    let calories = sample.quantity.doubleValue(for: .kilocalorie())
+                    let duration = sample.endDate.timeIntervalSince(sample.startDate)
+                    guard duration >= 0, duration <= 300, sample.startDate >= workout.startDate,
+                          sample.endDate <= workout.endDate, calories.isFinite, calories > 0 else { return nil }
+                    return CalorieSample(end: sample.endDate, calories: calories)
+                }
+                guard timed.count > 1 else { continue }
+                samples.append(contentsOf: timed)
+                break
+            }
+        }
+        var records = totals.compactMapValues { periods -> CalorieRecord? in
+            periods.min { (-$0.value, $0.key) < (-$1.value, $1.key) }
+                .map { CalorieRecord(start: $0.key, calories: $0.value) }
+        }
+        records[.hour] = rollingHourRecord(samples)
+        return records
     }
 
     private func activeCalories(_ group: [HKWorkout]) -> Double? {
