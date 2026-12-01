@@ -3,7 +3,7 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
-enum RecordCategory: String, CaseIterable, Identifiable {
+enum RecordCategory: String, CaseIterable, Codable, Identifiable {
     case farthest = "Farthest Run"
     case longest = "Longest Run"
     case oneK = "1K"
@@ -53,7 +53,7 @@ struct RunningRecord: Codable {
     var meters: Double? = nil
 }
 
-enum CaloriePeriod: String, CaseIterable, Identifiable {
+enum CaloriePeriod: String, CaseIterable, Codable, Identifiable {
     case hour = "Most in an hour"
     case day = "Most in a day"
     case week = "Most in a week"
@@ -71,7 +71,7 @@ enum CaloriePeriod: String, CaseIterable, Identifiable {
     }
 }
 
-struct CalorieRecord {
+struct CalorieRecord: Codable {
     let start: Date
     let calories: Double
 }
@@ -100,6 +100,43 @@ func rollingHourRecord(_ samples: [CalorieSample]) -> CalorieRecord? {
     return best
 }
 
+private enum RecordStorage {
+    static func load<Value: Decodable>(_ type: Value.Type, from filename: String) throws -> Value? {
+        let file = URL.applicationSupportDirectory.appending(path: filename)
+        do {
+            return try JSONDecoder().decode(type, from: Data(contentsOf: file))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return nil
+        }
+    }
+
+    static func save<Value: Encodable>(_ value: Value, to filename: String) throws {
+        let directory = URL.applicationSupportDirectory
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var localOnly = URLResourceValues()
+        localOnly.isExcludedFromBackup = true
+        let file = directory.appending(path: filename)
+        try JSONEncoder().encode(value).write(to: file, options: [.atomic, .completeFileProtection])
+        // Preserve the existing location for manual records, while keeping the files local.
+        var savedFile = file
+        try savedFile.setResourceValues(localOnly)
+    }
+}
+
+private struct CachedHealthRecords: Codable {
+    private static let filename = "health-records.json"
+    var running: [RecordCategory: RunningRecord]?
+    var calories: [CaloriePeriod: CalorieRecord]?
+
+    static func load() throws -> Self {
+        try RecordStorage.load(Self.self, from: filename) ?? Self()
+    }
+
+    func save() throws {
+        try RecordStorage.save(self, to: Self.filename)
+    }
+}
+
 struct RunningRecordsView: View {
     let load: () async throws -> [RecordCategory: RunningRecord]
     let loadCalories: () async throws -> [CaloriePeriod: CalorieRecord]
@@ -107,6 +144,7 @@ struct RunningRecordsView: View {
     @State private var loadingCalories = false
     @State private var checkedCalories = false
     @State private var calorieError: String?
+    @State private var manualStoreReady = false
     @State private var nikeRecords: [String: NikeRecord] = [:]
     @State private var editingDistance: RecordCategory?
     @State private var records: [RecordCategory: RunningRecord] = [:]
@@ -165,8 +203,9 @@ struct RunningRecordsView: View {
                         } label: {
                             LabeledContent(distance.title, value: nikeRecords[distance.title].map {
                                 distance.display($0.record)
-                            } ?? "Add time")
+                            } ?? "Add result")
                         }
+                        .disabled(!manualStoreReady)
                     }
                 }
                 Section {
@@ -180,16 +219,36 @@ struct RunningRecordsView: View {
             .navigationTitle("All-Time Records")
             .sheet(item: $editingDistance) { distance in
                 NikeRecordEditor(distance: distance, record: nikeRecords[distance.title]) { record in
-                    var next = nikeRecords
+                    var next = try NikeRecord.load()
                     next[distance.title] = record
                     try NikeRecord.save(next)
                     nikeRecords = next
                 }
             }
-            .onAppear {
-                do { nikeRecords = try NikeRecord.load() }
-                catch { errorMessage = "Saved Nike records could not be opened." }
+            .onAppear(perform: restoreRecords)
+        }
+    }
+
+    private func restoreRecords() {
+        do {
+            nikeRecords = try NikeRecord.load()
+            manualStoreReady = true
+        } catch {
+            manualStoreReady = false
+            errorMessage = "Saved Nike records could not be opened. Existing entries were preserved."
+        }
+        do {
+            let cached = try CachedHealthRecords.load()
+            if let running = cached.running {
+                records = running
+                checked = true
             }
+            if let calories = cached.calories {
+                calorieRecords = calories
+                checkedCalories = true
+            }
+        } catch {
+            errorMessage = "Saved Apple Health results could not be opened."
         }
     }
 
@@ -215,7 +274,15 @@ struct RunningRecordsView: View {
         calorieError = nil
         defer { loadingCalories = false }
         do {
-            calorieRecords = try await loadCalories()
+            let latest = try await loadCalories()
+            var cached = try CachedHealthRecords.load()
+            if latest.isEmpty, let previous = cached.calories, !previous.isEmpty {
+                calorieError = "No calorie records were visible in Apple Health. Showing your saved results."
+                return
+            }
+            cached.calories = latest
+            try cached.save()
+            calorieRecords = latest
             checkedCalories = true
         } catch {
             calorieError = error.localizedDescription
@@ -228,7 +295,15 @@ struct RunningRecordsView: View {
         errorMessage = nil
         defer { loading = false }
         do {
-            records = try await load()
+            let latest = try await load()
+            var cached = try CachedHealthRecords.load()
+            if latest.isEmpty, let previous = cached.running, !previous.isEmpty {
+                errorMessage = "No running records were visible in Apple Health. Showing your saved results."
+                return
+            }
+            cached.running = latest
+            try cached.save()
+            records = latest
             checked = true
         } catch {
             errorMessage = error.localizedDescription
@@ -240,21 +315,14 @@ struct NikeRecord: Codable {
     let record: RunningRecord
     let evidence: Data
 
-    private static var file: URL {
-        URL.applicationSupportDirectory.appending(path: "nike-running-records.json")
-    }
+    private static let filename = "nike-running-records.json"
 
     static func load() throws -> [String: Self] {
-        do {
-            return try JSONDecoder().decode([String: Self].self, from: Data(contentsOf: file))
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return [:]
-        }
+        try RecordStorage.load([String: Self].self, from: filename) ?? [:]
     }
 
     static func save(_ records: [String: Self]) throws {
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(records).write(to: file, options: [.atomic, .completeFileProtection])
+        try RecordStorage.save(records, to: filename)
     }
 }
 
