@@ -14,7 +14,7 @@ if [ "$(git branch --show-current)" != "$branch" ] || [ -n "$(git status --porce
   exit 1
 fi
 
-open_pr=$(gh pr list --repo "$repo" --base main --state open --json number,headRefName,headRefOid --jq 'map(select(.headRefName | startswith("automation/everest-workouts-"))) | .[0] | [.number,.headRefOid] | @tsv')
+open_pr=$(gh pr list --repo "$repo" --base main --state open --json number,headRefName,headRefOid --jq 'map(select(.headRefName | startswith("automation/everest-workouts-"))) | (.[0] // empty) | [.number,.headRefOid] | @tsv')
 if [ -n "$open_pr" ]; then
   read -r number head <<< "$open_pr"
   if gh pr checks "$number" --repo "$repo"; then
