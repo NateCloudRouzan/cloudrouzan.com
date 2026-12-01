@@ -45,22 +45,32 @@ struct OutworkExportApp: App {
                         .disabled(exporter.busy)
                     }
                 }
-                ForEach(exporter.stairSessions.reversed()) { session in
-                    Section(session.start.formatted(date: .abbreviated, time: .shortened)) {
-                        Text("Duration: \(Duration.seconds(session.durationSeconds).formatted(.time(pattern: .hourMinuteSecond)))")
-                        if let calories = session.activeCalories {
-                            Text("Active calories: \(calories.formatted(.number.precision(.fractionLength(0)))) kcal")
+                Section("Stair Stepper workouts") {
+                    if exporter.stairSessions.isEmpty {
+                        Text("No Stair Stepper workouts yet.").foregroundStyle(.secondary)
+                    } else {
+                        HStack {
+                            Text("Date")
+                            Spacer()
+                            Text("Floors").padding(.trailing, 20)
                         }
-                        if let heartRate = session.averageHeartRate {
-                            Text("Average heart rate: \(heartRate.formatted(.number.precision(.fractionLength(0)))) bpm")
-                        }
-                        if let flights = session.flights {
-                            Text("Apple Health flights: \(flights.formatted())")
-                        }
-                        NavigationLink {
-                            FloorEditor(session: session, exporter: exporter)
-                        } label: {
-                            Text(session.consoleFloors.map { "Console floors: \($0)" } ?? "Add console floors")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                        ForEach(exporter.stairSessions.reversed()) { session in
+                            NavigationLink {
+                                StairWorkoutDetail(session: session, exporter: exporter)
+                            } label: {
+                                HStack {
+                                    Text(session.start.formatted(date: .abbreviated, time: .omitted))
+                                    Spacer()
+                                    Text(session.consoleFloors?.formatted() ?? "Pending")
+                                        .monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                }
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel("\(session.start.formatted(date: .abbreviated, time: .omitted)), \(session.consoleFloors.map { "\($0) floors" } ?? "floors pending")")
+                            }
                         }
                     }
                 }
@@ -89,6 +99,37 @@ struct OutworkExportApp: App {
             do { try exporter.selectFolder(result.get()) }
             catch { exporter.status = error.localizedDescription }
         }
+    }
+}
+
+private struct StairWorkoutDetail: View {
+    let session: EverestExport.Session
+    @ObservedObject var exporter: WorkoutExporter
+
+    var body: some View {
+        let workout = exporter.stairSessions.first { $0.id == session.id } ?? session
+        List {
+            Section(workout.start.formatted(date: .abbreviated, time: .shortened)) {
+                LabeledContent("Duration", value: Duration.seconds(workout.durationSeconds)
+                    .formatted(.time(pattern: .hourMinuteSecond)))
+                if let calories = workout.activeCalories {
+                    LabeledContent("Active calories", value: calories.formatted(.number.precision(.fractionLength(0))) + " kcal")
+                }
+                if let heartRate = workout.averageHeartRate {
+                    LabeledContent("Average heart rate", value: heartRate.formatted(.number.precision(.fractionLength(0))) + " bpm")
+                }
+                if let flights = workout.flights {
+                    LabeledContent("Apple Health flights", value: flights.formatted())
+                }
+                NavigationLink {
+                    FloorEditor(session: workout, exporter: exporter)
+                } label: {
+                    LabeledContent("Console floors", value: workout.consoleFloors?.formatted() ?? "Add floors")
+                }
+            }
+        }
+        .navigationTitle("Stair Stepper")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -534,6 +575,79 @@ private let challengeCalendar: Calendar = {
     return calendar
 }()
 
+private struct SisyphusClimbArtwork: View {
+    let progress: Double
+
+    var body: some View {
+        Canvas { context, size in
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: size.width * x, y: size.height * y)
+            }
+            func polygon(_ points: [CGPoint]) -> Path {
+                Path { path in
+                    path.addLines(points)
+                    path.closeSubpath()
+                }
+            }
+
+            let base = point(0.24, 0.87)
+            let summit = point(0.72, 0.25)
+            let ascent = CGFloat(progress)
+            let anchor = CGPoint(x: base.x + (summit.x - base.x) * ascent,
+                                 y: base.y + (summit.y - base.y) * ascent)
+            let ochre = Color(red: 0.96, green: 0.70, blue: 0.38)
+            let pale = Color(red: 1.0, green: 0.85, blue: 0.62)
+            let sun = point(0.77, 0.28)
+            context.fill(Path(ellipseIn: CGRect(x: sun.x - 26, y: sun.y - 26, width: 52, height: 52)),
+                         with: .color(ochre.opacity(0.82)))
+            context.fill(polygon([point(0, 0.88), point(0.16, 0.52), point(0.39, 0.82),
+                                  point(0.58, 0.45), point(0.76, 0.67), point(0.91, 0.45),
+                                  point(1, 0.62), point(1, 1), point(0, 1)]),
+                         with: .color(.white.opacity(0.17)))
+            context.fill(polygon([point(0, 0.95), base, summit, point(0.83, 0.68), point(1, 0.88),
+                                  point(1, 1), point(0, 1)]),
+                         with: .color(Color(red: 0.31, green: 0.21, blue: 0.20)))
+            context.fill(polygon([summit, point(0.63, 0.37), point(0.69, 0.35), point(0.72, 0.44),
+                                  point(0.76, 0.40)]), with: .color(pale.opacity(0.8)))
+            let trail = Path { path in
+                path.move(to: base)
+                path.addLine(to: summit)
+            }
+            context.stroke(trail, with: .color(pale.opacity(0.7)), style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
+
+            let scale = min(size.width / 290, 1.25)
+            func pose(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: anchor.x + x * scale, y: anchor.y + y * scale)
+            }
+            func limb(_ points: [CGPoint], width: CGFloat) {
+                let path = Path { $0.addLines(points) }
+                context.stroke(path, with: .color(pale),
+                               style: StrokeStyle(lineWidth: width * scale, lineCap: .round, lineJoin: .round))
+            }
+            context.fill(polygon([pose(-3, -34), pose(8, -37), pose(16, -33), pose(19, -24),
+                                  pose(16, -16), pose(6, -13), pose(-4, -18), pose(-8, -26)]),
+                         with: .color(ochre))
+            context.fill(polygon([pose(8, -37), pose(16, -33), pose(19, -24), pose(16, -16),
+                                  pose(6, -13), pose(9, -24)]), with: .color(.black.opacity(0.25)))
+            limb([pose(-22, -23), pose(-29, -13), pose(-37, 4), pose(-43, 4)], width: 3.5)
+            limb([pose(-22, -23), pose(-15, -16), pose(-23, -2), pose(-17, -2)], width: 3.5)
+            limb([pose(-23, -23), pose(-14, -34)], width: 6)
+            limb([pose(-15, -33), pose(-9, -30), pose(-5, -31)], width: 3)
+            limb([pose(-14, -35), pose(-8, -37), pose(-3, -36)], width: 3)
+            context.fill(Path(ellipseIn: CGRect(origin: pose(-19, -45), size: CGSize(width: 8 * scale, height: 9 * scale))),
+                         with: .color(pale))
+        }
+        .frame(height: 174)
+        .background(
+            LinearGradient(colors: [Color(red: 0.19, green: 0.15, blue: 0.24), Color(red: 0.56, green: 0.32, blue: 0.24)],
+                           startPoint: .top, endPoint: .bottom),
+            in: RoundedRectangle(cornerRadius: 12)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .accessibilityHidden(true)
+    }
+}
+
 private struct SisyphusChallenge: View {
     @ObservedObject var exporter: WorkoutExporter
     @AppStorage("sisyphusEnrolledDate") private var enrolledDate = ""
@@ -604,28 +718,7 @@ private struct SisyphusChallenge: View {
     var body: some View {
         let progress = min(feet / (8848.86 / 0.3048), 1)
         VStack(alignment: .leading, spacing: 12) {
-            Canvas { context, size in
-                let base = CGPoint(x: size.width * 0.12, y: size.height * 0.86)
-                let summit = CGPoint(x: size.width * 0.69, y: size.height * 0.19)
-                let boulder = CGPoint(x: base.x + (summit.x - base.x) * progress,
-                                      y: base.y + (summit.y - base.y) * progress)
-                var mountain = Path()
-                mountain.move(to: CGPoint(x: 0, y: size.height))
-                mountain.addLine(to: base)
-                mountain.addLine(to: summit)
-                mountain.addLine(to: CGPoint(x: size.width, y: size.height))
-                mountain.closeSubpath()
-                context.fill(mountain, with: .color(.teal.opacity(0.55)))
-                var trail = Path()
-                trail.move(to: base)
-                trail.addLine(to: summit)
-                context.stroke(trail, with: .color(.white.opacity(0.7)), style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
-                context.fill(Path(ellipseIn: CGRect(x: boulder.x - 7, y: boulder.y - 13, width: 14, height: 14)),
-                             with: .color(.orange))
-            }
-            .frame(height: 140)
-            .background(.teal.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-            .accessibilityHidden(true)
+            SisyphusClimbArtwork(progress: progress)
             Text("\(feet.formatted(.number.precision(.fractionLength(0)))) ft · \(progress.formatted(.percent.precision(.fractionLength(1)))) of Everest")
                 .font(.headline)
             Text("Weekday console floors move the boulder. A higher active workout calorie score from a group challenger sends it back to base the next challenge day. Ties keep your progress.")
