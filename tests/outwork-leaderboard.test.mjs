@@ -144,4 +144,9 @@ test("Sisyphus settles each completed Pacific weekday using scores from the same
   assert.equal((await result()).body.lastLoss, dates[0]);
   assert.equal((await put(nate, dates[2], 899)).status, 200);
   assert.equal((await result()).body.lastLoss, dates[2]);
+  assert.equal((await put(await join("Top challenger"), dates[2], 1000)).status, 200);
+  assert.deepEqual((await result()).body.restarts, [
+    { date: dates[2], challenger: "Top challenger" },
+    { date: dates[0], challenger: "Challenger" },
+  ]);
 });

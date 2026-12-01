@@ -172,15 +172,20 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
     }
 
     if (route === "sisyphus" && request.method === "GET") {
-      const result = await db.prepare(`SELECT max(mine.period) AS lastLoss
+      const result = await db.prepare(`WITH losses AS (
+        SELECT mine.period AS date, (
+          SELECT opponent.name FROM outwork_scores other JOIN outwork_members opponent ON opponent.id = other.member_id
+          WHERE opponent.group_id = ? AND other.member_id != mine.member_id
+            AND other.metric = mine.metric AND other.period = mine.period AND other.value > mine.value
+          ORDER BY other.value DESC, opponent.name COLLATE NOCASE, opponent.id LIMIT 1
+        ) AS challenger
         FROM outwork_scores mine
         WHERE mine.member_id = ? AND mine.metric = 'sisyphus-calories' AND mine.period < ?
-          AND EXISTS (
-            SELECT 1 FROM outwork_scores other JOIN outwork_members opponent ON opponent.id = other.member_id
-            WHERE opponent.group_id = ? AND other.member_id != mine.member_id
-              AND other.metric = mine.metric AND other.period = mine.period AND other.value > mine.value
-          )`).bind(member.id, current.today, member.group_id).first<{ lastLoss: string | null }>();
-      return reply({ lastLoss: result?.lastLoss ?? null });
+      )
+      SELECT max(date) AS lastLoss, json_group_array(json_object('date', date, 'challenger', challenger)) AS entries
+      FROM (SELECT date, challenger FROM losses WHERE challenger IS NOT NULL ORDER BY date DESC)`)
+        .bind(member.group_id, member.id, current.today).first<{ lastLoss: string | null; entries: string }>();
+      return reply({ lastLoss: result?.lastLoss ?? null, restarts: JSON.parse(result?.entries ?? "[]") });
     }
 
     if (route === "scores" && request.method === "PUT") {
