@@ -538,6 +538,7 @@ private struct SisyphusChallenge: View {
     @ObservedObject var exporter: WorkoutExporter
     @AppStorage("sisyphusEnrolledDate") private var enrolledDate = ""
     @AppStorage("sisyphusLastLoss") private var lastLoss = ""
+    @AppStorage("sisyphusRestartHistory") private var storedRestarts = Data()
     @Environment(\.scenePhase) private var scenePhase
     @State private var confirming = false
     @State private var confirmingLeave = false
@@ -550,7 +551,32 @@ private struct SisyphusChallenge: View {
     }
 
     private struct ScoreBatch: Encodable { let days: [DailyScore] }
-    private struct Result: Decodable { let lastLoss: String? }
+    private struct Restart: Codable, Identifiable {
+        let date: String
+        let challenger: String?
+        var id: String { date }
+    }
+
+    private struct Result: Decodable {
+        let lastLoss: String?
+        let restarts: [Restart]?
+    }
+
+    private var restartHistory: [Restart] {
+        var entries = (try? JSONDecoder().decode([Restart].self, from: storedRestarts)) ?? []
+        if !lastLoss.isEmpty && !entries.contains(where: { $0.date == lastLoss }) {
+            entries.append(Restart(date: lastLoss, challenger: nil))
+        }
+        return entries.sorted { $0.date > $1.date }
+    }
+
+    private func displayDate(_ key: String) -> String {
+        guard let date = Self.dateFormat.date(from: key) else { return key }
+        let format = DateFormatter()
+        format.timeZone = challengeCalendar.timeZone
+        format.dateStyle = .medium
+        return format.string(from: date)
+    }
 
     private static let dateFormat: DateFormatter = {
         let format = DateFormatter()
@@ -607,7 +633,19 @@ private struct SisyphusChallenge: View {
             Text("Monday–Friday · Pacific time · Estimated at 10 ft per floor")
                 .font(.caption).foregroundStyle(.secondary)
             if !Self.isWeekday(Date()) { Text("Weekend pause").font(.subheadline.bold()) }
-            if !lastLoss.isEmpty { Text("Last reset was after \(lastLoss).").font(.footnote) }
+            LabeledContent("Restarts", value: restartHistory.count.formatted())
+            if !restartHistory.isEmpty {
+                DisclosureGroup("Restart history") {
+                    ForEach(restartHistory) { restart in
+                        if let challenger = restart.challenger {
+                            Text("Knocked down by \(challenger) on \(displayDate(restart.date))")
+                        } else {
+                            Text("Restart recorded on \(displayDate(restart.date))")
+                        }
+                    }
+                    .font(.footnote)
+                }
+            }
             if enrolledDate.isEmpty {
                 Button("Join Sisyphus Challenge") { confirming = true }
             } else {
@@ -670,6 +708,11 @@ private struct SisyphusChallenge: View {
             _ = try await request(token: token, body: JSONEncoder().encode(ScoreBatch(days: days)))
             if enrolling { enrolledDate = start }
             let result = try JSONDecoder().decode(Result.self, from: await request(token: token))
+            var entries = Dictionary(uniqueKeysWithValues: restartHistory.map { ($0.date, $0) })
+            for restart in result.restarts ?? [] where restart.date >= start {
+                entries[restart.date] = restart
+            }
+            storedRestarts = try JSONEncoder().encode(entries.values.sorted { $0.date > $1.date })
             if let loss = result.lastLoss, loss >= start { lastLoss = max(lastLoss, loss) }
             status = days.isEmpty ? "No complete weekday calorie totals to share yet." : "Weekday scores synced."
         } catch {
