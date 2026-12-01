@@ -236,7 +236,7 @@ struct RunningRecordsView: View {
     }
 }
 
-private struct NikeRecord: Codable {
+struct NikeRecord: Codable {
     let record: RunningRecord
     let evidence: Data
 

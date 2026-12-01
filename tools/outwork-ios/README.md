@@ -123,3 +123,27 @@ are used on-device and are excluded from both exports.
 Longest Run uses the duration recorded by Apple Health. For a timed distance,
 if a split is unavailable and the workout covers up to 2% more than the target,
 Records can credit the whole elapsed time with a label explaining the result.
+
+## Private group leaderboard
+
+The Leaderboard tab supports a private invite code, one display name per group,
+and twelve all-time categories plus the current week and month calorie boards.
+Tap **Share my result** on the selected board to submit its score. The service
+keeps the best all-time score per person and the latest score in the current
+calendar period. It shows the first twenty people and your rank if outside
+the top twenty. Leaving removes your server-side membership and scores.
+
+Only the display name, result, date, and source are shared with group members.
+Screenshot-backed entries require a photo on-device. A source label describes
+provenance and does not mean that the server reviewed the screenshot or verified
+the workout. Use the board with people you trust.
+
+The Worker routes `/api/outwork/*` to tables in the existing D1 database.
+Apply migration `0002_outwork_leaderboard.sql` before enabling the service.
+To seed a group, generate 16 random bytes as 32 lowercase hexadecimal characters,
+then insert a group name, unique ID and the SHA-256 hex digest of that invite
+code into `outwork_groups`. Share the original code privately. Store only its
+digest in the database. Avoid adding real codes to migrations or Git.
+
+Run `node --test tests/outwork-leaderboard.test.mjs` to validate standings,
+private group isolation, updates, and removal with an in-memory database.

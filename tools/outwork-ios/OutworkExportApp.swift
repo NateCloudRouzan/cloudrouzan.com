@@ -15,6 +15,9 @@ struct OutworkExportApp: App {
                     .tabItem { Label("Challenge", systemImage: "flame") }
                 RunningRecordsView(load: exporter.runningRecords, loadCalories: exporter.calorieRecords)
                     .tabItem { Label("Records", systemImage: "trophy") }
+                OutworkGroupBoard(running: exporter.runningRecords, calories: exporter.calorieRecords,
+                                  periodCalories: exporter.challengeCalories)
+                    .tabItem { Label("Leaderboard", systemImage: "list.number") }
                 everestLog
                     .tabItem { Label("Everest", systemImage: "mountain.2") }
                 exportForm
