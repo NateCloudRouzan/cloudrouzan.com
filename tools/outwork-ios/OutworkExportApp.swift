@@ -1,5 +1,7 @@
 import CoreLocation
 import HealthKit
+import ImageIO
+import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -622,6 +624,7 @@ private let challengeCalendar: Calendar = {
 
 private struct SisyphusClimbArtwork: View {
     let progress: Double
+    let portrait: UIImage?
 
     var body: some View {
         Canvas { context, size in
@@ -679,8 +682,18 @@ private struct SisyphusClimbArtwork: View {
             limb([pose(-23, -23), pose(-14, -34)], width: 6)
             limb([pose(-15, -33), pose(-9, -30), pose(-5, -31)], width: 3)
             limb([pose(-14, -35), pose(-8, -37), pose(-3, -36)], width: 3)
-            context.fill(Path(ellipseIn: CGRect(origin: pose(-19, -45), size: CGSize(width: 8 * scale, height: 9 * scale))),
-                         with: .color(pale))
+            if let portrait {
+                let side = 24 * scale
+                let head = CGRect(origin: pose(-26, -58), size: CGSize(width: side, height: side))
+                let outline = Path(ellipseIn: head)
+                var clipped = context
+                clipped.clip(to: outline)
+                clipped.draw(Image(uiImage: portrait).resizable(), in: head)
+                context.stroke(outline, with: .color(pale), lineWidth: max(1, scale))
+            } else {
+                context.fill(Path(ellipseIn: CGRect(origin: pose(-19, -45), size: CGSize(width: 8 * scale, height: 9 * scale))),
+                             with: .color(pale))
+            }
         }
         .frame(height: 174)
         .background(
@@ -698,6 +711,9 @@ private struct SisyphusChallenge: View {
     @AppStorage("sisyphusEnrolledDate") private var enrolledDate = ""
     @AppStorage("sisyphusLastLoss") private var lastLoss = ""
     @AppStorage("sisyphusRestartHistory") private var storedRestarts = Data()
+    @AppStorage("sisyphusPortrait") private var portraitData = Data()
+    @State private var portraitSelection: PhotosPickerItem?
+    @State private var portraitError: String?
     @Environment(\.scenePhase) private var scenePhase
     @State private var confirming = false
     @State private var confirmingLeave = false
@@ -763,7 +779,25 @@ private struct SisyphusChallenge: View {
     var body: some View {
         let progress = min(feet / (8848.86 / 0.3048), 1)
         VStack(alignment: .leading, spacing: 12) {
-            SisyphusClimbArtwork(progress: progress)
+            SisyphusClimbArtwork(progress: progress, portrait: UIImage(data: portraitData))
+            HStack {
+                PhotosPicker(selection: $portraitSelection, matching: .images) {
+                    Label(portraitData.isEmpty ? "Add your photo" : "Change your photo", systemImage: "person.crop.circle")
+                }
+                if !portraitData.isEmpty {
+                    Spacer(minLength: 8)
+                    Button("Remove photo") {
+                        portraitSelection = nil
+                        portraitData = Data()
+                        portraitError = nil
+                    }
+                }
+            }
+            .font(.footnote)
+            .buttonStyle(.borderless)
+            if let portraitError {
+                Text(portraitError).font(.footnote).foregroundStyle(.secondary)
+            }
             Text("\(feet.formatted(.number.precision(.fractionLength(0)))) ft · \(progress.formatted(.percent.precision(.fractionLength(1)))) of Everest")
                 .font(.headline)
             Text("Weekday console floors move the boulder. A higher active workout calorie score from a group challenger sends it back to base the next challenge day. Ties keep your progress.")
@@ -808,9 +842,44 @@ private struct SisyphusChallenge: View {
         } message: {
             Text("Future scores stop syncing. Previously shared results stay with the group, and rejoining starts a new climb.")
         }
+        .task(id: portraitSelection) {
+            guard let selection = portraitSelection else { return }
+            portraitError = nil
+            do {
+                guard let selected = try await selection.loadTransferable(type: Data.self),
+                      let thumbnail = Self.cropPortrait(selected) else {
+                    if !Task.isCancelled { portraitError = "Choose a different photo and try again." }
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                portraitData = thumbnail
+            } catch {
+                if !Task.isCancelled { portraitError = "Couldn’t load your photo. Try again." }
+            }
+        }
         .task { if !enrolledDate.isEmpty { await sync() } }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active && !enrolledDate.isEmpty { Task { await sync() } }
+        }
+    }
+
+    private static func cropPortrait(_ data: Data) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 512,
+              ] as CFDictionary) else { return nil }
+
+        let side = min(thumbnail.width, thumbnail.height)
+        let square = CGRect(x: (thumbnail.width - side) / 2, y: (thumbnail.height - side) / 2,
+                            width: side, height: side)
+        guard let cropped = thumbnail.cropping(to: square) else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: 128, height: 128)
+        return UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.85) { _ in
+            UIImage(cgImage: cropped).draw(in: CGRect(origin: .zero, size: size))
         }
     }
 
