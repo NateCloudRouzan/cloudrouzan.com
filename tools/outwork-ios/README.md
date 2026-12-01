@@ -95,7 +95,7 @@ when the summary changes and merges it on a later run after checks pass.
 ## All-Time Records
 
 Open **Records** and tap **Check Apple Health**. Grant read access to Workouts
-and Walking + Running Distance. The tab finds mile, 5K, and 10K personal bests
+and Walking + Running Distance. The tab finds Farthest Run, Longest Run, and fastest 1K, mile, 5K, 10K, half marathon, and marathon
 across the running history Apple Health makes accessible. It uses elapsed time,
 interpolates splits from workout-associated distance samples, and can fall back
 to the whole workout when its recorded distance is within five meters of the
@@ -103,6 +103,6 @@ target. Long gaps and overlapping samples break a split. Records are calculated
 on-device and are private in this version.
 
 Older Nike Run Club badges can be entered under **Nike Run Club records**.
-Enter the badge time and original date, then attach a screenshot to save. The faster of the Apple Health result
+Enter the badge result and original date, then attach a screenshot to save. The better of the Apple Health result
 and the manual entry appears under **Your personal bests**. Manual entries
 are labeled by source and stored on the phone.

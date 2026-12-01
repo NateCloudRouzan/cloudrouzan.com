@@ -238,21 +238,31 @@ private final class WorkoutExporter: ObservableObject {
         return (calories.reduce(0, +), sessions.count - calories.count, sessions.count)
     }
 
-    func runningRecords() async throws -> [RecordDistance: RunningRecord] {
+    func runningRecords() async throws -> [RecordCategory: RunningRecord] {
         guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
         let distance = HKQuantityType(.distanceWalkingRunning)
         try await store.requestAuthorization(toShare: [], read: [workoutType, distance])
         let running = HKQuery.predicateForWorkouts(with: .running)
         let query = HKSampleQueryDescriptor(predicates: [.workout(running)], sortDescriptors: [])
         let workouts = try await query.result(for: store)
-        var records: [RecordDistance: RunningRecord] = [:]
+        var records: [RecordCategory: RunningRecord] = [:]
 
         for workout in workouts {
             try Task.checkCancellation()
             let elapsed = workout.endDate.timeIntervalSince(workout.startDate)
             guard elapsed > 0, workout.endDate <= Date() else { continue }
             let total = (workout.statistics(for: distance)?.sumQuantity() ?? workout.totalDistance)?.doubleValue(for: .meter())
-            if let total, total < RecordDistance.mile.rawValue - 5 { continue }
+            let longest = RunningRecord(seconds: elapsed, date: workout.startDate, method: "Whole run")
+            if records[.longest].map({ RecordCategory.longest.ranksBefore(longest, $0) }) ?? true {
+                records[.longest] = longest
+            }
+            if let total, total.isFinite, total > 0, total / elapsed <= 13 {
+                let farthest = RunningRecord(seconds: elapsed, date: workout.startDate, method: "Whole run", meters: total)
+                if records[.farthest].map({ RecordCategory.farthest.ranksBefore(farthest, $0) }) ?? true {
+                    records[.farthest] = farthest
+                }
+            }
+            if let total, total < 995 { continue }
 
             let associated = HKQuery.predicateForObjects(from: workout)
             let samples = HKSampleQueryDescriptor(
@@ -266,11 +276,12 @@ private final class WorkoutExporter: ObservableObject {
                               meters: $0.quantity.doubleValue(for: .meter()))
             }, workoutLength: elapsed)
 
-            for target in RecordDistance.allCases {
+            for target in RecordCategory.allCases {
+                guard let meters = target.targetMeters else { continue }
                 let candidate: RunningRecord
-                if let time = trace.fastest(target.rawValue) {
+                if let time = trace.fastest(meters) {
                     candidate = RunningRecord(seconds: time, date: workout.startDate, method: "Estimated split")
-                } else if let total, abs(total - target.rawValue) <= 5, total / elapsed <= 13 {
+                } else if let total, abs(total - meters) <= 5, total / elapsed <= 13 {
                     candidate = RunningRecord(seconds: elapsed, date: workout.startDate, method: "Whole run")
                 } else {
                     continue

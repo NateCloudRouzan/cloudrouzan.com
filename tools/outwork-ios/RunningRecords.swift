@@ -3,18 +3,46 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
-enum RecordDistance: Double, CaseIterable, Identifiable {
-    case mile = 1609.344
-    case fiveK = 5000
-    case tenK = 10000
+enum RecordCategory: String, CaseIterable, Identifiable {
+    case farthest = "Farthest Run"
+    case longest = "Longest Run"
+    case oneK = "1K"
+    case mile = "Mile"
+    case fiveK = "5K"
+    case tenK = "10K"
+    case halfMarathon = "Half Marathon"
+    case marathon = "Marathon"
 
+    static let metersPerMile = 1609.344
     var id: Self { self }
-    var title: String {
+    var title: String { rawValue }
+
+    var targetMeters: Double? {
         switch self {
-        case .mile: "Mile"
-        case .fiveK: "5K"
-        case .tenK: "10K"
+        case .farthest, .longest: nil
+        case .oneK: 1000
+        case .mile: Self.metersPerMile
+        case .fiveK: 5000
+        case .tenK: 10000
+        case .halfMarathon: 21097.5
+        case .marathon: 42195
         }
+    }
+
+    func ranksBefore(_ lhs: RunningRecord, _ rhs: RunningRecord) -> Bool {
+        switch self {
+        case .farthest: (-(lhs.meters ?? 0), lhs.date) < (-(rhs.meters ?? 0), rhs.date)
+        case .longest: (-lhs.seconds, lhs.date) < (-rhs.seconds, rhs.date)
+        default: (lhs.seconds, lhs.date) < (rhs.seconds, rhs.date)
+        }
+    }
+
+    func display(_ record: RunningRecord) -> String {
+        if self == .farthest, let meters = record.meters {
+            return (meters / Self.metersPerMile).formatted(.number.precision(.fractionLength(0...2))) + " mi"
+        }
+        let pattern: Duration.TimeFormatStyle.Pattern = record.seconds >= 3600 ? .hourMinuteSecond : .minuteSecond
+        return Duration.seconds(record.seconds.rounded()).formatted(.time(pattern: pattern))
     }
 }
 
@@ -22,31 +50,32 @@ struct RunningRecord: Codable {
     let seconds: Double
     let date: Date
     let method: String
+    var meters: Double? = nil
 }
 
 struct RunningRecordsView: View {
-    let load: () async throws -> [RecordDistance: RunningRecord]
+    let load: () async throws -> [RecordCategory: RunningRecord]
     @State private var nikeRecords: [String: NikeRecord] = [:]
-    @State private var editingDistance: RecordDistance?
-    @State private var records: [RecordDistance: RunningRecord] = [:]
+    @State private var editingDistance: RecordCategory?
+    @State private var records: [RecordCategory: RunningRecord] = [:]
     @State private var loading = false
     @State private var checked = false
     @State private var errorMessage: String?
 
-    private func best(for distance: RecordDistance) -> RunningRecord? {
+    private func best(for distance: RecordCategory) -> RunningRecord? {
         [records[distance], nikeRecords[distance.title]?.record].compactMap { $0 }
-            .min { ($0.seconds, $0.date) < ($1.seconds, $1.date) }
+            .min(by: distance.ranksBefore)
     }
 
     var body: some View {
         NavigationStack {
             List {
                 Section("Your personal bests") {
-                    ForEach(RecordDistance.allCases) { distance in
+                    ForEach(RecordCategory.allCases) { distance in
                         if let record = best(for: distance) {
                             LabeledContent(distance.title) {
                                 VStack(alignment: .trailing) {
-                                    Text(Duration.seconds(record.seconds.rounded()).formatted(.time(pattern: .minuteSecond)))
+                                    Text(distance.display(record))
                                         .monospacedDigit()
                                     Text(record.date.formatted(date: .abbreviated, time: .omitted))
                                     Text(record.method)
@@ -58,12 +87,12 @@ struct RunningRecordsView: View {
                     }
                 }
                 Section("Nike Run Club records") {
-                    ForEach(RecordDistance.allCases) { distance in
+                    ForEach(RecordCategory.allCases) { distance in
                         Button {
                             editingDistance = distance
                         } label: {
                             LabeledContent(distance.title, value: nikeRecords[distance.title].map {
-                                Duration.seconds($0.record.seconds).formatted(.time(pattern: .minuteSecond))
+                                distance.display($0.record)
                             } ?? "Add time")
                         }
                     }
@@ -129,17 +158,34 @@ private struct NikeRecord: Codable {
 }
 
 private struct NikeRecordEditor: View {
-    let distance: RecordDistance
+    let distance: RecordCategory
     let record: NikeRecord?
     let save: (NikeRecord?) throws -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var time = ""
+    @State private var miles = ""
     @State private var date = Date()
     @State private var photo: PhotosPickerItem?
     @State private var evidence: Data?
     @State private var loadingPhoto = false
     @State private var errorMessage: String?
+
+    private var distanceInMeters: Double? {
+        guard let value = try? Double(miles, format: .number), value.isFinite,
+              value > 0, value <= 1000 else { return nil }
+        return value * RecordCategory.metersPerMile
+    }
+
+    private var entry: RunningRecord? {
+        let method = "Nike Run Club · entered manually"
+        if distance == .farthest {
+            guard let distanceInMeters else { return nil }
+            return RunningRecord(seconds: 0, date: date, method: method, meters: distanceInMeters)
+        }
+        guard let seconds else { return nil }
+        return RunningRecord(seconds: seconds, date: date, method: method)
+    }
 
     private var seconds: Double? {
         let fields = time.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":", omittingEmptySubsequences: false)
@@ -154,8 +200,13 @@ private struct NikeRecordEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                TextField("Time (M:SS or H:MM:SS)", text: $time)
-                    .keyboardType(.numbersAndPunctuation)
+                if distance == .farthest {
+                    TextField("Distance (miles)", text: $miles)
+                        .keyboardType(.decimalPad)
+                } else {
+                    TextField("Time (M:SS or H:MM:SS)", text: $time)
+                        .keyboardType(.numbersAndPunctuation)
+                }
                 DatePicker("Date set", selection: $date, in: ...Date(), displayedComponents: .date)
                 Section("Evidence") {
                     PhotosPicker(selection: $photo, matching: .images) {
@@ -170,7 +221,7 @@ private struct NikeRecordEditor: View {
                             .frame(maxHeight: 340)
                             .accessibilityLabel("Nike Run Club record evidence")
                     }
-                    Text("A screenshot showing the time and date is required.")
+                    Text("Attach a screenshot showing the result and date.")
                 }
                 if let errorMessage { Text(errorMessage) }
                 if record != nil {
@@ -184,17 +235,19 @@ private struct NikeRecordEditor: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        guard let seconds, let evidence else { return }
-                        let best = RunningRecord(seconds: seconds, date: date, method: "Nike Run Club · entered manually")
-                        persist(NikeRecord(record: best, evidence: evidence))
+                        guard let entry, let evidence else { return }
+                        persist(NikeRecord(record: entry, evidence: evidence))
                     }
-                    .disabled(seconds == nil || evidence == nil || loadingPhoto)
+                    .disabled(entry == nil || evidence == nil || loadingPhoto)
                 }
             }
             .onAppear {
                 guard let record else { return }
                 date = record.record.date
                 evidence = record.evidence
+                if let meters = record.record.meters {
+                    miles = (meters / RecordCategory.metersPerMile).formatted(.number.precision(.fractionLength(0...6)))
+                }
                 let total = Int(record.record.seconds)
                 time = String(format: "%d:%02d", total / 60, total % 60)
             }
