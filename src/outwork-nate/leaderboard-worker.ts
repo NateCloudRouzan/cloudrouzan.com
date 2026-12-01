@@ -139,6 +139,50 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
     }
 
     const current = periods();
+    if (route === "sisyphus" && request.method === "PUT") {
+      const payload = await readPayload(request).catch(() => null);
+      const days = payload?.days;
+      if (!Array.isArray(days) || days.length > 14) return reply({ error: "Invalid challenge days." }, 400);
+      const today = Date.parse(current.today);
+      const seen = new Set<string>();
+      const statements: Statement[] = [];
+      for (const day of days) {
+        const date = day?.date;
+        const calories = day?.calories;
+        if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+            typeof calories !== "number" || !Number.isFinite(calories) || calories < 0 || calories > 100_000) {
+          return reply({ error: "Invalid challenge day." }, 400);
+        }
+        const timestamp = Date.parse(date);
+        const weekday = new Date(timestamp).getUTCDay();
+        if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString().slice(0, 10) !== date ||
+            weekday === 0 || weekday === 6 || timestamp >= today ||
+            today - timestamp >= 14 * 86400000 || seen.has(date)) {
+          return reply({ error: "Invalid or duplicate challenge date." }, 400);
+        }
+        seen.add(date);
+        // Encode zero as one to reuse the positive-value score table.
+        statements.push(db.prepare(`INSERT INTO outwork_scores (member_id, metric, period, value, achieved, source, updated)
+          VALUES (?, 'sisyphus-calories', ?, ?, ?, 'health', ?)
+          ON CONFLICT (member_id, metric, period) DO UPDATE SET value = excluded.value, updated = excluded.updated`)
+          .bind(member.id, date, Math.round(calories * 100) / 100 + 1, date, new Date().toISOString()));
+      }
+      if (statements.length) await db.batch(statements);
+      return reply({ saved: statements.length });
+    }
+
+    if (route === "sisyphus" && request.method === "GET") {
+      const result = await db.prepare(`SELECT max(mine.period) AS lastLoss
+        FROM outwork_scores mine
+        WHERE mine.member_id = ? AND mine.metric = 'sisyphus-calories' AND mine.period < ?
+          AND EXISTS (
+            SELECT 1 FROM outwork_scores other JOIN outwork_members opponent ON opponent.id = other.member_id
+            WHERE opponent.group_id = ? AND other.member_id != mine.member_id
+              AND other.metric = mine.metric AND other.period = mine.period AND other.value > mine.value
+          )`).bind(member.id, current.today, member.group_id).first<{ lastLoss: string | null }>();
+      return reply({ lastLoss: result?.lastLoss ?? null });
+    }
+
     if (route === "scores" && request.method === "PUT") {
       const payload = await readPayload(request).catch(() => null);
       if (!Array.isArray(payload?.scores) || payload.scores.length === 0 || payload.scores.length > metrics.size) {

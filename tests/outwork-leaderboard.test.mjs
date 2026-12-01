@@ -113,3 +113,35 @@ test("profile photos can be uploaded and removed by their authenticated owner", 
   assert.equal((await endpoint("profile", { method: "PUT", token: runner, data: { avatar: null } })).status, 200);
   assert.equal((await endpoint("board?metric=Mile", { token: other })).body.rows[0].avatar, null);
 });
+
+test("Sisyphus settles each completed Pacific weekday using scores from the same private group", async () => {
+  const { endpoint, join, otherCode } = fixture();
+  const nate = await join("Nate");
+  const rival = await join("Challenger");
+  const outsider = await join("Outsider", otherCode);
+  const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Los_Angeles" }).format(new Date());
+  const day = new Date(today + "T00:00:00Z");
+  const dates = [];
+  let weekend;
+  while (dates.length < 3 || !weekend) {
+    day.setUTCDate(day.getUTCDate() - 1);
+    const label = day.toISOString().slice(0, 10);
+    if (day.getUTCDay() === 0 || day.getUTCDay() === 6) weekend ??= label;
+    else if (dates.length < 3) dates.unshift(label);
+  }
+  const put = (token, date, calories) => endpoint("sisyphus", { method: "PUT", token, data: { days: [{ date, calories }] } });
+  const result = () => endpoint("sisyphus", { token: nate });
+  assert.equal((await endpoint("sisyphus")).status, 401);
+  assert.equal((await put(nate, today, 500)).status, 400);
+  assert.equal((await put(nate, weekend, 500)).status, 400);
+  assert.equal((await put(nate, dates[0], 0)).status, 200);
+  assert.equal((await put(outsider, dates[0], 900)).status, 200);
+  assert.equal((await result()).body.lastLoss, null);
+  assert.equal((await put(rival, dates[0], 1)).status, 200);
+  assert.equal((await put(nate, dates[1], 450)).status, 200);
+  assert.equal((await put(rival, dates[1], 450)).status, 200);
+  assert.equal((await put(rival, dates[2], 900)).status, 200);
+  assert.equal((await result()).body.lastLoss, dates[0]);
+  assert.equal((await put(nate, dates[2], 899)).status, 200);
+  assert.equal((await result()).body.lastLoss, dates[2]);
+});

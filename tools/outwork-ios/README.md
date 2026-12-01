@@ -168,3 +168,17 @@ and are excluded from both sides' calorie totals. The published
 page. Exports from older app builds have no workout count. A fresh export
 backfills counts and duration with recorded heart rate for older workouts
 still available in HealthKit.
+
+### Sisyphus Challenge
+
+Join an Outwrk private group in Leaderboard, then choose **Join Sisyphus Challenge**
+in the Sisyphus tab. Each person opts in before sharing daily active workout
+calories. Open Outwrk on a weekday to sync completed days and check the result.
+The app can catch up on the preceding 13 calendar days.
+
+The challenge uses Pacific weekdays. Each weekday is scored independently.
+A strictly higher total from an opted-in group member resets your climb for the
+next challenge day, including Friday to Monday. Ties keep your progress.
+Both participants need to sync a complete daily total before the app can detect
+a loss. Only weekday console floors since enrollment and after the last loss
+move the boulder, at an estimated 10 feet per floor.

@@ -19,7 +19,7 @@ struct OutworkExportApp: App {
                                   periodCalories: exporter.challengeCalories)
                     .tabItem { Label("Leaderboard", systemImage: "list.number") }
                 everestLog
-                    .tabItem { Label("Everest", systemImage: "mountain.2") }
+                    .tabItem { Label("Sisyphus", systemImage: "mountain.2") }
                 exportForm
                     .tabItem { Label("Export", systemImage: "square.and.arrow.up") }
             }
@@ -36,6 +36,7 @@ struct OutworkExportApp: App {
         NavigationStack {
             List {
                 Section {
+                    SisyphusChallenge(exporter: exporter)
                     Text(exporter.status)
                     if exporter.stairSessions.isEmpty {
                         Button("Allow Health access and refresh") {
@@ -64,7 +65,7 @@ struct OutworkExportApp: App {
                     }
                 }
             }
-            .navigationTitle("Everest workouts")
+            .navigationTitle("Sisyphus Challenge")
             .task { await exporter.refresh() }
             .refreshable { await exporter.refresh() }
         }
@@ -532,6 +533,165 @@ private let challengeCalendar: Calendar = {
     calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
     return calendar
 }()
+
+private struct SisyphusChallenge: View {
+    @ObservedObject var exporter: WorkoutExporter
+    @AppStorage("sisyphusEnrolledDate") private var enrolledDate = ""
+    @AppStorage("sisyphusLastLoss") private var lastLoss = ""
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var confirming = false
+    @State private var confirmingLeave = false
+    @State private var syncing = false
+    @State private var status: String?
+
+    private struct DailyScore: Encodable {
+        let date: String
+        let calories: Double
+    }
+
+    private struct ScoreBatch: Encodable { let days: [DailyScore] }
+    private struct Result: Decodable { let lastLoss: String? }
+
+    private static let dateFormat: DateFormatter = {
+        let format = DateFormatter()
+        format.calendar = challengeCalendar
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = challengeCalendar.timeZone
+        format.dateFormat = "yyyy-MM-dd"
+        return format
+    }()
+
+    private func dateKey(_ date: Date) -> String { Self.dateFormat.string(from: date) }
+
+    private var feet: Double {
+        guard !enrolledDate.isEmpty else { return 0 }
+        return exporter.stairSessions.filter {
+            let day = dateKey($0.start)
+            return day >= enrolledDate && day > lastLoss && Self.isWeekday($0.start)
+        }.reduce(0) { $0 + Double($1.consoleFloors ?? 0) * 10 }
+    }
+
+    private static func isWeekday(_ date: Date) -> Bool {
+        (2...6).contains(challengeCalendar.component(.weekday, from: date))
+    }
+
+    var body: some View {
+        let progress = min(feet / (8848.86 / 0.3048), 1)
+        VStack(alignment: .leading, spacing: 12) {
+            Canvas { context, size in
+                let base = CGPoint(x: size.width * 0.12, y: size.height * 0.86)
+                let summit = CGPoint(x: size.width * 0.69, y: size.height * 0.19)
+                let boulder = CGPoint(x: base.x + (summit.x - base.x) * progress,
+                                      y: base.y + (summit.y - base.y) * progress)
+                var mountain = Path()
+                mountain.move(to: CGPoint(x: 0, y: size.height))
+                mountain.addLine(to: base)
+                mountain.addLine(to: summit)
+                mountain.addLine(to: CGPoint(x: size.width, y: size.height))
+                mountain.closeSubpath()
+                context.fill(mountain, with: .color(.teal.opacity(0.55)))
+                var trail = Path()
+                trail.move(to: base)
+                trail.addLine(to: summit)
+                context.stroke(trail, with: .color(.white.opacity(0.7)), style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
+                context.fill(Path(ellipseIn: CGRect(x: boulder.x - 7, y: boulder.y - 13, width: 14, height: 14)),
+                             with: .color(.orange))
+            }
+            .frame(height: 140)
+            .background(.teal.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+            .accessibilityHidden(true)
+            Text("\(feet.formatted(.number.precision(.fractionLength(0)))) ft · \(progress.formatted(.percent.precision(.fractionLength(1)))) of Everest")
+                .font(.headline)
+            Text("Weekday console floors move the boulder. A higher active workout calorie score from a group challenger sends it back to base the next challenge day. Ties keep your progress.")
+                .font(.footnote).foregroundStyle(.secondary)
+            Text("Monday–Friday · Pacific time · Estimated at 10 ft per floor")
+                .font(.caption).foregroundStyle(.secondary)
+            if !Self.isWeekday(Date()) { Text("Weekend pause").font(.subheadline.bold()) }
+            if !lastLoss.isEmpty { Text("Last reset was after \(lastLoss).").font(.footnote) }
+            if enrolledDate.isEmpty {
+                Button("Join Sisyphus Challenge") { confirming = true }
+            } else {
+                Button(syncing ? "Syncing…" : "Sync challenge scores") {
+                    Task { await sync() }
+                }.disabled(syncing)
+                Button("Leave challenge", role: .destructive) { confirmingLeave = true }.disabled(syncing)
+            }
+            if let status { Text(status).font(.footnote).foregroundStyle(.secondary) }
+        }
+        .confirmationDialog("Share weekday calorie totals with your private group?", isPresented: $confirming, titleVisibility: .visible) {
+            Button("Join and share") { Task { await sync(enrolling: true) } }
+        } message: {
+            Text("Outwrk shares completed weekdays’ active workout calories after you join. Console floors are kept separately from group scores.")
+        }
+        .confirmationDialog("Leave Sisyphus Challenge?", isPresented: $confirmingLeave, titleVisibility: .visible) {
+            Button("Leave challenge", role: .destructive) {
+                enrolledDate = ""
+                lastLoss = ""
+                status = nil
+            }
+        } message: {
+            Text("Future scores stop syncing. Previously shared results stay with the group, and rejoining starts a new climb.")
+        }
+        .task { if !enrolledDate.isEmpty { await sync() } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && !enrolledDate.isEmpty { Task { await sync() } }
+        }
+    }
+
+    @MainActor
+    private func sync(enrolling: Bool = false) async {
+        guard !syncing else { return }
+        syncing = true
+        defer { syncing = false }
+        do {
+            guard let token = try BoardCredential.load() else {
+                status = "Join a private group in Leaderboard first."
+                return
+            }
+            let now = Date()
+            if !enrolling && !Self.isWeekday(now) {
+                status = "Scores resume on the next Pacific weekday."
+                return
+            }
+            let start = enrolling ? dateKey(now) : enrolledDate
+            let midnight = challengeCalendar.startOfDay(for: now)
+            let dates = (0..<14).reversed().compactMap {
+                challengeCalendar.date(byAdding: .day, value: -$0, to: midnight)
+            }.filter { $0 < midnight && Self.isWeekday($0) && dateKey($0) >= start }
+            let summaries = try await exporter.comparisonDays(from: dates.first ?? midnight, until: now)
+            let days = dates.compactMap { date -> DailyScore? in
+                let key = dateKey(date)
+                if let summary = summaries[key] {
+                    return summary.activeCalories.map { DailyScore(date: key, calories: $0) }
+                }
+                // A blank HealthKit result can mean access was denied.
+                return summaries.isEmpty ? nil : DailyScore(date: key, calories: 0)
+            }
+            _ = try await request(token: token, body: JSONEncoder().encode(ScoreBatch(days: days)))
+            if enrolling { enrolledDate = start }
+            let result = try JSONDecoder().decode(Result.self, from: await request(token: token))
+            if let loss = result.lastLoss, loss >= start { lastLoss = max(lastLoss, loss) }
+            status = days.isEmpty ? "No complete weekday calorie totals to share yet." : "Weekday scores synced."
+        } catch {
+            status = "Couldn’t sync challenge scores. Try again when Apple Health and the leaderboard are available."
+        }
+    }
+
+    private func request(token: String, body: Data? = nil) async throws -> Data {
+        var request = URLRequest(url: URL(string: "https://cloudrouzan.com/api/outwork/sisyphus")!, timeoutInterval: 20)
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        if let body {
+            request.httpMethod = "PUT"
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let code = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(code) else {
+            throw URLError(.badServerResponse)
+        }
+        return data
+    }
+}
 
 private enum ChallengeError: LocalizedError {
     case healthUnavailable, feedUnavailable

@@ -309,7 +309,7 @@ private enum BoardError: LocalizedError {
     }
 }
 
-private enum BoardCredential {
+enum BoardCredential {
     private static let key: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: "com.cloudrouzan.outwork.leaderboard",
