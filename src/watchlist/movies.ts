@@ -47,6 +47,18 @@ const curatedMovies: Movie[] = [
     source: "https://www.productionlist.com/production/the-conjuring-first-communion",
   },
   {
+    id: "games-we-play",
+    title: "Games We Play",
+    date: "2026-12-04",
+    homeDate: "2026-12-04",
+    homeService: "Digital rental",
+    companies: ["Vertical"],
+    genres: ["Thriller"],
+    summary: "A weekend away with her boyfriend turns into a fight for survival when his friends' annual tournament turns deadly.",
+    source: "https://www.youtube.com/watch?v=jnhZsU34bX0",
+    video: "jnhZsU34bX0",
+  },
+  {
     id: "pendulum",
     title: "Pendulum",
     date: "2027-01-01",
