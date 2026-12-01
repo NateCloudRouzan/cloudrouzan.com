@@ -119,8 +119,12 @@ private struct Day: Encodable {
     let duration: Double
     let activeCalories: Double?
     let averageHeartRate: Double?
+    let workoutCount: Int
+    let heartRateMinutes: Double
 
-    enum CodingKeys: String, CodingKey { case duration, activeCalories, averageHeartRate, workoutTypes }
+    enum CodingKeys: String, CodingKey {
+        case duration, activeCalories, averageHeartRate, workoutTypes, workoutCount, heartRateMinutes
+    }
 
     func encode(to encoder: Encoder) throws {
         var fields = encoder.container(keyedBy: CodingKeys.self)
@@ -128,6 +132,8 @@ private struct Day: Encodable {
         try fields.encode(duration, forKey: .duration)
         try fields.encode(activeCalories, forKey: .activeCalories)
         try fields.encode(averageHeartRate, forKey: .averageHeartRate)
+        try fields.encode(workoutCount, forKey: .workoutCount)
+        try fields.encode(heartRateMinutes, forKey: .heartRateMinutes)
     }
 }
 
@@ -240,6 +246,13 @@ private final class WorkoutExporter: ObservableObject {
         let sessions = try await workoutSessions(from: start, until: end)
         let calories = sessions.compactMap(activeCalories)
         return (calories.reduce(0, +), sessions.count - calories.count, sessions.count)
+    }
+
+    func comparisonDays(from start: Date, until end: Date) async throws -> [String: Day] {
+        guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
+        try await store.requestAuthorization(toShare: [], read: [workoutType, energy, heart])
+        let sessions = try await workoutSessions(from: start, until: end)
+        return dailySummaries(sessions)
     }
 
     func runningRecords() async throws -> [RecordCategory: RunningRecord] {
@@ -416,9 +429,7 @@ private final class WorkoutExporter: ObservableObject {
         return sessions
     }
 
-    private func summaries() async throws -> ([String: Day], EverestExport) {
-        let start = challengeCalendar.date(from: DateComponents(year: 2026, month: 8, day: 10))!
-        let sessions = try await workoutSessions(from: start, until: Date())
+    private func dailySummaries(_ sessions: [[HKWorkout]]) -> [String: Day] {
         let bpm = HKUnit.count().unitDivided(by: .minute())
         let format = DateFormatter()
         format.calendar = challengeCalendar
@@ -427,10 +438,10 @@ private final class WorkoutExporter: ObservableObject {
         format.dateFormat = "yyyy-MM-dd"
 
         let byDay = Dictionary(grouping: sessions) { format.string(from: $0[0].startDate) }
-        let days = byDay.mapValues { groups in
+        return byDay.mapValues { groups in
             var seconds = 0.0
             var calories = 0.0
-            var completeCalories = true
+            var calorieCount = 0
             var weightedHeartRate = 0.0
             var measuredSeconds = 0.0
             for group in groups {
@@ -439,8 +450,7 @@ private final class WorkoutExporter: ObservableObject {
                 seconds += duration
                 if let kcal = activeCalories(ordered) {
                     calories += kcal
-                } else {
-                    completeCalories = false
+                    calorieCount += 1
                 }
                 if let average = ordered.lazy.compactMap({
                     $0.statistics(for: self.heart)?.averageQuantity()?.doubleValue(for: bpm)
@@ -450,9 +460,18 @@ private final class WorkoutExporter: ObservableObject {
                 }
             }
             let types = Set(groups.map { $0[0].workoutActivityType.rawValue }).sorted()
-            return Day(workoutTypes: types, duration: seconds / 60, activeCalories: completeCalories ? calories : nil,
-                       averageHeartRate: measuredSeconds > 0 ? weightedHeartRate / measuredSeconds : nil)
+            let hasCalories = calorieCount == groups.count
+            return Day(workoutTypes: types, duration: seconds / 60, activeCalories: hasCalories ? calories : nil,
+                       averageHeartRate: measuredSeconds > 0 ? weightedHeartRate / measuredSeconds : nil,
+                       workoutCount: groups.count, heartRateMinutes: measuredSeconds / 60)
         }
+    }
+
+    private func summaries() async throws -> ([String: Day], EverestExport) {
+        let start = challengeCalendar.date(from: DateComponents(year: 2026, month: 8, day: 10))!
+        let sessions = try await workoutSessions(from: start, until: Date())
+        let days = dailySummaries(sessions)
+        let bpm = HKUnit.count().unitDivided(by: .minute())
         let floors = UserDefaults.standard.dictionary(forKey: floorKey) as? [String: Int] ?? [:]
         let stairSessions = sessions.compactMap { group -> EverestExport.Session? in
             let type = group[0].workoutActivityType
@@ -536,6 +555,7 @@ private struct CalorieChallenge: View {
             ScrollView {
                 VStack(spacing: 18) {
                     fightCard
+                    if !model.dailyRows.isEmpty { dailyBreakdown }
                     DatePicker("Week ending", selection: $model.endDate, in: ...Date(), displayedComponents: .date)
                     Toggle("Auto-import Apple Health calories", isOn: $autoRefresh)
                     Button {
@@ -585,12 +605,54 @@ private struct CalorieChallenge: View {
                 Text("VS").font(.system(.caption, design: .monospaced, weight: .black))
                 fighter("Diesel", symbol: "tram.fill", score: model.nateScore, color: Color(red: 1, green: 0.66, blue: 0.35))
             }
+            comparisonLine("Workouts", yours: model.yourWorkouts, diesel: model.nateWorkouts)
+            comparisonLine("Avg heart rate", yours: model.yourHeartRate, diesel: model.nateHeartRate)
             if let result = model.result { Text(result).font(.subheadline.bold()).multilineTextAlignment(.center) }
         }
         .frame(maxWidth: .infinity)
         .padding(20)
         .foregroundStyle(.white)
         .background(Color(red: 0.07, green: 0.09, blue: 0.12), in: RoundedRectangle(cornerRadius: 22))
+    }
+
+    private func comparisonLine(_ name: String, yours: String, diesel: String) -> some View {
+        HStack(spacing: 6) {
+            Text(yours).frame(maxWidth: .infinity)
+            Text(name).foregroundStyle(.white.opacity(0.75)).frame(maxWidth: .infinity)
+            Text(diesel).frame(maxWidth: .infinity)
+        }
+        .font(.subheadline)
+        .monospacedDigit()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(name). You: \(yours). Diesel: \(diesel).")
+    }
+
+    private var dailyBreakdown: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Daily active calories").font(.headline)
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                GridRow {
+                    Text("Day")
+                    Text("You").frame(maxWidth: .infinity, alignment: .trailing)
+                    Text("Diesel").frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                .font(.subheadline.bold())
+                Divider()
+                ForEach(model.dailyRows) { row in
+                    GridRow {
+                        Text(row.title)
+                        Text(row.yours).frame(maxWidth: .infinity, alignment: .trailing)
+                        Text(row.diesel).frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(row.title). You: \(row.yours). Diesel: \(row.diesel).")
+                }
+            }
+        }
+        .padding(16)
+        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func fighter(_ name: String, symbol: String, score: String, color: Color) -> some View {
@@ -608,6 +670,29 @@ private struct CalorieChallenge: View {
     }
 }
 
+private struct ComparisonDay: Decodable {
+    let activeCalories: Double?
+    let averageHeartRate: Double?
+    let duration: Double
+    let workoutCount: Int?
+    let heartRateMinutes: Double?
+
+    init(_ day: Day) {
+        activeCalories = day.activeCalories
+        averageHeartRate = day.averageHeartRate
+        duration = day.duration
+        workoutCount = day.workoutCount
+        heartRateMinutes = day.heartRateMinutes
+    }
+}
+
+private struct DailyComparisonRow: Identifiable {
+    let id: String
+    let title: String
+    let yours: String
+    let diesel: String
+}
+
 @MainActor
 private final class ChallengeScores: ObservableObject {
     @Published var endDate = Date()
@@ -616,6 +701,11 @@ private final class ChallengeScores: ObservableObject {
     @Published var nateScore = "—"
     @Published var result: String?
     @Published var note: String?
+    @Published var dailyRows: [DailyComparisonRow] = []
+    @Published var yourWorkouts = "—"
+    @Published var nateWorkouts = "—"
+    @Published var yourHeartRate = "—"
+    @Published var nateHeartRate = "—"
     private var refreshID = UUID()
 
     var periodDescription: String {
@@ -631,6 +721,11 @@ private final class ChallengeScores: ObservableObject {
     func clear() {
         yourScore = "—"
         nateScore = "—"
+        dailyRows = []
+        yourWorkouts = "—"
+        nateWorkouts = "—"
+        yourHeartRate = "—"
+        nateHeartRate = "—"
         result = nil
         note = nil
     }
@@ -646,8 +741,8 @@ private final class ChallengeScores: ObservableObject {
         defer { if refreshID == id { loading = false } }
 
         do {
-            async let published = nateCalories()
-            let yours = try await exporter.challengeCalories(from: start, until: end)
+            async let published = dieselDays()
+            let yours = try await exporter.comparisonDays(from: start, until: end).mapValues(ComparisonDay.init)
             let feed = try await published
             guard selectedDate == endDate, refreshID == id else { return }
             let format = DateFormatter()
@@ -655,21 +750,45 @@ private final class ChallengeScores: ObservableObject {
             format.calendar = challengeCalendar
             format.timeZone = challengeCalendar.timeZone
             format.dateFormat = "yyyy-MM-dd"
-            let first = format.string(from: start)
-            let last = format.string(from: day)
-            let days = feed.filter { $0.key >= first && $0.key <= last }
-            let calories = days.values.compactMap { $0 }
-            let nate = calories.reduce(0, +)
-            yourScore = yours.count == 0 || yours.count == yours.missing ? "Unavailable" : kcal(yours.total)
-            nateScore = calories.isEmpty ? "Unavailable" : kcal(nate)
+            let weekday = DateFormatter()
+            weekday.calendar = challengeCalendar
+            weekday.timeZone = challengeCalendar.timeZone
+            weekday.setLocalizedDateFormatFromTemplate("EEE MMM d")
+            let dates = (0..<7).compactMap { challengeCalendar.date(byAdding: .day, value: $0, to: start) }
+            let keys = dates.map { format.string(from: $0) }
+            let diesel = keys.compactMap { feed[$0] }
+            let local = keys.compactMap { yours[$0] }
+            dailyRows = zip(dates, keys).map { date, key in
+                DailyComparisonRow(id: key, title: weekday.string(from: date),
+                                   yours: yours[key]?.activeCalories.map(kcal) ?? "—",
+                                   diesel: feed[key]?.activeCalories.map(kcal) ?? "—")
+            }
+            let yourCalories = local.compactMap(\.activeCalories)
+            let dieselCalories = diesel.compactMap(\.activeCalories)
+            let yoursTotal = yourCalories.reduce(0, +)
+            let dieselTotal = dieselCalories.reduce(0, +)
+            yourScore = yourCalories.isEmpty ? "—" : kcal(yoursTotal)
+            nateScore = dieselCalories.isEmpty ? "—" : kcal(dieselTotal)
+            yourWorkouts = workoutCount(local)
+            nateWorkouts = workoutCount(diesel)
+            yourHeartRate = heartRate(local)
+            nateHeartRate = heartRate(diesel)
             var notes: [String] = []
-            if yours.count == 0 { notes.append("No workouts were visible in Apple Health for this week.") }
-            if yours.missing > 0 { notes.append("Your total excludes \(yours.missing) workouts without calorie data.") }
-            if days.count > calories.count { notes.append("Diesel’s total excludes published days with incomplete calorie data.") }
+            if local.isEmpty { notes.append("No workouts were visible in Apple Health for this week.") }
+            if local.count > yourCalories.count || diesel.count > dieselCalories.count {
+                notes.append("Calorie totals exclude days with incomplete calorie data.")
+            }
+            if diesel.contains(where: { $0.workoutCount == nil }) {
+                notes.append("Some of Diesel’s older days don’t have workout counts.")
+            }
+            if diesel.contains(where: { $0.averageHeartRate != nil && $0.heartRateMinutes == nil }) {
+                notes.append("Diesel’s older heart-rate averages are weighted by total workout duration.")
+            }
             if let latest = feed.keys.max() { notes.append("Diesel’s latest published workout: \(latest).") }
             note = notes.joined(separator: " ")
-            if yours.count > yours.missing && !calories.isEmpty {
-                let difference = yours.total.rounded() - nate.rounded()
+            result = nil
+            if !yourCalories.isEmpty && !dieselCalories.isEmpty {
+                let difference = yoursTotal.rounded() - dieselTotal.rounded()
                 result = difference == 0 ? "Tied on available calories" :
                     "\(difference > 0 ? "You lead" : "Diesel leads") by \(kcal(abs(difference))) on available calories"
             }
@@ -682,10 +801,27 @@ private final class ChallengeScores: ObservableObject {
         value.formatted(.number.precision(.fractionLength(0))) + " kcal"
     }
 
-    private func nateCalories() async throws -> [String: Double?] {
-        let url = URL(string: "https://cloudrouzan.com/OutworkNate/active-calories.json")!
+    private func workoutCount(_ days: [ComparisonDay]) -> String {
+        let counts = days.compactMap(\.workoutCount)
+        return days.isEmpty || counts.count != days.count ? "—" : counts.reduce(0, +).formatted()
+    }
+
+    private func heartRate(_ days: [ComparisonDay]) -> String {
+        var total = 0.0
+        var minutes = 0.0
+        for day in days {
+            guard let bpm = day.averageHeartRate else { continue }
+            let weight = day.heartRateMinutes ?? day.duration
+            total += bpm * weight
+            minutes += weight
+        }
+        return minutes > 0 ? (total / minutes).formatted(.number.precision(.fractionLength(0))) + " bpm" : "—"
+    }
+
+    private func dieselDays() async throws -> [String: ComparisonDay] {
+        let url = URL(string: "https://cloudrouzan.com/OutworkNate/comparison-days.json")!
         let (data, response) = try await URLSession.shared.data(from: url)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ChallengeError.feedUnavailable }
-        return try JSONDecoder().decode([String: Double?].self, from: data)
+        return try JSONDecoder().decode([String: ComparisonDay].self, from: data)
     }
 }
