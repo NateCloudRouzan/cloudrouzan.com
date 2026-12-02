@@ -87,7 +87,7 @@ function scoreFrom(raw: unknown, current: ReturnType<typeof periods>): Score {
   return { metric, value: Math.round(value * 100) / 100, achieved, source };
 }
 
-const challenges = new Set(["sisyphus", "weak-link", "round-robin", "calorie-standings"]);
+const challenges = new Set(["sisyphus", "weak-link", "round-robin", "calorie-standings", "army-navy"]);
 type ChallengeDates = { start: string; end: string };
 
 function validDay(value: unknown): value is string {
@@ -191,6 +191,67 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
         [challenge, await challengeDates(db, member.group_id, challenge)] as const));
       return reply({ canEdit: !!owner, today: current.today,
         dates: Object.fromEntries(entries.filter(([, dates]) => dates !== null)) });
+    }
+
+    if (route === "army-navy" && (request.method === "GET" || request.method === "PUT")) {
+      const dates = await challengeDates(db, member.group_id, "army-navy");
+      if (!dates) return reply({ dates: null, open: false, canJoin: false, team: null, teams: [] });
+      const eventKey = dates.start + "/" + dates.end;
+      const open = insideChallenge(current.today, dates);
+      const canJoin = current.today <= dates.end;
+      if (request.method === "PUT") {
+        const payload = await readPayload(request).catch(() => null);
+        if (payload?.start !== dates.start || payload?.end !== dates.end) {
+          return reply({ error: "The challenge dates changed. Refresh and try again." }, 400);
+        }
+        const updated = new Date().toISOString();
+        if (payload.action === "join" && canJoin) {
+          // Insert and count in the same statement so concurrent joins stay balanced.
+          await db.prepare(`INSERT OR IGNORE INTO outwork_scores (member_id, metric, period, value, achieved, source, updated)
+            SELECT ?, 'army-navy-team', ?, 1, CASE
+              WHEN army < navy THEN 'army'
+              WHEN navy < army THEN 'navy'
+              WHEN (random() & 1) = 0 THEN 'army' ELSE 'navy' END, 'health', ?
+            FROM (SELECT
+              count(CASE WHEN s.achieved = 'army' THEN 1 END) AS army,
+              count(CASE WHEN s.achieved = 'navy' THEN 1 END) AS navy
+              FROM outwork_scores s JOIN outwork_members m ON m.id = s.member_id
+              WHERE m.group_id = ? AND s.metric = 'army-navy-team' AND s.period = ?)`)
+            .bind(member.id, eventKey, updated, member.group_id, eventKey).run();
+          return reply({ saved: true });
+        }
+        const value = payload.calories;
+        if (payload.action !== "score" || !open || typeof value !== "number" ||
+            !Number.isFinite(value) || value < 0 || value > 100_000_000) {
+          return reply({ error: "Join before the event ends and share calories during its scheduled dates." }, 400);
+        }
+        const saved = await db.prepare(`INSERT INTO outwork_scores (member_id, metric, period, value, achieved, source, updated)
+          SELECT member_id, 'army-navy-calories', period, ?, ?, 'health', ?
+          FROM outwork_scores WHERE member_id = ? AND metric = 'army-navy-team' AND period = ?
+          ON CONFLICT (member_id, metric, period) DO UPDATE SET
+          value = excluded.value, achieved = excluded.achieved, updated = excluded.updated`)
+          .bind(Math.round(value * 100) / 100 + 1, current.today, updated, member.id, eventKey).run();
+        if (!saved.meta.changes) return reply({ error: "Join a team before sharing calories." }, 409);
+        return reply({ saved: true });
+      }
+
+      const board = await db.prepare(`WITH roster AS (
+        SELECT t.member_id, t.achieved AS side, c.value - 1 AS calories
+        FROM outwork_scores t JOIN outwork_members m ON m.id = t.member_id
+        LEFT JOIN outwork_scores c ON c.member_id = t.member_id
+          AND c.metric = 'army-navy-calories' AND c.period = t.period
+        WHERE m.group_id = ? AND t.metric = 'army-navy-team' AND t.period = ?
+      )
+      SELECT (SELECT side FROM roster WHERE member_id = ?) AS team,
+             (SELECT calories FROM roster WHERE member_id = ?) AS yours,
+             (SELECT json_group_array(json_object('id', side, 'members', members, 'submitted', submitted, 'calories', calories))
+              FROM (SELECT side, count(*) AS members, count(calories) AS submitted,
+                           coalesce(round(sum(calories), 2), 0) AS calories
+                    FROM roster GROUP BY side)) AS teams`)
+        .bind(member.group_id, eventKey, member.id, member.id)
+        .first<{ team: string | null; yours: number | null; teams: string }>();
+      return reply({ dates, open, canJoin, team: board?.team ?? null, yours: board?.yours ?? null,
+        teams: JSON.parse(board?.teams ?? "[]") });
     }
 
     if (route === "calorie-event" && (request.method === "GET" || request.method === "PUT")) {
