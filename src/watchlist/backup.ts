@@ -17,6 +17,7 @@ export type Backup = {
   version: 1;
   entries: Entry[];
   decisions: Record<string, MovieChoice>;
+  watchedMovies?: Record<string, boolean>;
 };
 
 export const backupLimit = 512 * 1024;
@@ -48,7 +49,17 @@ export function parseBackup(text: string): Backup {
       idPattern.test(id) && (choice === "Theater" || choice === "At home" || choice === "Skip"))) {
     throw new Error("This file is not a supported Watchlist backup.");
   }
-  return { version: 1, entries: data.entries, decisions: data.decisions };
+  return { version: 1, entries: data.entries, decisions: data.decisions,
+    watchedMovies: parseWatchedMovies(data.watchedMovies) };
+}
+
+export function parseWatchedMovies(value: unknown): Record<string, boolean> {
+  if (value === undefined) return {};
+  if (!value || typeof value !== "object" || Array.isArray(value)
+    || !Object.entries(value).every(([id, watched]) => idPattern.test(id) && typeof watched === "boolean")) {
+    throw new Error("Invalid movie watch status.");
+  }
+  return value as Record<string, boolean>;
 }
 
 export function fillMissing(current: Backup, incoming: Backup): Backup {
@@ -63,5 +74,6 @@ export function fillMissing(current: Backup, incoming: Backup): Backup {
     titles.add(title);
     entries.push(entry);
   }
-  return { version: 1, entries, decisions: { ...incoming.decisions, ...current.decisions } };
+  return { version: 1, entries, decisions: { ...incoming.decisions, ...current.decisions },
+    watchedMovies: { ...incoming.watchedMovies, ...current.watchedMovies } };
 }
