@@ -16,6 +16,8 @@ private enum BoardMetric: Hashable, Identifiable {
         switch self {
         case .calorie(.hour): "Calories in an Hour"
         case .weightLoss(let period): period.title
+        case .week: "Weekly Calories"
+        case .month: "Monthly Calories"
         default: key
         }
     }
@@ -130,19 +132,22 @@ struct OutworkGroupBoard: View {
                             if board.rows.isEmpty { Text("No scores shared yet.") }
                             ForEach(board.rows) { row in
                                 if row.rank > 25 { Text("Your rank").font(.caption).foregroundStyle(.secondary) }
-                                LabeledContent {
-                                    VStack(alignment: .trailing) {
-                                        Text(metric.display(row.value)).monospacedDigit()
-                                        Text(row.sourceLabel + " · " + row.achieved)
-                                            .font(.caption).foregroundStyle(.secondary)
-                                        Text("Updated " + row.updated.prefix(10))
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
+                                let category = metric
+                                NavigationLink {
+                                    resultDetail(row, category: category)
                                 } label: {
-                                    HStack {
+                                    HStack(spacing: 8) {
                                         BoardAvatar(photo: row.avatar, name: row.name)
                                         Text("#\(row.rank) \(row.mine == 1 ? "You" : row.name)")
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                        Text(row.achieved).foregroundStyle(.secondary)
+                                        Text(category.display(row.value)).monospacedDigit()
+                                            .layoutPriority(1)
                                     }
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                                    .accessibilityElement(children: .ignore)
+                                    .accessibilityLabel("Rank \(row.rank), \(row.mine == 1 ? "You" : row.name), \(row.achieved), \(category.display(row.value))")
                                 }
                             }
                         }
@@ -200,6 +205,50 @@ struct OutworkGroupBoard: View {
                 Button("Leave group", role: .destructive) { Task { await leave() } }
             }
         }
+    }
+
+    private func resultDetail(_ row: BoardRow, category: BoardMetric) -> some View {
+        let localEvidence = matchingEvidence(for: row, category: category)
+        return List {
+            Section("Result") {
+                LabeledContent("Athlete", value: row.mine == 1 ? "You" : row.name)
+                LabeledContent("Rank", value: row.rank.formatted())
+                LabeledContent("Score", value: category.display(row.value))
+                LabeledContent(category == .week || category == .month ? "Period started" : "Record date",
+                               value: row.achieved)
+                LabeledContent("Last updated", value: String(row.updated.prefix(10)))
+            }
+            Section("Source") {
+                Text(localEvidence?.sourceName ?? row.sourceLabel)
+                if row.source == "screenshot" {
+                    Text("Entered manually with a screenshot.").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            if row.source == "screenshot" {
+                Section("Evidence") {
+                    if let localEvidence, let photo = UIImage(data: localEvidence.evidence) {
+                        Image(uiImage: photo)
+                            .resizable()
+                            .scaledToFit()
+                            .accessibilityLabel("Screenshot supporting this leaderboard result")
+                    } else {
+                        Text(row.mine == 1 ? "The matching screenshot isn’t available on this iPhone."
+                             : "The athlete’s screenshot is stored on their device.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .navigationTitle(category.title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func matchingEvidence(for row: BoardRow, category: BoardMetric) -> ManualRunRecord? {
+        guard row.mine == 1, row.source == "screenshot", case .run(let distance) = category,
+              let entry = try? ManualRunRecord.load()[distance.title],
+              boardDate(entry.record.date) == row.achieved else { return nil }
+        let value = distance == .farthest ? entry.record.meters ?? 0 : entry.record.seconds
+        return (value * 100).rounded() / 100 == row.value ? entry : nil
     }
 
     @MainActor
