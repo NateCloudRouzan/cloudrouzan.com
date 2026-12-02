@@ -198,10 +198,10 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = OutwrkFriends.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Outwrk;
-				INFOPLIST_KEY_NSHealthShareUsageDescription = "Read your workouts, active calories, workout heart rate, running and cycling distance, and workout routes to calculate comparisons and records.";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "Read your workouts, active calories, workout heart rate, running and cycling distance, workout routes, and flights climbed for comparisons, records, and the Sisyphus Challenge.";
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Outwrk uses read-only Apple Health access to calculate workout comparisons and personal records.";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
