@@ -368,7 +368,7 @@ struct RunningRecordsView: View {
                     Text("Results use elapsed time and stay on this iPhone.")
                 }
             }
-            .navigationTitle("All-Time Records")
+            .navigationTitle("Personal All-Time Records")
             .sheet(item: $editingDistance) { distance in
                 ManualRunRecordEditor(distance: distance, record: manualRecords[distance.title]) { record in
                     var next = try ManualRunRecord.load()
