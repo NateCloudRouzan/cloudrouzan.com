@@ -123,10 +123,11 @@ Records can credit the whole elapsed time with a label explaining the result.
 
 The Leaderboard tab supports a private invite code, one display name per group,
 and twelve all-time categories plus the current week and month calorie boards.
-Tap **Share my result** on the selected board to submit its score. The service
-keeps the best all-time score per person and the latest score in the current
-calendar period. It shows the first twenty people and your rank if outside
-the top twenty. Leaving removes your server-side membership and scores.
+Tap **Share all eligible results** to submit up to 25 ranked dates per all-time
+category at once, or **Share this category** to send just the selected result.
+The service keeps the best all-time entry per person per Pacific date and the
+latest score in the current calendar period. It shows the top 25 entries and
+your best rank if all of your entries are outside the top 25. Leaving removes your server-side membership and scores.
 
 Only the display name, result, date, and source are shared with group members.
 Screenshot-backed entries require a photo on-device. A source label describes
