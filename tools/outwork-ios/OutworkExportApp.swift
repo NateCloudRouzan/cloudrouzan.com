@@ -9,6 +9,9 @@ import UniformTypeIdentifiers
 
 @main
 struct OutworkExportApp: App {
+    private enum Tab { case comparison, records, leaderboard, challenges, export }
+
+    @State private var selectedTab = Tab.comparison
     @StateObject private var exporter = WorkoutExporter()
     @StateObject private var healthSync = HealthSync()
     @StateObject private var comparison = ChallengeScores()
@@ -20,11 +23,13 @@ struct OutworkExportApp: App {
 
     var body: some Scene {
         WindowGroup {
-            TabView {
+            TabView(selection: $selectedTab) {
                 CalorieChallenge(exporter: exporter, model: comparison, healthSync: healthSync, sync: syncAll)
                     .tabItem { Label("Me vs Diesel", systemImage: "flame") }
+                    .tag(Tab.comparison)
                 RunningRecordsView(cached: healthSync.cached, weightEnabled: healthSync.weightEnabled, syncMessage: healthSync.message)
                     .tabItem { Label("Records", systemImage: "trophy") }
+                    .tag(Tab.records)
                 OutworkGroupBoard(
                     onJoin: syncAll, lastHealthSync: healthSync.lastSync, healthSyncInProgress: healthSync.running,
                     running: {
@@ -42,19 +47,34 @@ struct OutworkExportApp: App {
                     }
                 )
                     .tabItem { Label("Leaderboard", systemImage: "list.number") }
-                everestLog
-                    .tabItem { Label("Sisyphus", systemImage: "mountain.2") }
+                    .tag(Tab.leaderboard)
                 NavigationStack {
                     List {
-                        NavigationLink("Weak Link") { WeakLinkChallenge(exporter: exporter) }
-                        NavigationLink("Round-Robin") { RoundRobinChallenge(exporter: exporter) }
+                        Section("1 vs All") {
+                            NavigationLink("Sisyphus") { everestLog }
+                        }
+                        Section("1 vs 1") {
+                            NavigationLink("Round-Robin") { RoundRobinChallenge(exporter: exporter) }
+                        }
+                        Section("Teams of 2") {
+                            NavigationLink("Weak Link") { WeakLinkChallenge(exporter: exporter) }
+                        }
+                        Section("Winner Takes All") {
+                            Button {
+                                selectedTab = .leaderboard
+                            } label: {
+                                Label("Weekly & Monthly Calories", systemImage: "list.number")
+                            }
+                        }
                     }
                     .navigationTitle("Challenges")
                 }
                 .tabItem { Label("Challenges", systemImage: "flag.checkered") }
+                .tag(Tab.challenges)
                 #if OUTWRK_ADMIN
                 exportForm
                     .tabItem { Label("Export", systemImage: "square.and.arrow.up") }
+                    .tag(Tab.export)
                 #endif
             }
             .task {
@@ -87,54 +107,52 @@ struct OutworkExportApp: App {
     }
 
     private var everestLog: some View {
-        NavigationStack {
-            List {
-                Section {
-                    Text("You vs everyone. Each weekday, your active workout calories go up against everyone else playing in your private group. If anyone beats your total, your climb restarts.")
-                        .foregroundStyle(.secondary)
-                    SisyphusChallenge(exporter: exporter)
-                    Text(exporter.status)
-                    if exporter.stairSessions.isEmpty {
-                        Button("Allow Health access and refresh") {
-                            Task { await loadStairs(requestAccess: true) }
-                        }
-                        .disabled(exporter.stairsLoading)
+        List {
+            Section {
+                Text("You vs everyone. Each weekday, your active workout calories go up against everyone else playing in your private group. If anyone beats your total, your climb restarts.")
+                    .foregroundStyle(.secondary)
+                SisyphusChallenge(exporter: exporter)
+                Text(exporter.status)
+                if exporter.stairSessions.isEmpty {
+                    Button("Allow Health access and refresh") {
+                        Task { await loadStairs(requestAccess: true) }
                     }
+                    .disabled(exporter.stairsLoading)
                 }
-                Section("Stair Stepper workouts") {
-                    if exporter.stairSessions.isEmpty {
-                        Text("No Stair Stepper workouts yet.").foregroundStyle(.secondary)
-                    } else {
-                        HStack {
-                            Text("Date")
-                            Spacer()
-                            Text("Floors").padding(.trailing, 20)
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                        ForEach(exporter.stairSessions.reversed()) { session in
-                            NavigationLink {
-                                StairWorkoutDetail(session: session, exporter: exporter)
-                            } label: {
-                                HStack {
-                                    Text(session.start.formatted(date: .abbreviated, time: .omitted))
-                                    Spacer()
-                                    Text(session.consoleFloors?.formatted() ?? "Pending")
-                                        .monospacedDigit()
-                                        .foregroundStyle(.secondary)
-                                }
-                                .accessibilityElement(children: .ignore)
-                                .accessibilityLabel("\(session.start.formatted(date: .abbreviated, time: .omitted)), \(session.consoleFloors.map { "\($0) floors" } ?? "floors pending")")
+            }
+            Section("Stair Stepper workouts") {
+                if exporter.stairSessions.isEmpty {
+                    Text("No Stair Stepper workouts yet.").foregroundStyle(.secondary)
+                } else {
+                    HStack {
+                        Text("Date")
+                        Spacer()
+                        Text("Floors").padding(.trailing, 20)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                    ForEach(exporter.stairSessions.reversed()) { session in
+                        NavigationLink {
+                            StairWorkoutDetail(session: session, exporter: exporter)
+                        } label: {
+                            HStack {
+                                Text(session.start.formatted(date: .abbreviated, time: .omitted))
+                                Spacer()
+                                Text(session.consoleFloors?.formatted() ?? "Pending")
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
                             }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("\(session.start.formatted(date: .abbreviated, time: .omitted)), \(session.consoleFloors.map { "\($0) floors" } ?? "floors pending")")
                         }
                     }
                 }
             }
-            .navigationTitle("Sisyphus Challenge")
-            .task { await loadStairs() }
-            .refreshable { await loadStairs(requestAccess: true) }
         }
+        .navigationTitle("Sisyphus Challenge")
+        .task { await loadStairs() }
+        .refreshable { await loadStairs(requestAccess: true) }
     }
 
     private func loadStairs(requestAccess: Bool = false) async {
