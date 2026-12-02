@@ -132,7 +132,7 @@ func rankedRollingHours(_ samples: [CalorieSample]) -> [CalorieRecord] {
             bestByDay[day] = CalorieRecord(start: start, calories: total)
         }
     }
-    return Array(bestByDay.values.sorted { (-$0.calories, $0.start) < (-$1.calories, $1.start) }.prefix(25))
+    return bestByDay.values.sorted { (-$0.calories, $0.start) < (-$1.calories, $1.start) }
 }
 
 private enum RecordStorage {
@@ -207,19 +207,39 @@ let leaderboardCalendar: Calendar = {
     return calendar
 }()
 
+enum PersonalRecordPeriod: String, CaseIterable, Identifiable {
+    case allTime = "All Time"
+    case month = "This Month"
+    case year = "This Year"
+    case pastYear = "Past 365 Days"
+
+    var id: Self { self }
+
+    func start(at now: Date) -> Date {
+        switch self {
+        case .allTime: .distantPast
+        case .month: leaderboardCalendar.dateInterval(of: .month, for: now)!.start
+        case .year: leaderboardCalendar.dateInterval(of: .year, for: now)!.start
+        case .pastYear:
+            leaderboardCalendar.date(byAdding: .day, value: -364, to: leaderboardCalendar.startOfDay(for: now))!
+        }
+    }
+}
+
 struct WorkoutRecordSet<Metric: Hashable, Record> {
     var all: [Metric: Record] { byEnvironment[.all, default: [:]] }
-    private(set) var byDay: [Metric: [Date: Record]] = [:]
+    private(set) var history: [WorkoutEnvironment: [Metric: [Date: Record]]] = [:]
+    var byDay: [Metric: [Date: Record]] { history[.all, default: [:]] }
     private(set) var byEnvironment: [WorkoutEnvironment: [Metric: Record]] = [:]
 
     mutating func consider(
         _ candidate: Record, for metric: Metric, environment: WorkoutEnvironment,
         day: Date? = nil, ranksBefore: (Record, Record) -> Bool
     ) {
-        if let day, byDay[metric]?[day].map({ ranksBefore(candidate, $0) }) ?? true {
-            byDay[metric, default: [:]][day] = candidate
-        }
         for scope in [WorkoutEnvironment.all, environment] {
+            if let day, history[scope]?[metric]?[day].map({ ranksBefore(candidate, $0) }) ?? true {
+                history[scope, default: [:]][metric, default: [:]][day] = candidate
+            }
             if let existing = byEnvironment[scope]?[metric], !ranksBefore(candidate, existing) { continue }
             byEnvironment[scope, default: [:]][metric] = candidate
         }
@@ -235,6 +255,10 @@ struct CachedHealthRecords: Codable {
     var runningHistory: [RecordCategory: [RunningRecord]]?
     var calorieHistory: [CaloriePeriod: [CalorieRecord]]?
     var weightLossHistory: [WeightLossPeriod: [WeightLossRecord]]?
+    var recentRunning: [WorkoutEnvironment: [RecordCategory: [RunningRecord]]]?
+    var recentCycling: [WorkoutEnvironment: [CyclingMetric: [CyclingRecord]]]?
+    var recentCalories: [CaloriePeriod: [CalorieRecord]]?
+    var recentWeightLoss: [WeightLossPeriod: [WeightLossRecord]]?
     var weightLoss: [WeightLossPeriod: WeightLossRecord]?
     var runningByEnvironment: [WorkoutEnvironment: [RecordCategory: RunningRecord]]?
     var cyclingByEnvironment: [WorkoutEnvironment: [CyclingMetric: CyclingRecord]]?
@@ -257,22 +281,35 @@ struct RunningRecordsView: View {
     @State private var editingDistance: RecordCategory?
     @State private var errorMessage: String?
 
+    @State private var period = PersonalRecordPeriod.allTime
     @State private var runningEnvironment = WorkoutEnvironment.all
     @State private var cyclingEnvironment = WorkoutEnvironment.all
 
     private func best(for distance: RecordCategory) -> RunningRecord? {
-        let health = runningEnvironment == .all
+        let allTime = runningEnvironment == .all
             ? cached.running?[distance]
             : cached.runningByEnvironment?[runningEnvironment]?[distance]
+        let health = best(in: cached.recentRunning?[runningEnvironment]?[distance], allTime: allTime, date: \.date)
         let manual = runningEnvironment == .all || runningEnvironment == .unspecified
             ? manualRecords[distance.title]?.record : nil
         return [health, manual].compactMap { $0 }
+            .filter { $0.date >= period.start(at: Date()) }
             .min(by: distance.ranksBefore)
+    }
+
+    private func best<Record>(in history: [Record]?, allTime: Record?, date: KeyPath<Record, Date>) -> Record? {
+        if period == .allTime { return allTime }
+        let start = period.start(at: Date())
+        return history?.first { $0[keyPath: date] >= start }
+            ?? allTime.flatMap { $0[keyPath: date] >= start ? $0 : nil }
     }
 
     var body: some View {
         NavigationStack {
             List {
+                Picker("Record period", selection: $period) {
+                    ForEach(PersonalRecordPeriod.allCases) { Text($0.rawValue).tag($0) }
+                }
                 Section("Running") {
                     environmentPicker("Running environment", selection: $runningEnvironment)
                     ForEach(RecordCategory.allCases) { distance in
@@ -308,7 +345,7 @@ struct RunningRecordsView: View {
                 }
                 Section("Calories Burned") {
                     ForEach(CaloriePeriod.allCases) { period in
-                        if let record = cached.calories?[period] {
+                        if let record = best(in: cached.recentCalories?[period], allTime: cached.calories?[period], date: \.start) {
                             let result = record.calories.formatted(.number.precision(.fractionLength(0))) + " kcal"
                             NavigationLink {
                                 detail(title: period.rawValue, date: record.start, result: result, source: "Apple Health",
@@ -330,7 +367,7 @@ struct RunningRecordsView: View {
                 if weightEnabled {
                     Section("Weight Lost") {
                         ForEach(WeightLossPeriod.allCases) { period in
-                            let record = cached.weightLoss?[period]
+                            let record = best(in: cached.recentWeightLoss?[period], allTime: cached.weightLoss?[period], date: \.start)
                             let result = record.map { WeightLossRecord.display($0.pounds) }
                             NavigationLink {
                                 detail(title: period.title, date: record?.start, result: result, source: "Apple Health",
@@ -345,10 +382,10 @@ struct RunningRecordsView: View {
                 Section("Biking") {
                     environmentPicker("Biking environment", selection: $cyclingEnvironment)
                     ForEach(CyclingMetric.allCases) { metric in
-                        let selected = cyclingEnvironment == .all
+                        let allTime = cyclingEnvironment == .all
                             ? cached.cycling?[metric]
                             : cached.cyclingByEnvironment?[cyclingEnvironment]?[metric]
-                        if let record = selected {
+                        if let record = best(in: cached.recentCycling?[cyclingEnvironment]?[metric], allTime: allTime, date: \.date) {
                             let result = metric.display(record.value)
                             NavigationLink {
                                 detail(title: metric.rawValue, date: record.date, result: result,
@@ -364,11 +401,14 @@ struct RunningRecordsView: View {
                 Section {
                     if let errorMessage { Text(errorMessage) }
                     if let syncMessage { Text(syncMessage) }
+                    if period != .allTime {
+                        Text("Record dates use Pacific time. Weekly, monthly, and quarterly results are dated by the start of the period.")
+                    }
                     Text("Use Sync Health Data in Me vs Diesel to update these records.")
                     Text("Results use elapsed time and stay on this iPhone.")
                 }
             }
-            .navigationTitle("Personal All-Time Records")
+            .navigationTitle(period == .allTime ? "Personal All-Time Records" : "Personal Records")
             .sheet(item: $editingDistance) { distance in
                 ManualRunRecordEditor(distance: distance, record: manualRecords[distance.title]) { record in
                     var next = try ManualRunRecord.load()
