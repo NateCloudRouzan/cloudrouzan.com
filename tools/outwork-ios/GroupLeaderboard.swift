@@ -359,6 +359,7 @@ enum BoardCredential {
     }
 
     static func save(_ token: String) throws {
+        UserDefaults.standard.removeObject(forKey: "autoShareDieselWeightLoss")
         let values = [kSecValueData as String: Data(token.utf8)]
         let update = SecItemUpdate(key as CFDictionary, values as CFDictionary)
         if update == errSecSuccess { return }
@@ -371,6 +372,7 @@ enum BoardCredential {
     }
 
     static func remove() throws {
+        UserDefaults.standard.removeObject(forKey: "autoShareDieselWeightLoss")
         let status = SecItemDelete(key as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw BoardError.message("Couldn’t clear your local membership.")
