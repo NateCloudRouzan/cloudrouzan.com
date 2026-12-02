@@ -200,7 +200,10 @@ on Outwrk Admin with the display name **Diesel**, select the week ending date,
 and choose **Share this week’s pounds lost with my group**. Friends in that
 group will see the shared pounds lost for that date after syncing. These
 comparison scores and leaderboard records share only the delta and a period
-date. Leaving the group removes the previously shared scores.
+date. In Outwrk Admin, turn on **Automatically share pounds lost** to share the
+latest seven-day total when the app opens or syncs. The toggle starts off.
+Changing group memberships clears the opt-in. Leaving the group removes
+the previously shared scores.
 
 ## Friends TestFlight build
 

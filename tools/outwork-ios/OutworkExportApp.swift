@@ -15,6 +15,7 @@ struct OutworkExportApp: App {
     @AppStorage("autoRefreshChallengeCalories") private var wasAutoRefreshing = false
     #if OUTWRK_ADMIN
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("autoShareDieselWeightLoss") private var autoShareWeightLoss = false
     #endif
 
     var body: some Scene {
@@ -57,7 +58,10 @@ struct OutworkExportApp: App {
             #if OUTWRK_ADMIN
             .onChange(of: scenePhase) { phase in
                 if phase == .active {
-                    Task { await exporter.refreshIfConfigured() }
+                    Task {
+                        if autoShareWeightLoss { await syncAll() }
+                        await exporter.refreshIfConfigured()
+                    }
                 }
             }
             #endif
@@ -65,7 +69,13 @@ struct OutworkExportApp: App {
     }
 
     private func syncAll() async {
+        guard !healthSync.running else { return }
         await healthSync.refresh(using: exporter, comparison: comparison)
+        #if OUTWRK_ADMIN
+        if autoShareWeightLoss, healthSync.weightEnabled {
+            await comparison.shareLatestWeightLoss(using: exporter)
+        }
+        #endif
     }
 
     private var everestLog: some View {
@@ -881,6 +891,7 @@ private struct SisyphusChallenge: View {
     @State private var portraitSelection: PhotosPickerItem?
     @State private var portraitError: String?
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("autoShareDieselWeightLoss") private var autoShareWeightLoss = false
     @State private var confirming = false
     @State private var confirmingLeave = false
     @State private var syncing = false
@@ -1125,6 +1136,9 @@ private enum ChallengeError: LocalizedError {
 }
 
 private struct CalorieChallenge: View {
+    #if OUTWRK_ADMIN
+    @AppStorage("autoShareDieselWeightLoss") private var autoShareWeightLoss = false
+    #endif
     @State private var confirmWeightShare = false
     @State private var weightShareStatus: String?
 
@@ -1152,13 +1166,29 @@ private struct CalorieChallenge: View {
                     Toggle("Use Apple Health weight for comparisons", isOn: $healthSync.weightEnabled)
                         .onChange(of: healthSync.weightEnabled) { _, enabled in
                             if enabled { Task { await sync() } }
-                            else { model.clearWeight() }
+                            else {
+                                #if OUTWRK_ADMIN
+                                autoShareWeightLoss = false
+                                #endif
+                                model.clearWeight()
+                            }
                         }
                     if healthSync.weightEnabled {
                         Text("Pounds lost uses the first and last weigh-ins within the selected week. Diesel’s result appears after he shares it with your group.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     #if OUTWRK_ADMIN
+                    if healthSync.weightEnabled, OutworkGroupBoard.hasSavedMembership {
+                        Toggle("Automatically share pounds lost", isOn: $autoShareWeightLoss)
+                            .onChange(of: autoShareWeightLoss) { _, enabled in
+                                if enabled { Task { await sync() } }
+                            }
+                        Text("When Outwrk Admin opens or syncs, share today’s seven-day pounds-lost total with your private group.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        if let status = model.automaticWeightShareStatus {
+                            Text(status).font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
                     if healthSync.weightEnabled, model.localWeightLoss != nil {
                         Button("Share this week’s pounds lost with my group") { confirmWeightShare = true }
                     }
@@ -1369,6 +1399,34 @@ private final class ChallengeScores: ObservableObject {
         dieselWeightLoss = shared
         weightDate = selected
     }
+
+    #if OUTWRK_ADMIN
+    @Published private(set) var automaticWeightShareStatus: String?
+    private var automaticWeightShareInProgress = false
+
+    func shareLatestWeightLoss(using exporter: WorkoutExporter) async {
+        guard !automaticWeightShareInProgress else { return }
+        automaticWeightShareInProgress = true
+        defer { automaticWeightShareInProgress = false }
+        let now = Date()
+        let today = challengeCalendar.startOfDay(for: now)
+        let start = challengeCalendar.date(byAdding: .day, value: -6, to: today)!
+        do {
+            let membership = try BoardCredential.load()
+            guard let pounds = try await exporter.weeklyWeightLoss(from: start, until: now) else {
+                automaticWeightShareStatus = "Two weigh-ins in the last seven days are needed to share a result."
+                return
+            }
+            guard !Task.isCancelled, UserDefaults.standard.bool(forKey: "autoShareDieselWeightLoss"),
+                  membership == (try BoardCredential.load()) else { return }
+            _ = try await weightComparison(date: today, pounds: pounds)
+            if challengeCalendar.isDate(endDate, inSameDayAs: today) { dieselWeightLoss = pounds }
+            automaticWeightShareStatus = "Latest pounds lost shared with your group."
+        } catch {
+            if !Task.isCancelled { automaticWeightShareStatus = error.localizedDescription }
+        }
+    }
+    #endif
 
     private struct SharedWeightLoss: Codable { let pounds: Double? }
 
