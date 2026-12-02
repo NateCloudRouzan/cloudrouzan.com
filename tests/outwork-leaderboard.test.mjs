@@ -221,3 +221,24 @@ test("Round-Robin draws a stable weekly field with a bye and keeps scores betwee
   mock.timers.setTime(Date.parse("2026-12-14T08:00:00Z"));
   assert.deepEqual((await view(paired[0].token)).previous, { opponent: paired[1].name, yours: 450, theirs: 610 });
 });
+
+test("all-user records are separately opted in across groups and omit private photos", async () => {
+  const { endpoint, join, share, otherCode } = fixture();
+  const first = await join("First");
+  const outsider = await join("Other group", otherCode);
+  const global = (token) => endpoint("board?metric=Mile&scope=all-users", { token });
+  const publish = (token, metric, value) => endpoint("scores", { method: "PUT", token,
+    data: { scope: "all-users", scores: [{ metric, value, achieved: "2024-06-01", source: "health" }] } });
+  await share(first, "Mile", 380);
+  assert.deepEqual((await global(outsider)).body.rows, []);
+  assert.equal((await publish(first, "Mile", 420)).status, 200);
+  assert.equal((await publish(outsider, "Mile", 400)).status, 200);
+  assert.equal((await global()).status, 401);
+  const rows = (await global(outsider)).body.rows;
+  assert.deepEqual(rows.map(({ value }) => value), [400, 420]);
+  assert.ok(rows.every(({ avatar }) => avatar === null));
+  assert.deepEqual((await endpoint("board?metric=Mile", { token: first })).body.rows.map(({ value }) => value), [380]);
+  assert.equal((await endpoint("board?metric=week-calories&scope=all-users", { token: first })).status, 400);
+  assert.equal((await endpoint("membership", { method: "DELETE", token: first })).status, 200);
+  assert.equal((await global(outsider)).body.rows.length, 1);
+});

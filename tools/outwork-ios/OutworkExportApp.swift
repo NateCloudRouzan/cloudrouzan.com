@@ -9,6 +9,10 @@ import UniformTypeIdentifiers
 
 @main
 struct OutworkExportApp: App {
+    private enum Tab { case comparison, records, leaderboard, challenges, export }
+
+    @State private var selectedTab = Tab.comparison
+    @State private var calorieStandingsRequest = 0
     @StateObject private var exporter = WorkoutExporter()
     @StateObject private var healthSync = HealthSync()
     @StateObject private var comparison = ChallengeScores()
@@ -20,12 +24,15 @@ struct OutworkExportApp: App {
 
     var body: some Scene {
         WindowGroup {
-            TabView {
+            TabView(selection: $selectedTab) {
                 CalorieChallenge(exporter: exporter, model: comparison, healthSync: healthSync, sync: syncAll)
                     .tabItem { Label("Me vs Diesel", systemImage: "flame") }
+                    .tag(Tab.comparison)
                 RunningRecordsView(cached: healthSync.cached, weightEnabled: healthSync.weightEnabled, syncMessage: healthSync.message)
                     .tabItem { Label("Records", systemImage: "trophy") }
+                    .tag(Tab.records)
                 OutworkGroupBoard(
+                    calorieStandingsRequest: calorieStandingsRequest,
                     onJoin: syncAll, lastHealthSync: healthSync.lastSync, healthSyncInProgress: healthSync.running,
                     running: {
                         if let cached = healthSync.cached.running { return cached }
@@ -42,19 +49,47 @@ struct OutworkExportApp: App {
                     }
                 )
                     .tabItem { Label("Leaderboard", systemImage: "list.number") }
-                everestLog
-                    .tabItem { Label("Sisyphus", systemImage: "mountain.2") }
+                    .tag(Tab.leaderboard)
                 NavigationStack {
-                    List {
-                        NavigationLink("Weak Link") { WeakLinkChallenge(exporter: exporter) }
-                        NavigationLink("Round-Robin") { RoundRobinChallenge(exporter: exporter) }
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
+                            NavigationLink {
+                                everestLog
+                            } label: {
+                                challengeTile("Sisyphus", format: "1 vs All", symbol: "mountain.2.fill",
+                                              color: .green, schedule: "Weekdays")
+                            }
+                            NavigationLink {
+                                RoundRobinChallenge(exporter: exporter)
+                            } label: {
+                                challengeTile("Round-Robin", format: "1 vs 1", symbol: "arrow.triangle.2.circlepath",
+                                              color: .blue, schedule: challengeWindow(.weekOfYear))
+                            }
+                            NavigationLink {
+                                WeakLinkChallenge(exporter: exporter)
+                            } label: {
+                                challengeTile("Weak Link", format: "Teams of 2", symbol: "link",
+                                              color: .orange, schedule: challengeWindow(.day))
+                            }
+                            Button {
+                                calorieStandingsRequest += 1
+                                selectedTab = .leaderboard
+                            } label: {
+                                challengeTile("Calorie Standings", format: "Winner Takes All", symbol: "trophy.fill",
+                                              color: .purple, schedule: "Weekly & monthly")
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .padding()
                     }
                     .navigationTitle("Challenges")
                 }
                 .tabItem { Label("Challenges", systemImage: "flag.checkered") }
+                .tag(Tab.challenges)
                 #if OUTWRK_ADMIN
                 exportForm
                     .tabItem { Label("Export", systemImage: "square.and.arrow.up") }
+                    .tag(Tab.export)
                 #endif
             }
             .task {
@@ -76,6 +111,34 @@ struct OutworkExportApp: App {
         }
     }
 
+    private func challengeTile(_ title: String, format: String, symbol: String, color: Color, schedule: String) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Image(systemName: symbol)
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(color)
+                .accessibilityHidden(true)
+            Text(format).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text(title).font(.headline)
+            Text(schedule).font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, minHeight: 118, alignment: .topLeading)
+        .padding(14)
+        .background(color.opacity(0.11), in: RoundedRectangle(cornerRadius: 18))
+        .contentShape(RoundedRectangle(cornerRadius: 18))
+        .accessibilityElement(children: .combine)
+    }
+
+    private func challengeWindow(_ component: Calendar.Component) -> String {
+        var calendar = challengeCalendar
+        calendar.firstWeekday = 2
+        guard let interval = calendar.dateInterval(of: component, for: Date()),
+              let lastDay = calendar.date(byAdding: .day, value: -1, to: interval.end) else { return "" }
+        var format = Date.FormatStyle().month(.abbreviated).day()
+        format.timeZone = calendar.timeZone
+        let start = interval.start.formatted(format)
+        return component == .day ? start : start + " – " + lastDay.formatted(format)
+    }
+
     private func syncAll() async {
         guard !healthSync.running else { return }
         await healthSync.refresh(using: exporter, comparison: comparison)
@@ -87,54 +150,52 @@ struct OutworkExportApp: App {
     }
 
     private var everestLog: some View {
-        NavigationStack {
-            List {
-                Section {
-                    Text("You vs everyone. Each weekday, your active workout calories go up against everyone else playing in your private group. If anyone beats your total, your climb restarts.")
-                        .foregroundStyle(.secondary)
-                    SisyphusChallenge(exporter: exporter)
-                    Text(exporter.status)
-                    if exporter.stairSessions.isEmpty {
-                        Button("Allow Health access and refresh") {
-                            Task { await loadStairs(requestAccess: true) }
-                        }
-                        .disabled(exporter.stairsLoading)
+        List {
+            Section {
+                Text("You vs everyone. Each weekday, your active workout calories go up against everyone else playing in your private group. If anyone beats your total, your climb restarts.")
+                    .foregroundStyle(.secondary)
+                SisyphusChallenge(exporter: exporter)
+                Text(exporter.status)
+                if exporter.stairSessions.isEmpty {
+                    Button("Allow Health access and refresh") {
+                        Task { await loadStairs(requestAccess: true) }
                     }
+                    .disabled(exporter.stairsLoading)
                 }
-                Section("Stair Stepper workouts") {
-                    if exporter.stairSessions.isEmpty {
-                        Text("No Stair Stepper workouts yet.").foregroundStyle(.secondary)
-                    } else {
-                        HStack {
-                            Text("Date")
-                            Spacer()
-                            Text("Floors").padding(.trailing, 20)
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                        ForEach(exporter.stairSessions.reversed()) { session in
-                            NavigationLink {
-                                StairWorkoutDetail(session: session, exporter: exporter)
-                            } label: {
-                                HStack {
-                                    Text(session.start.formatted(date: .abbreviated, time: .omitted))
-                                    Spacer()
-                                    Text(session.consoleFloors?.formatted() ?? "Pending")
-                                        .monospacedDigit()
-                                        .foregroundStyle(.secondary)
-                                }
-                                .accessibilityElement(children: .ignore)
-                                .accessibilityLabel("\(session.start.formatted(date: .abbreviated, time: .omitted)), \(session.consoleFloors.map { "\($0) floors" } ?? "floors pending")")
+            }
+            Section("Stair Stepper workouts") {
+                if exporter.stairSessions.isEmpty {
+                    Text("No Stair Stepper workouts yet.").foregroundStyle(.secondary)
+                } else {
+                    HStack {
+                        Text("Date")
+                        Spacer()
+                        Text("Floors").padding(.trailing, 20)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                    ForEach(exporter.stairSessions.reversed()) { session in
+                        NavigationLink {
+                            StairWorkoutDetail(session: session, exporter: exporter)
+                        } label: {
+                            HStack {
+                                Text(session.start.formatted(date: .abbreviated, time: .omitted))
+                                Spacer()
+                                Text(session.consoleFloors?.formatted() ?? "Pending")
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
                             }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("\(session.start.formatted(date: .abbreviated, time: .omitted)), \(session.consoleFloors.map { "\($0) floors" } ?? "floors pending")")
                         }
                     }
                 }
             }
-            .navigationTitle("Sisyphus Challenge")
-            .task { await loadStairs() }
-            .refreshable { await loadStairs(requestAccess: true) }
         }
+        .navigationTitle("Sisyphus Challenge")
+        .task { await loadStairs() }
+        .refreshable { await loadStairs(requestAccess: true) }
     }
 
     private func loadStairs(requestAccess: Bool = false) async {

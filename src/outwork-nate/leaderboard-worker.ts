@@ -98,7 +98,9 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       const payload = await readPayload(request).catch(() => null);
       const name = typeof payload?.name === "string" ? payload.name.trim() : "";
       const code = typeof payload?.code === "string" ? payload.code.trim().toLowerCase() : "";
-      if (!/^[a-f0-9]{32}$/.test(code) || !name || name.length > 32 || /[\p{Cc}\p{Cf}]/u.test(name)) {
+      const validCode = /^[a-f0-9]{32}$/.test(code) ||
+        (code.length >= 10 && code.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(code));
+      if (!validCode || !name || name.length > 32 || /[\p{Cc}\p{Cf}]/u.test(name)) {
         return reply({ error: "Enter a valid invite code and display name." }, 400);
       }
       const group = await db.prepare("SELECT id, name FROM outwork_groups WHERE invite_hash = ?")
@@ -364,6 +366,10 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       } catch {
         return reply({ error: "Invalid score or a calorie period just ended. Refresh and try again." }, 400);
       }
+      const global = payload.scope === "all-users";
+      if ((payload.scope !== undefined && !global) || (global && scores.some(({ metric }) => periodic.has(metric)))) {
+        return reply({ error: "Only all-time records can be shared across groups." }, 400);
+      }
       const updated = new Date().toISOString();
       await db.batch(scores.map(({ metric, value, achieved, source }) => {
         const comparison = fastest.has(metric) ? "<" : ">";
@@ -372,7 +378,7 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
         return db.prepare(`INSERT INTO outwork_scores (member_id, metric, period, value, achieved, source, updated)
           VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (member_id, metric, period) DO UPDATE SET
           value = excluded.value, achieved = excluded.achieved, source = excluded.source, updated = excluded.updated
-          WHERE ${update}`).bind(member.id, metric, periodFor(metric, current), value, achieved, source, updated);
+          WHERE ${update}`).bind(member.id, global ? "all-users:" + metric : metric, periodFor(metric, current), value, achieved, source, updated);
       }));
       return reply({ saved: scores.length });
     }
@@ -380,19 +386,26 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
     if (route === "board" && request.method === "GET") {
       const metric = url.searchParams.get("metric") ?? "";
       if (!metrics.has(metric)) return reply({ error: "Unknown metric." }, 400);
+      const scope = url.searchParams.get("scope");
+      const global = scope === "all-users";
+      if ((scope !== null && !global) || (global && periodic.has(metric))) {
+        return reply({ error: "Only all-time records are available across groups." }, 400);
+      }
+      const groupScope = global ? "" : "m.group_id = ? AND ";
+      const filters = global ? ["all-users:" + metric] : [member.group_id, metric];
       const direction = fastest.has(metric) ? "ASC" : "DESC";
       const period = periodFor(metric, current);
       const board = await db.prepare(`WITH standings AS (
         SELECT row_number() OVER (ORDER BY s.value ${direction}, s.achieved, m.id) AS rank,
-          m.id, m.name, m.avatar, s.value, s.achieved, s.source, s.updated
+          m.id, m.name, ${global ? "NULL" : "m.avatar"} AS avatar, s.value, s.achieved, s.source, s.updated
         FROM outwork_scores s JOIN outwork_members m ON m.id = s.member_id
-        WHERE m.group_id = ? AND s.metric = ? AND s.period = ?
+        WHERE ${groupScope}s.metric = ? AND s.period = ?
       )
       SELECT json_group_array(json_object('rank', rank, 'name', name, 'value', value,
         'avatar', avatar, 'achieved', achieved, 'source', source, 'updated', updated, 'mine', id = ?)) AS rows
       FROM (SELECT * FROM standings WHERE rank <= 20 OR id = ? ORDER BY rank)`)
-        .bind(member.group_id, metric, period, member.id, member.id).first<{ rows: string }>();
-      return reply({ group: member.group_name, period, avatar: member.avatar, rows: JSON.parse(board?.rows ?? "[]") });
+        .bind(...filters, period, member.id, member.id).first<{ rows: string }>();
+      return reply({ group: global ? "All Outwrk Users" : member.group_name, period, avatar: member.avatar, rows: JSON.parse(board?.rows ?? "[]") });
     }
 
     if (route === "membership" && request.method === "DELETE") {
