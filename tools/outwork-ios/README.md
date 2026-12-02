@@ -102,12 +102,7 @@ to the whole workout when its recorded distance is within five meters of the
 target. Long gaps and overlapping samples break a split. Records are calculated
 on-device and are private in this version.
 
-Older Nike Run Club badges can be entered under **Nike Run Club records**.
-Enter the badge result and original date, then attach a screenshot to save. The better of the Apple Health result
-and the manual entry appears under **Your personal bests**. Manual entries
-are labeled by source and stored on the phone.
-
-Run **Sync Health Data**, then open **Active calorie records** to find the
+Run **Sync Health Data**, then open **Calories Burned** to find the
 highest active workout calories in an hour, day, week, or month. Calendar
 records credit each workout to its start date in Pacific time, with weeks
 starting Monday. The hour score uses the end timestamps of short,
@@ -186,7 +181,7 @@ move the boulder, at an estimated 10 feet per floor.
 
 Running and calorie record results are saved in the app's local data after
 **Sync Health Data**. Updates use the same bundle
-identifier and restore those results and manually saved Nike entries. A refresh
+identifier and restore those results and manually saved entries. A refresh
 with no visible Health results leaves existing scores available. Deleting the
 app removes local records and evidence.
 
@@ -207,3 +202,15 @@ Complete App Store Connect's privacy questionnaire for the display name,
 membership identifier, optional group photo, and intentionally shared fitness
 results. Set up an external tester group and provide review instructions with a
 separate invite for Apple’s reviewer. Share the real crew code only with the crew.
+
+### Grouped records and Home Screen names
+
+The Records tab groups running, calorie, and biking results. Open a row to
+see the source, method, and any manually saved evidence. To record a result
+from a third-party app, race, or device, open a running metric and choose
+**Add manual result**. Enter its source and attach evidence. Existing Nike
+entries load from the same file. Biking records come from Apple Health
+cycling workouts and remain personal records.
+
+The admin build appears as **Outwrk Admin** on the Home Screen. The friends
+build appears as **Outwrk**.

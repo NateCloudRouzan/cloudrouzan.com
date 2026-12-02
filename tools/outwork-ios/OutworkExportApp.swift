@@ -345,7 +345,8 @@ private final class WorkoutExporter: ObservableObject {
     func authorizeHealthSync() async throws {
         guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
         try await store.requestAuthorization(toShare: [], read: [
-            workoutType, energy, heart, HKQuantityType(.distanceWalkingRunning), HKSeriesType.workoutRoute()
+            workoutType, energy, heart, HKQuantityType(.distanceWalkingRunning),
+            HKQuantityType(.distanceCycling), HKSeriesType.workoutRoute()
         ])
     }
 
@@ -516,14 +517,42 @@ private final class WorkoutExporter: ObservableObject {
         return records
     }
 
+    func cyclingRecords() async throws -> [CyclingMetric: CyclingRecord] {
+        let distance = HKQuantityType(.distanceCycling)
+        let groups = try await workoutSessions(from: .distantPast, until: Date(), activity: .cycling)
+        var records: [CyclingMetric: CyclingRecord] = [:]
+        for group in groups {
+            try Task.checkCancellation()
+            let ordered = group.sorted { $0.duration > $1.duration }
+            let workout = ordered[0]
+            let meters = ordered.lazy.compactMap {
+                ($0.statistics(for: distance)?.sumQuantity() ?? $0.totalDistance)?.doubleValue(for: .meter())
+            }.first { $0.isFinite && $0 > 0 }
+            let results: [(CyclingMetric, Double?)] = [
+                (.farthest, meters), (.longest, workout.duration), (.calories, activeCalories(ordered)),
+            ]
+            for (metric, value) in results {
+                guard let value, value.isFinite, value > 0 else { continue }
+                let candidate = CyclingRecord(value: value, date: group[0].startDate)
+                if let existing = records[metric],
+                   (-existing.value, existing.date) <= (-candidate.value, candidate.date) { continue }
+                records[metric] = candidate
+            }
+        }
+        return records
+    }
+
     private func activeCalories(_ group: [HKWorkout]) -> Double? {
         group.sorted { $0.duration > $1.duration }.lazy.compactMap {
             ($0.statistics(for: self.energy)?.sumQuantity() ?? $0.totalEnergyBurned)?.doubleValue(for: .kilocalorie())
         }.first { $0.isFinite && $0 >= 0 }
     }
 
-    private func workoutSessions(from start: Date, until end: Date) async throws -> [[HKWorkout]] {
-        let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
+    private func workoutSessions(from start: Date, until end: Date, activity: HKWorkoutActivityType? = nil) async throws -> [[HKWorkout]] {
+        let date = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
+        let predicate = activity.map {
+            NSCompoundPredicate(andPredicateWithSubpredicates: [date, HKQuery.predicateForWorkouts(with: $0)])
+        } ?? date
         let descriptor = HKSampleQueryDescriptor(predicates: [.workout(predicate)], sortDescriptors: [])
         let workouts = try await descriptor.result(for: store)
         // Group near-identical records across sources while preserving separate classes or intervals.
@@ -1333,6 +1362,7 @@ private final class HealthSync: ObservableObject {
 
         async let runningResults = exporter.runningRecords(requestAccess: false)
         async let calorieResults = exporter.calorieRecords(requestAccess: false)
+        async let cyclingResults = exporter.cyclingRecords()
         async let periods = exporter.currentPeriodCalories(until: Date())
         let comparisonUpdated = await comparison.compare(using: exporter, requestAccess: false)
 
@@ -1354,6 +1384,14 @@ private final class HealthSync: ObservableObject {
                 next.calories = refreshed
             }
         } catch { problems.append("Calorie records could not be refreshed.") }
+        do {
+            let refreshed = try await cyclingResults
+            if refreshed.isEmpty, let previous = cached.cycling, !previous.isEmpty {
+                problems.append("Showing saved biking records.")
+            } else {
+                next.cycling = refreshed
+            }
+        } catch { problems.append("Biking records could not be refreshed.") }
         do { periodScores = try await periods }
         catch {
             periodScores = [:]

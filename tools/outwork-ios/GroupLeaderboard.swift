@@ -223,14 +223,14 @@ struct OutworkGroupBoard: View {
     private func score(for metric: BoardMetric) async throws -> BoardScore {
         switch metric {
         case .run(let category):
-            let nike = try NikeRecord.load()[category.title]?.record
+            let manual = try ManualRunRecord.load()[category.title]?.record
             let health: RunningRecord?
             do { health = try await running()[category] }
             catch {
-                if nike == nil { throw error }
+                if manual == nil { throw error }
                 health = nil
             }
-            let candidates = [(nike, "screenshot"), (health, health?.method.hasPrefix("GPS") == true ? "gps" :
+            let candidates = [(manual, "screenshot"), (health, health?.method.hasPrefix("GPS") == true ? "gps" :
                 (health?.method.hasPrefix("Full time") == true ? "whole-run" : "health"))]
             guard let result = candidates.compactMap({ item in item.0.map { ($0, item.1) } })
                 .min(by: { category.ranksBefore($0.0, $1.0) }) else { throw BoardError.message("No qualifying result yet.") }
