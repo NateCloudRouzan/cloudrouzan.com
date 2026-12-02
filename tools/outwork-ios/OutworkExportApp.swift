@@ -532,7 +532,7 @@ private final class WorkoutExporter: ObservableObject {
                 records[period, default: []].append(WeightLossRecord(pounds: pounds, start: start))
             }
             records[period] = records[period].map {
-                Array($0.sorted { (-$0.pounds, $0.start) < (-$1.pounds, $1.start) }.prefix(25))
+                $0.sorted { (-$0.pounds, $0.start) < (-$1.pounds, $1.start) }
             }
         }
         return records
@@ -704,7 +704,7 @@ private final class WorkoutExporter: ObservableObject {
             }
         }
         var records = totals.mapValues { periods in
-            periods.sorted { (-$0.value, $0.key) < (-$1.value, $1.key) }.prefix(25)
+            periods.sorted { (-$0.value, $0.key) < (-$1.value, $1.key) }
                 .map { CalorieRecord(start: $0.key, calories: $0.value) }
         }
         let hours = rankedRollingHours(samples)
@@ -730,7 +730,8 @@ private final class WorkoutExporter: ObservableObject {
             for (metric, value) in results {
                 guard let value, value.isFinite, value > 0 else { continue }
                 let candidate = CyclingRecord(value: value, date: group[0].startDate)
-                records.consider(candidate, for: metric, environment: environment) {
+                records.consider(candidate, for: metric, environment: environment,
+                                 day: leaderboardCalendar.startOfDay(for: candidate.date)) {
                     (-$0.value, $0.date) < (-$1.value, $1.date)
                 }
             }
@@ -2194,6 +2195,7 @@ private final class HealthSync: ObservableObject {
             if !weightEnabled {
                 cached.weightLoss = nil
                 cached.weightLossHistory = nil
+                cached.recentWeightLoss = nil
                 do { try cached.save() }
                 catch { message = "Saved weight-loss records could not be removed." }
             }
@@ -2256,6 +2258,9 @@ private final class HealthSync: ObservableObject {
         let comparisonUpdated = await comparison.compare(using: exporter, requestAccess: false, includeWeight: weightAuthorized)
 
         var next = cached
+        let recentStart = PersonalRecordPeriod.pastYear.start(at: Date())
+        let yearStart = PersonalRecordPeriod.year.start(at: Date())
+        let cutoff = min(recentStart, yearStart)
         var problems: [String] = comparisonUpdated ? [] : ["Me vs Diesel could not be refreshed."]
         if weightAccessFailed { problems.append("Apple Health weight access could not be requested.") }
         do {
@@ -2268,6 +2273,11 @@ private final class HealthSync: ObservableObject {
                     history[entry.key] = Array(entry.value.values.sorted(by: entry.key.ranksBefore).prefix(25))
                 }
                 next.runningByEnvironment = refreshed.byEnvironment
+                next.recentRunning = refreshed.history.mapValues { metrics in
+                    metrics.reduce(into: [:]) { history, entry in
+                        history[entry.key] = entry.value.values.filter { $0.date >= cutoff }.sorted(by: entry.key.ranksBefore)
+                    }
+                }
             }
         } catch { problems.append("Running records could not be refreshed.") }
         do {
@@ -2276,7 +2286,8 @@ private final class HealthSync: ObservableObject {
                 problems.append("Showing saved calorie records.")
             } else {
                 next.calories = refreshed.compactMapValues(\.first)
-                next.calorieHistory = refreshed
+                next.calorieHistory = refreshed.mapValues { Array($0.prefix(25)) }
+                next.recentCalories = refreshed.mapValues { $0.filter { $0.start >= cutoff } }
             }
         } catch { problems.append("Calorie records could not be refreshed.") }
         do {
@@ -2286,13 +2297,19 @@ private final class HealthSync: ObservableObject {
             } else {
                 next.cycling = refreshed.all
                 next.cyclingByEnvironment = refreshed.byEnvironment
+                next.recentCycling = refreshed.history.mapValues { metrics in
+                    metrics.mapValues { entries in
+                        entries.values.filter { $0.date >= cutoff }.sorted { (-$0.value, $0.date) < (-$1.value, $1.date) }
+                    }
+                }
             }
         } catch { problems.append("Biking records could not be refreshed.") }
         do {
             let weight = try await weightResults
             if weightAuthorized, weightEnabled {
                 next.weightLoss = weight.compactMapValues(\.first)
-                next.weightLossHistory = weight
+                next.weightLossHistory = weight.mapValues { Array($0.prefix(25)) }
+                next.recentWeightLoss = weight.mapValues { $0.filter { $0.start >= cutoff } }
             }
         } catch { problems.append("Weight-loss records could not be refreshed.") }
         do { periodScores = try await periods }
@@ -2306,6 +2323,7 @@ private final class HealthSync: ObservableObject {
             if !weightEnabled {
                 next.weightLoss = nil
                 next.weightLossHistory = nil
+                next.recentWeightLoss = nil
             }
             try next.save()
             cached = next
