@@ -22,7 +22,7 @@ struct OutworkExportApp: App {
             TabView {
                 CalorieChallenge(exporter: exporter, model: comparison, healthSync: healthSync, sync: syncAll)
                     .tabItem { Label("Me vs Diesel", systemImage: "flame") }
-                RunningRecordsView(cached: healthSync.cached, syncMessage: healthSync.message)
+                RunningRecordsView(cached: healthSync.cached, weightEnabled: healthSync.weightEnabled, syncMessage: healthSync.message)
                     .tabItem { Label("Records", systemImage: "trophy") }
                 OutworkGroupBoard(
                     onJoin: syncAll, lastHealthSync: healthSync.lastSync, healthSyncInProgress: healthSync.running,
@@ -34,6 +34,7 @@ struct OutworkExportApp: App {
                         if let cached = healthSync.cached.calories { return cached }
                         return try await exporter.calorieRecords()
                     },
+                    weightLoss: { healthSync.weightEnabled ? healthSync.cached.weightLoss ?? [:] : [:] },
                     periodCalories: { start, end in
                         if let score = healthSync.recentScore(from: start) { return score }
                         return try await exporter.challengeCalories(from: start, until: end)
@@ -51,7 +52,7 @@ struct OutworkExportApp: App {
                 #if OUTWRK_ADMIN
                 exporter.observe()
                 #endif
-                if OutworkGroupBoard.hasSavedMembership || wasAutoRefreshing { await syncAll() }
+                if OutworkGroupBoard.hasSavedMembership || wasAutoRefreshing || healthSync.weightEnabled { await syncAll() }
             }
             #if OUTWRK_ADMIN
             .onChange(of: scenePhase) { phase in
@@ -376,6 +377,50 @@ private final class WorkoutExporter: ObservableObject {
             workoutType, energy, heart, HKQuantityType(.distanceWalkingRunning),
             HKQuantityType(.distanceCycling), HKSeriesType.workoutRoute()
         ])
+    }
+
+    func authorizeWeightLoss() async throws {
+        try await store.requestAuthorization(toShare: [], read: [HKQuantityType(.bodyMass)])
+    }
+
+    private func weighIns(from start: Date?, until end: Date) async throws -> [HKQuantitySample] {
+        let date = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
+        let query = HKSampleQueryDescriptor(predicates: [.quantitySample(type: HKQuantityType(.bodyMass), predicate: date)],
+                                            sortDescriptors: [SortDescriptor(\.startDate)])
+        return try await query.result(for: store).filter {
+            let pounds = $0.quantity.doubleValue(for: .pound())
+            return pounds.isFinite && pounds > 0 && $0.startDate < end
+        }
+    }
+
+    private func poundsLost(_ first: HKQuantitySample, _ last: HKQuantitySample) -> Double? {
+        guard first.startDate < last.startDate else { return nil }
+        let difference = first.quantity.doubleValue(for: .pound()) - last.quantity.doubleValue(for: .pound())
+        return max(0, (difference * 10).rounded() / 10)
+    }
+
+    func weeklyWeightLoss(from start: Date, until end: Date) async throws -> Double? {
+        let samples = try await weighIns(from: start, until: min(end, Date()))
+        guard let first = samples.first, let last = samples.last else { return nil }
+        return poundsLost(first, last)
+    }
+
+    func weightLossRecords() async throws -> [WeightLossPeriod: WeightLossRecord] {
+        let samples = try await weighIns(from: nil, until: Date())
+        var calendar = challengeCalendar
+        calendar.firstWeekday = 2
+        calendar.minimumDaysInFirstWeek = 4
+        var records: [WeightLossPeriod: WeightLossRecord] = [:]
+        for period in WeightLossPeriod.allCases {
+            let groups = Dictionary(grouping: samples) { period.interval(for: $0.startDate, in: calendar)?.start }
+            for (start, group) in groups {
+                guard let start, let first = group.first, let last = group.last,
+                      let pounds = poundsLost(first, last), pounds > 0 else { continue }
+                if let existing = records[period], (-existing.pounds, existing.start) <= (-pounds, start) { continue }
+                records[period] = WeightLossRecord(pounds: pounds, start: start)
+            }
+        }
+        return records
     }
 
     func currentPeriodCalories(until now: Date) async throws -> [Date: WorkoutCalories] {
@@ -1066,17 +1111,23 @@ private struct SisyphusChallenge: View {
 }
 
 private enum ChallengeError: LocalizedError {
-    case healthUnavailable, feedUnavailable
+    case healthUnavailable, feedUnavailable, weightGroupRequired, weightShareFailed, weightResultUnavailable
 
     var errorDescription: String? {
         switch self {
         case .healthUnavailable: "Apple Health is unavailable on this device."
+        case .weightResultUnavailable: "Sync Apple Health to calculate pounds lost for the selected week."
+        case .weightGroupRequired: "Join your private group in Leaderboard to share a comparison."
+        case .weightShareFailed: "Could not share pounds lost. Use the Diesel display name in your group and try again."
         case .feedUnavailable: "Diesel’s published calories are temporarily unavailable."
         }
     }
 }
 
 private struct CalorieChallenge: View {
+    @State private var confirmWeightShare = false
+    @State private var weightShareStatus: String?
+
     @ObservedObject var exporter: WorkoutExporter
     @ObservedObject var model: ChallengeScores
     @ObservedObject var healthSync: HealthSync
@@ -1098,10 +1149,25 @@ private struct CalorieChallenge: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(healthSync.running)
                     fightCard
+                    Toggle("Use Apple Health weight for comparisons", isOn: $healthSync.weightEnabled)
+                        .onChange(of: healthSync.weightEnabled) { _, enabled in
+                            if enabled { Task { await sync() } }
+                            else { model.clearWeight() }
+                        }
+                    if healthSync.weightEnabled {
+                        Text("Pounds lost uses the first and last weigh-ins within the selected week. Diesel’s result appears after he shares it with your group.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    #if OUTWRK_ADMIN
+                    if healthSync.weightEnabled, model.localWeightLoss != nil {
+                        Button("Share this week’s pounds lost with my group") { confirmWeightShare = true }
+                    }
+                    #endif
                     DatePicker("Week ending", selection: $model.endDate, in: ...Date(), displayedComponents: .date)
                     if let message = healthSync.message {
                         Text(message).font(.footnote).foregroundStyle(.secondary)
                     }
+                    if let weightShareStatus { Text(weightShareStatus).font(.footnote) }
                     if let note = model.note {
                         Text(note).font(.footnote).foregroundStyle(.secondary)
                     }
@@ -1112,9 +1178,25 @@ private struct CalorieChallenge: View {
             }
             .environment(\.timeZone, challengeCalendar.timeZone)
             .navigationTitle("Me vs Diesel")
+            .confirmationDialog("Share this week’s pounds lost?", isPresented: $confirmWeightShare, titleVisibility: .visible) {
+                Button("Share with group") {
+                    Task {
+                        do {
+                            try await model.shareWeightLoss()
+                            weightShareStatus = "Weekly pounds lost shared with your group."
+                        } catch { weightShareStatus = error.localizedDescription }
+                    }
+                }
+            } message: {
+                Text("Your group will see the week ending date and pounds lost.")
+            }
             .onChange(of: model.endDate) { _, _ in
                 model.clear()
-                if healthSync.authorized { Task { await model.compare(using: exporter, requestAccess: false) } }
+                if healthSync.authorized {
+                    Task {
+                        await model.compare(using: exporter, requestAccess: false, includeWeight: healthSync.weightEnabled)
+                    }
+                }
             }
         }
     }
@@ -1135,6 +1217,10 @@ private struct CalorieChallenge: View {
             }
             comparisonLine("Workouts", yours: model.yourWorkouts, diesel: model.nateWorkouts)
             comparisonLine("Avg workout HR", yours: model.yourHeartRate, diesel: model.nateHeartRate)
+            if healthSync.weightEnabled {
+                comparisonLine("Pounds lost", yours: model.localWeightLoss.map(WeightLossRecord.display) ?? "—",
+                               diesel: model.dieselWeightLoss.map(WeightLossRecord.display) ?? "—")
+            }
             if let result = model.result { Text(result).font(.subheadline.bold()).multilineTextAlignment(.center) }
             if !model.dailyRows.isEmpty {
                 Rectangle().fill(.white.opacity(0.18)).frame(height: 1).accessibilityHidden(true)
@@ -1236,6 +1322,10 @@ private final class ChallengeScores: ObservableObject {
     @Published var nateWorkouts = "—"
     @Published var yourHeartRate = "—"
     @Published var nateHeartRate = "—"
+    @Published private(set) var localWeightLoss: Double?
+    @Published private(set) var dieselWeightLoss: Double?
+    private var weightDate: Date?
+    private var weightRefreshID = UUID()
     private var refreshID = UUID()
 
     var periodDescription: String {
@@ -1249,6 +1339,7 @@ private final class ChallengeScores: ObservableObject {
     }
 
     func clear() {
+        clearWeight()
         yourScore = "—"
         nateScore = "—"
         dailyRows = []
@@ -1260,15 +1351,74 @@ private final class ChallengeScores: ObservableObject {
         note = nil
     }
 
+    func clearWeight() {
+        weightRefreshID = UUID()
+        localWeightLoss = nil
+        dieselWeightLoss = nil
+        weightDate = nil
+    }
+
+    private func compareWeight(using exporter: WorkoutExporter, start: Date, end: Date, selected: Date) async {
+        let id = UUID()
+        weightRefreshID = id
+        async let opponent = try? weightComparison(date: selected)
+        let local = try? await exporter.weeklyWeightLoss(from: start, until: end)
+        let shared = await opponent
+        guard endDate == selected, weightRefreshID == id, !Task.isCancelled else { return }
+        localWeightLoss = local
+        dieselWeightLoss = shared
+        weightDate = selected
+    }
+
+    private struct SharedWeightLoss: Codable { let pounds: Double? }
+
+    func shareWeightLoss() async throws {
+        guard let pounds = localWeightLoss, let date = weightDate, date == endDate else {
+            throw ChallengeError.weightResultUnavailable
+        }
+        _ = try await weightComparison(date: date, pounds: pounds)
+        if endDate == date { dieselWeightLoss = pounds }
+    }
+
+    private func weightComparison(date: Date, pounds: Double? = nil) async throws -> Double? {
+        guard let token = try BoardCredential.load() else {
+            throw ChallengeError.weightGroupRequired
+        }
+        var url = URLComponents(string: "https://cloudrouzan.com/api/outwork/diesel-weight-loss")!
+        url.queryItems = [URLQueryItem(name: "date", value: date.formatted(
+            Date.ISO8601FormatStyle(timeZone: challengeCalendar.timeZone).year().month().day().dateSeparator(.dash)
+        ))]
+        var request = URLRequest(url: url.url!, timeoutInterval: 15)
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        if let pounds {
+            request.httpMethod = "PUT"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONEncoder().encode(SharedWeightLoss(pounds: pounds))
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ChallengeError.weightShareFailed }
+        return try JSONDecoder().decode(SharedWeightLoss.self, from: data).pounds
+    }
+
     @discardableResult
-    func compare(using exporter: WorkoutExporter, requestAccess: Bool = true) async -> Bool {
+    func compare(using exporter: WorkoutExporter, requestAccess: Bool = true, includeWeight: Bool = false) async -> Bool {
         let selectedDate = endDate
         let day = challengeCalendar.startOfDay(for: selectedDate)
         let start = challengeCalendar.date(byAdding: .day, value: -6, to: day)!
         let end = challengeCalendar.date(byAdding: .day, value: 1, to: day)!
         let id = UUID()
         refreshID = id
+        if includeWeight {
+            async let weight: Void = compareWeight(using: exporter, start: start, end: end, selected: selectedDate)
+            let success = await compareWorkouts(using: exporter, requestAccess: requestAccess, start: start, end: end, selectedDate: selectedDate, id: id)
+            await weight
+            return success
+        }
+        return await compareWorkouts(using: exporter, requestAccess: requestAccess, start: start, end: end, selectedDate: selectedDate, id: id)
+    }
 
+    private func compareWorkouts(using exporter: WorkoutExporter, requestAccess: Bool, start: Date, end: Date,
+                                 selectedDate: Date, id: UUID) async -> Bool {
         do {
             async let published = dieselDays()
             let yours = try await exporter.comparisonDays(from: start, until: end, requestAccess: requestAccess).mapValues(ComparisonDay.init)
@@ -1363,6 +1513,16 @@ private typealias WorkoutCalories = (total: Double, missing: Int, count: Int)
 @MainActor
 private final class HealthSync: ObservableObject {
     @Published private(set) var cached: CachedHealthRecords
+    @Published var weightEnabled = UserDefaults.standard.bool(forKey: "compareWeightLoss") {
+        didSet {
+            UserDefaults.standard.set(weightEnabled, forKey: "compareWeightLoss")
+            if !weightEnabled {
+                cached.weightLoss = nil
+                do { try cached.save() }
+                catch { message = "Saved weight-loss records could not be removed." }
+            }
+        }
+    }
     @Published private(set) var running = false
     @Published private(set) var message: String?
     @Published private(set) var lastSync: Date?
@@ -1401,10 +1561,27 @@ private final class HealthSync: ObservableObject {
         async let calorieResults = exporter.calorieRecords(requestAccess: false)
         async let cyclingResults = exporter.cyclingRecords()
         async let periods = exporter.currentPeriodCalories(until: Date())
-        let comparisonUpdated = await comparison.compare(using: exporter, requestAccess: false)
+        let weightAuthorized: Bool
+        let weightAccessFailed: Bool
+        if weightEnabled {
+            do {
+                try await exporter.authorizeWeightLoss()
+                weightAuthorized = weightEnabled
+                weightAccessFailed = false
+            } catch {
+                weightAuthorized = false
+                weightAccessFailed = true
+            }
+        } else {
+            weightAuthorized = false
+            weightAccessFailed = false
+        }
+        async let weightResults = weightAuthorized ? exporter.weightLossRecords() : [:]
+        let comparisonUpdated = await comparison.compare(using: exporter, requestAccess: false, includeWeight: weightAuthorized)
 
         var next = cached
         var problems: [String] = comparisonUpdated ? [] : ["Me vs Diesel could not be refreshed."]
+        if weightAccessFailed { problems.append("Apple Health weight access could not be requested.") }
         do {
             let refreshed = try await runningResults
             if refreshed.all.isEmpty, let previous = cached.running, !previous.isEmpty {
@@ -1431,6 +1608,10 @@ private final class HealthSync: ObservableObject {
                 next.cyclingByEnvironment = refreshed.byEnvironment
             }
         } catch { problems.append("Biking records could not be refreshed.") }
+        do {
+            let weight = try await weightResults
+            if weightAuthorized, weightEnabled { next.weightLoss = weight }
+        } catch { problems.append("Weight-loss records could not be refreshed.") }
         do { periodScores = try await periods }
         catch {
             periodScores = [:]
@@ -1439,6 +1620,7 @@ private final class HealthSync: ObservableObject {
 
         guard !Task.isCancelled else { return }
         do {
+            if !weightEnabled { next.weightLoss = nil }
             try next.save()
             cached = next
         } catch {

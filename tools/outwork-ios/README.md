@@ -185,6 +185,23 @@ identifier and restore those results and manually saved entries. A refresh
 with no visible Health results leaves existing scores available. Deleting the
 app removes local records and evidence.
 
+## Pounds lost
+
+In Me vs Diesel, turn on **Use Apple Health weight for comparisons** and allow body
+mass access. The app needs two weigh-ins at distinct times within the selected
+seven days. It subtracts the last reading from the first and displays zero when
+weight stayed the same or increased. The Records tab uses calendar weeks
+(starting Monday), months, and quarters in Pacific time, including the current
+period. Raw weigh-ins stay in Apple Health.
+
+Anyone can explicitly share one of their all-time pounds-lost records in the
+private leaderboard. For the head-to-head row, join the same invite-only group
+on Outwrk Admin with the display name **Diesel**, select the week ending date,
+and choose **Share this week’s pounds lost with my group**. Friends in that
+group will see the shared pounds lost for that date after syncing. These
+comparison scores and leaderboard records share only the delta and a period
+date. Leaving the group removes the previously shared scores.
+
 ## Friends TestFlight build
 
 The **Outwrk** shared Xcode scheme archives the separate friends target with

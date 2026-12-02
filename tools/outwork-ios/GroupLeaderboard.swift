@@ -7,16 +7,23 @@ import UIKit
 private enum BoardMetric: Hashable, Identifiable {
     case run(RecordCategory)
     case calorie(CaloriePeriod)
+    case weightLoss(WeightLossPeriod)
     case week
     case month
 
     static let records = RecordCategory.allCases.map(Self.run) + CaloriePeriod.allCases.map(Self.calorie)
+    var title: String {
+        if case .weightLoss(let period) = self { return period.title }
+        return key
+    }
+
     var id: Self { self }
 
     var key: String {
         switch self {
         case .run(let category): category.rawValue
         case .calorie(let period): period.rawValue
+        case .weightLoss(let period): period.key
         case .week: "week-calories"
         case .month: "month-calories"
         }
@@ -26,6 +33,8 @@ private enum BoardMetric: Hashable, Identifiable {
         switch self {
         case .run(let category):
             category.display(RunningRecord(seconds: value, date: .distantPast, method: "", meters: value))
+        case .weightLoss:
+            WeightLossRecord.display(value)
         default:
             value.formatted(.number.precision(.fractionLength(0))) + " kcal"
         }
@@ -40,6 +49,7 @@ struct OutworkGroupBoard: View {
     let healthSyncInProgress: Bool
     let running: () async throws -> [RecordCategory: RunningRecord]
     let calories: () async throws -> [CaloriePeriod: CalorieRecord]
+    let weightLoss: () -> [WeightLossPeriod: WeightLossRecord]
     let periodCalories: (Date, Date) async throws -> (total: Double, missing: Int, count: Int)
 
     @State private var metric: BoardMetric = .week
@@ -83,7 +93,12 @@ struct OutworkGroupBoard: View {
                             Text("This Week").tag(BoardMetric.week)
                             Text("This Month").tag(BoardMetric.month)
                             Section("All-Time Records") {
-                                ForEach(BoardMetric.records) { item in Text(item.key).tag(item) }
+                                ForEach(BoardMetric.records) { item in Text(item.title).tag(item) }
+                            }
+                            Section("Weight Lost · All-Time Records") {
+                                ForEach(WeightLossPeriod.allCases) { period in
+                                    Text(period.title).tag(BoardMetric.weightLoss(period))
+                                }
                             }
                         }
                         .disabled(submitting)
@@ -239,6 +254,11 @@ struct OutworkGroupBoard: View {
         case .calorie(let period):
             guard let record = try await calories()[period] else { throw BoardError.message("No calorie result yet.") }
             return BoardScore(metric: metric.key, value: record.calories, achieved: boardDate(record.start), source: "health")
+        case .weightLoss(let period):
+            guard let record = weightLoss()[period] else {
+                throw BoardError.message("Enable Apple Health weight in Me vs Diesel and sync at least two weigh-ins in the period.")
+            }
+            return BoardScore(metric: metric.key, value: record.pounds, achieved: boardDate(record.start), source: "health")
         case .week, .month:
             var calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
