@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { calendarWineNames } from "./calendar-wines";
 import { cardNotes } from "./card-notes";
 import { pantryIds, pantryWines } from "./pantry-wines";
 import "./wine-advent.css";
@@ -62,7 +63,7 @@ export default function WineAdvent() {
   const [day, setDay] = useState(() => days.find(number => !rounds[number]?.matches) ?? 1);
   const [storageError, setStorageError] = useState(false);
   const round = rounds[day] ?? emptyRound;
-  const knownWineName = round.reveal?.wine ?? pantryWines[day]?.name;
+  const knownWineName = round.reveal?.wine ?? pantryWines[day]?.name ?? calendarWineNames[day];
   useEffect(() => {
     function refresh(event: StorageEvent) {
       if (event.storageArea === localStorage && (event.key === storageKey || event.key === null)) {
@@ -104,7 +105,7 @@ export default function WineAdvent() {
     const entry = rounds[number];
     if (!entry) return [];
     const pantryWine = pantryWines[number];
-    const wine = entry.reveal?.wine ?? pantryWine?.name ?? entry.reviewWineName;
+    const wine = entry.reveal?.wine ?? pantryWine?.name ?? entry.reviewWineName ?? calendarWineNames[number];
     const review = reviewForRound(entry);
     if (!wine || !review) return [];
     const bottle = entry.reveal?.bottle ?? (pantryWine ? pantryBottle(pantryWine.product) : "");
@@ -212,16 +213,17 @@ function RoundContent({ round, day, update }: { round: Round; day: number; updat
   }
 
   if (!round.reveal) {
-    if (pantryWine) {
-      const [major, ...minor] = pantryWine.notes;
+    const wine = pantryWine?.name ?? calendarWineNames[day];
+    const reference = pantryWine?.notes ?? cardNotes[day];
+    if (wine && reference) {
+      const [major, ...minor] = reference;
       return <>
         <h3>Both guesses are locked</h3>
         <button className="wa-primary" type="button" onClick={() => update({
-          reveal: { wine: pantryWine.name, major, minor: minor.join(", "), bottle: pantryBottle(pantryWine.product) },
+          reveal: { wine, major, minor: minor.join(", "), bottle: pantryWine ? pantryBottle(pantryWine.product) : "" },
         })}>Reveal the wine</button>
       </>;
     }
-    const reference = cardNotes[day];
     return (
       <form onSubmit={event => {
         event.preventDefault();

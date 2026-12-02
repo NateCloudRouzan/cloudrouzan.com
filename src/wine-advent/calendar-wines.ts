@@ -1,0 +1,28 @@
+// Source: https://ingoodtaste.com/pages/2026-wine-advent-experience
+// Classic Mixed door labels and linked tasting pages, verified against the printed card.
+export const calendarWineNames: Readonly<Partial<Record<number, string>>> = {
+  1: "Balance of Powers Gruner Veltliner",
+  2: "Fortune Favors Red Wine",
+  3: "Andiamo Pinot Grigio",
+  4: "Stealing Thunder Cabernet Sauvignon",
+  5: "La Pluma Sauvignon Blanc",
+  6: "Wild Child Spicy Rosé",
+  7: "Blue Duck Syrah",
+  8: "Eighteen Miles Zinfandel",
+  9: "Wild Child Rosé",
+  10: "Cascade Merlot",
+  11: "Stealing Thunder Chardonnay",
+  12: "Mr B Pinot Noir",
+  13: "Balance of Powers Cesanese",
+  14: "La Pluma Sparkling Brut Rosé",
+  15: "Wild Child Chenin Blanc",
+  16: "Sassoferrato Barbera",
+  17: "Brown Kiwi Sauvignon Blanc",
+  18: "Fortune Favors Merlot",
+  19: "La Pluma Sparkling Brut",
+  20: "Wild Child Valdiguié",
+  21: "La Pluma Riesling",
+  22: "Andiamo Sangiovese",
+  23: "Mr B Albariño",
+  24: "Cascade Cabernet Sauvignon",
+};
