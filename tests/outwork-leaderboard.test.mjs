@@ -186,3 +186,38 @@ test("Weak Link requires mutual partners and uses the lower submitted calories, 
   assert.equal((await endpoint("membership", { method: "DELETE", token: second })).status, 200);
   assert.deepEqual((await load(first)).body.teams, []);
 });
+
+test("Round-Robin draws a stable weekly field with a bye and keeps scores between opponents", async ({ mock }) => {
+  mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-02T18:00:00Z") });
+  const { endpoint, join, otherCode } = fixture();
+  const members = await Promise.all(["A", "B", "C"].map(async (name) => ({ name, token: await join(name) })));
+  const outsider = await join("Other", otherCode);
+  const view = async (token) => (await endpoint("round-robin", { token })).body;
+  const signup = (token, week, join) => endpoint("round-robin", { method: "PUT", token, data: { week, join } });
+  const share = (token, week, calories) => endpoint("round-robin", { method: "POST", token, data: { week, calories } });
+  const first = await view(members[0].token);
+  assert.equal(first.nextWeek, "2026-12-07");
+  assert.equal((await signup(members[0].token, first.week, true)).status, 400);
+  assert.equal((await signup(outsider, first.nextWeek, true)).status, 200);
+  for (const { token } of members) {
+    assert.equal((await signup(token, first.nextWeek, true)).status, 200);
+    assert.equal((await view(token)).enrolled, true);
+  }
+  mock.timers.setTime(Date.parse("2026-12-07T08:00:00Z"));
+  const drawn = await Promise.all(members.map(async (member) => ({ ...member, board: await view(member.token) })));
+  const paired = drawn.filter(({ board }) => board.opponent);
+  const bye = drawn.find(({ board }) => board.bye);
+  assert.equal(paired.length, 2);
+  assert.ok(bye);
+  assert.equal(paired[0].board.opponent, paired[1].name);
+  assert.equal(paired[1].board.opponent, paired[0].name);
+  assert.equal((await view(outsider)).bye, true);
+  assert.equal((await share(bye.token, first.nextWeek, 100)).status, 400);
+  assert.equal((await share(paired[0].token, first.nextWeek, 450)).status, 200);
+  assert.equal((await share(paired[1].token, first.nextWeek, 610)).status, 200);
+  assert.equal((await view(paired[0].token)).theirs, 610);
+  assert.equal((await view(paired[1].token)).theirs, 450);
+  assert.equal((await view(bye.token)).theirs, null);
+  mock.timers.setTime(Date.parse("2026-12-14T08:00:00Z"));
+  assert.deepEqual((await view(paired[0].token)).previous, { opponent: paired[1].name, yours: 450, theirs: 610 });
+});

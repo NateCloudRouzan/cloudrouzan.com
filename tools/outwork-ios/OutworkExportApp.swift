@@ -44,8 +44,14 @@ struct OutworkExportApp: App {
                     .tabItem { Label("Leaderboard", systemImage: "list.number") }
                 everestLog
                     .tabItem { Label("Sisyphus", systemImage: "mountain.2") }
-                WeakLinkChallenge(exporter: exporter)
-                    .tabItem { Label("Weak Link", systemImage: "link") }
+                NavigationStack {
+                    List {
+                        NavigationLink("Weak Link") { WeakLinkChallenge(exporter: exporter) }
+                        NavigationLink("Round-Robin") { RoundRobinChallenge(exporter: exporter) }
+                    }
+                    .navigationTitle("Challenges")
+                }
+                .tabItem { Label("Challenges", systemImage: "flag.checkered") }
                 #if OUTWRK_ADMIN
                 exportForm
                     .tabItem { Label("Export", systemImage: "square.and.arrow.up") }
@@ -84,6 +90,8 @@ struct OutworkExportApp: App {
         NavigationStack {
             List {
                 Section {
+                    Text("You vs everyone. Each weekday, your active workout calories go up against everyone else playing in your private group. If anyone beats your total, your climb restarts.")
+                        .foregroundStyle(.secondary)
                     SisyphusChallenge(exporter: exporter)
                     Text(exporter.status)
                     if exporter.stairSessions.isEmpty {
@@ -884,6 +892,148 @@ private struct SisyphusClimbArtwork: View {
     }
 }
 
+private struct RoundRobinChallenge: View {
+    let exporter: WorkoutExporter
+
+    private struct PreviousMatch: Decodable {
+        let opponent: String
+        let yours: Double?
+        let theirs: Double?
+    }
+
+    private struct Board: Decodable {
+        let week: String
+        let nextWeek: String
+        let enrolled: Bool
+        let opponent: String?
+        let bye: Bool
+        let opponentLeft: Bool
+        let previous: PreviousMatch?
+        let yours: Double?
+        let theirs: Double?
+    }
+
+    private struct Enrollment: Encodable {
+        let week: String
+        let join: Bool
+    }
+
+    private struct Score: Encodable {
+        let week: String
+        let calories: Double
+    }
+
+    private struct Failure: Decodable { let error: String }
+
+    @State private var board: Board?
+    @State private var working = false
+    @State private var confirmScore = false
+    @State private var message: String?
+
+    var body: some View {
+        List {
+            Text("Join for next week and get randomly matched with one person in your private group. The higher active workout calorie total wins. Weeks start Monday in Pacific time.")
+            if let board {
+                Section("This week · " + board.week) {
+                    if let opponent = board.opponent {
+                        LabeledContent("You", value: calories(board.yours))
+                        LabeledContent(opponent, value: calories(board.theirs))
+                        if let yours = board.yours, let theirs = board.theirs {
+                            Text(yours == theirs ? "Tied" : (yours > theirs ? "You’re ahead" : "\(opponent) is ahead"))
+                        }
+                        Button("Sync and share weekly calories") { confirmScore = true }.disabled(working)
+                    } else if board.bye {
+                        Text("You have a bye this week.")
+                    } else if board.opponentLeft {
+                        Text("Your opponent left the group.")
+                    } else {
+                        Text("You didn’t enter this week’s draw.")
+                    }
+                }
+                if let previous = board.previous {
+                    Section("Last week") {
+                        LabeledContent("You", value: calories(previous.yours))
+                        LabeledContent(previous.opponent, value: calories(previous.theirs))
+                        if let yours = previous.yours, let theirs = previous.theirs {
+                            Text(yours == theirs ? "Tied" : (yours > theirs ? "You won" : "\(previous.opponent) won"))
+                        } else {
+                            Text("Match ended with a missing score.")
+                        }
+                    }
+                }
+                Section("Next week · " + board.nextWeek) {
+                    Button(board.enrolled ? "Withdraw from next week" : "Join next week") {
+                        Task { await refresh(enrollment: !board.enrolled) }
+                    }.disabled(working)
+                    if board.enrolled { Text("You’re entered in the Monday draw.") }
+                }
+            }
+            if let message { Text(message) }
+            if working { ProgressView() }
+            Button("Refresh matchup") { Task { await refresh() } }.disabled(working)
+        }
+        .navigationTitle("Round-Robin")
+        .refreshable { await refresh() }
+        .task { await refresh() }
+        .confirmationDialog("Share your active workout calories with your opponent?", isPresented: $confirmScore, titleVisibility: .visible) {
+            Button("Share calories") { Task { await refresh(shareScore: true) } }
+        }
+    }
+
+    private func calories(_ value: Double?) -> String {
+        value.map { $0.formatted(.number.precision(.fractionLength(0...2))) + " kcal" } ?? "Waiting for sync"
+    }
+
+    private func refresh(enrollment: Bool? = nil, shareScore: Bool = false) async {
+        guard !working else { return }
+        working = true
+        message = nil
+        defer { working = false }
+        do {
+            guard let token = try BoardCredential.load() else {
+                board = nil
+                message = "Join a private group in Leaderboard to play Round-Robin."
+                return
+            }
+            if let enrollment, let board {
+                let body = try JSONEncoder().encode(Enrollment(week: board.nextWeek, join: enrollment))
+                _ = try await request(token, method: "PUT", body: body)
+            }
+            if shareScore, let board, let week = try? Date(
+                board.week, strategy: Date.ISO8601FormatStyle(timeZone: challengeCalendar.timeZone)
+                    .year().month().day().dateSeparator(.dash)
+            ) {
+                let total = try await exporter.challengeCalories(from: week, until: Date())
+                guard total.count > 0, total.missing == 0 else {
+                    message = "A complete workout calorie total is needed to share your score."
+                    return
+                }
+                let body = try JSONEncoder().encode(Score(week: board.week, calories: total.total))
+                _ = try await request(token, method: "POST", body: body)
+            }
+            board = try JSONDecoder().decode(Board.self, from: await request(token))
+        } catch { message = error.localizedDescription }
+    }
+
+    private func request(_ token: String, method: String = "GET", body: Data? = nil) async throws -> Data {
+        let url = URL(string: "https://cloudrouzan.com/api/outwork/round-robin")!
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.httpMethod = method
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            let description = (try? JSONDecoder().decode(Failure.self, from: data))?.error
+            throw NSError(domain: "RoundRobin", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: description ?? "Round-Robin is unavailable. Try again."])
+        }
+        return data
+    }
+}
+
 private struct WeakLinkChallenge: View {
     let exporter: WorkoutExporter
 
@@ -923,60 +1073,58 @@ private struct WeakLinkChallenge: View {
     @State private var message: String?
 
     var body: some View {
-        NavigationStack {
-            List {
-                if let board {
-                    Section {
-                        if let locked = board.partner {
-                            LabeledContent("Your partner", value: board.members.first { $0.id == locked }?.name ?? "Unavailable")
-                            Button("Sync and share today’s calories") { confirmScore = true }
-                                .disabled(working || !board.members.contains { $0.id == locked })
-                            Button("Share a rest day (0 kcal)") { confirmRestDay = true }
-                                .disabled(working || !board.members.contains { $0.id == locked })
-                        } else if board.members.isEmpty {
-                            Text("Invite another member to your private group to form a team.")
-                        } else {
-                            Picker("Partner", selection: $partner) {
-                                Text("Choose a partner").tag(String?.none)
-                                ForEach(board.members) { member in
-                                    Text(member.name).tag(Optional(member.id))
-                                }
+        List {
+            if let board {
+                Section {
+                    if let locked = board.partner {
+                        LabeledContent("Your partner", value: board.members.first { $0.id == locked }?.name ?? "Unavailable")
+                        Button("Sync and share today’s calories") { confirmScore = true }
+                            .disabled(working || !board.members.contains { $0.id == locked })
+                        Button("Share a rest day (0 kcal)") { confirmRestDay = true }
+                            .disabled(working || !board.members.contains { $0.id == locked })
+                    } else if board.members.isEmpty {
+                        Text("Invite another member to your private group to form a team.")
+                    } else {
+                        Picker("Partner", selection: $partner) {
+                            Text("Choose a partner").tag(String?.none)
+                            ForEach(board.members) { member in
+                                Text(member.name).tag(Optional(member.id))
                             }
-                            Button("Confirm partner") { confirmPartner = true }
-                                .disabled(working || partner == nil)
                         }
-                    } header: {
-                        Text(board.date + " · Pacific time")
-                    } footer: {
-                        Text("Choose each other to form a team for the day. Both partners must share calories before your score appears.")
+                        Button("Confirm partner") { confirmPartner = true }
+                            .disabled(working || partner == nil)
                     }
-                    Section("Daily standings") {
-                        if board.teams.isEmpty { Text("No confirmed pairs yet.") }
-                        ForEach(board.teams) { team in
-                            LabeledContent(team.first + " & " + team.second,
-                                           value: team.score.map { $0.formatted(.number.precision(.fractionLength(0...2))) + " kcal" }
-                                               ?? "Waiting for sync")
-                        }
+                } header: {
+                    Text(board.date + " · Pacific time")
+                } footer: {
+                    Text("Choose each other to form a team for the day. Both partners must share calories before your score appears.")
+                }
+                Section("Daily standings") {
+                    if board.teams.isEmpty { Text("No confirmed pairs yet.") }
+                    ForEach(board.teams) { team in
+                        LabeledContent(team.first + " & " + team.second,
+                                       value: team.score.map { $0.formatted(.number.precision(.fractionLength(0...2))) + " kcal" }
+                                           ?? "Waiting for sync")
                     }
                 }
-                if let message { Text(message) }
-                if working { ProgressView() }
-                Button("Refresh standings") { Task { await update() } }.disabled(working)
             }
-            .navigationTitle("Weak Link")
-            .refreshable { await update() }
-            .task { await update() }
-            .confirmationDialog("Lock this partner for today?", isPresented: $confirmPartner, titleVisibility: .visible) {
-                Button("Confirm partner") { Task { await update(submit: true) } }
-            }
-            .confirmationDialog("Share zero calories for today?", isPresented: $confirmRestDay, titleVisibility: .visible) {
-                Button("Share rest day") { Task { await update(submit: true, restDay: true) } }
-            }
-            .confirmationDialog("Share today’s workout calories?", isPresented: $confirmScore, titleVisibility: .visible) {
-                Button("Share calories") { Task { await update(submit: true, shareCalories: true) } }
-            } message: {
-                Text("Your team’s score is the lower of the two totals. Group members can see the team result.")
-            }
+            if let message { Text(message) }
+            if working { ProgressView() }
+            Button("Refresh standings") { Task { await update() } }.disabled(working)
+        }
+        .navigationTitle("Weak Link")
+        .refreshable { await update() }
+        .task { await update() }
+        .confirmationDialog("Lock this partner for today?", isPresented: $confirmPartner, titleVisibility: .visible) {
+            Button("Confirm partner") { Task { await update(submit: true) } }
+        }
+        .confirmationDialog("Share zero calories for today?", isPresented: $confirmRestDay, titleVisibility: .visible) {
+            Button("Share rest day") { Task { await update(submit: true, restDay: true) } }
+        }
+        .confirmationDialog("Share today’s workout calories?", isPresented: $confirmScore, titleVisibility: .visible) {
+            Button("Share calories") { Task { await update(submit: true, shareCalories: true) } }
+        } message: {
+            Text("Your team’s score is the lower of the two totals. Group members can see the team result.")
         }
     }
 

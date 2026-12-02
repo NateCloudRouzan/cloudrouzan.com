@@ -142,6 +142,81 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
     }
 
     const current = periods();
+    if (route === "round-robin") {
+      const nextMonday = new Date(current.week + "T00:00:00Z");
+      nextMonday.setUTCDate(nextMonday.getUTCDate() + 7);
+      const nextWeek = nextMonday.toISOString().slice(0, 10);
+      if (request.method === "PUT") {
+        const payload = await readPayload(request).catch(() => null);
+        if (payload?.week !== nextWeek || typeof payload.join !== "boolean") {
+          return reply({ error: "Refresh to get the next signup week." }, 400);
+        }
+        if (payload.join) {
+          await db.prepare(`INSERT OR IGNORE INTO outwork_scores (member_id, metric, period, value, achieved, source, updated)
+            VALUES (?, 'round-robin-entry', ?, 1, ?, 'health', ?)`)
+            .bind(member.id, nextWeek, nextWeek, new Date().toISOString()).run();
+        } else {
+          await db.prepare(`DELETE FROM outwork_scores WHERE member_id = ? AND metric = 'round-robin-entry' AND period = ?`)
+            .bind(member.id, nextWeek).run();
+        }
+        return reply({ saved: true });
+      }
+
+      if (request.method === "GET" || request.method === "POST") {
+        // One atomic write draws and freezes the entire group's weekly slate.
+        await db.prepare(`WITH entrants AS MATERIALIZED (
+          SELECT m.id, row_number() OVER (ORDER BY random()) AS slot
+          FROM outwork_members m JOIN outwork_scores e ON e.member_id = m.id
+          WHERE m.group_id = ? AND e.metric = 'round-robin-entry' AND e.period = ?
+        )
+        INSERT OR IGNORE INTO outwork_scores (member_id, metric, period, value, achieved, source, updated)
+        SELECT a.id, 'round-robin-match', ?, 1, coalesce(b.id, 'bye'), 'health', ?
+        FROM entrants a LEFT JOIN entrants b ON b.slot = a.slot + CASE WHEN a.slot % 2 = 1 THEN 1 ELSE -1 END
+        WHERE NOT EXISTS (
+          SELECT 1 FROM outwork_scores s JOIN outwork_members m ON m.id = s.member_id
+          WHERE m.group_id = ? AND s.metric = 'round-robin-match' AND s.period = ?
+        )`).bind(member.group_id, current.week, current.week, new Date().toISOString(), member.group_id, current.week).run();
+
+        const matchup = (week: string) => db.prepare(`SELECT p.achieved AS opponent, m.name,
+            mine.value - 1 AS yours, theirs.value - 1 AS theirs
+          FROM outwork_scores p
+          LEFT JOIN outwork_members m ON m.id = p.achieved AND m.group_id = ?
+          LEFT JOIN outwork_scores mine ON mine.member_id = p.member_id
+            AND mine.metric = 'round-robin-calories' AND mine.period = p.period
+          LEFT JOIN outwork_scores theirs ON theirs.member_id = m.id
+            AND theirs.metric = 'round-robin-calories' AND theirs.period = p.period
+          WHERE p.member_id = ? AND p.metric = 'round-robin-match' AND p.period = ?`)
+          .bind(member.group_id, member.id, week)
+          .first<{ opponent: string; name: string | null; yours: number | null; theirs: number | null }>();
+        const match = await matchup(current.week);
+        if (request.method === "POST") {
+          const payload = await readPayload(request).catch(() => null);
+          const calories = payload?.calories;
+          if (payload?.week !== current.week || !match?.name || typeof calories !== "number" ||
+              !Number.isFinite(calories) || calories < 0 || calories > 700_000) {
+            return reply({ error: "A current matchup and valid weekly calorie total are required." }, 400);
+          }
+          await db.prepare(`INSERT INTO outwork_scores (member_id, metric, period, value, achieved, source, updated)
+            VALUES (?, 'round-robin-calories', ?, ?, ?, 'health', ?)
+            ON CONFLICT (member_id, metric, period) DO UPDATE SET value = excluded.value, updated = excluded.updated`)
+            .bind(member.id, current.week, Math.round(calories * 100) / 100 + 1, current.week, new Date().toISOString()).run();
+          return reply({ saved: true });
+        }
+        const entry = await db.prepare(`SELECT 1 AS joined FROM outwork_scores
+          WHERE member_id = ? AND metric = 'round-robin-entry' AND period = ?`)
+          .bind(member.id, nextWeek).first<{ joined: number }>();
+        const previousMonday = new Date(current.week + "T00:00:00Z");
+        previousMonday.setUTCDate(previousMonday.getUTCDate() - 7);
+        const previous = await matchup(previousMonday.toISOString().slice(0, 10));
+        return reply({
+          previous: previous?.name ? { opponent: previous.name, yours: previous.yours, theirs: previous.theirs } : null,
+          week: current.week, nextWeek, enrolled: entry?.joined === 1, opponent: match?.name ?? null,
+          bye: match?.opponent === "bye", opponentLeft: !!match && match.opponent !== "bye" && !match.name,
+          yours: match?.yours ?? null, theirs: match?.theirs ?? null,
+        });
+      }
+    }
+
     if (route === "weak-link" && request.method === "PUT") {
       const payload = await readPayload(request).catch(() => null);
       if (!payload || payload.date !== current.today) return reply({ error: "Refresh to get today’s challenge." }, 400);
