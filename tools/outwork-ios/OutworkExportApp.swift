@@ -74,6 +74,12 @@ struct OutworkExportApp: App {
                                 challengeTile("Weak Link", format: "Teams of 2", symbol: "link",
                                               color: .orange, schedule: challengeDates?.dates["weak-link"]?.label ?? challengeWindow(.day))
                             }
+                            NavigationLink {
+                                ArmyNavyChallenge(exporter: exporter)
+                            } label: {
+                                challengeTile("Army vs Navy", format: "Team vs Team", symbol: "flag.2.crossed.fill",
+                                              color: .red, schedule: challengeDates?.dates["army-navy"]?.label ?? "Dates to be set")
+                            }
                             if let dates = challengeDates?.dates["calorie-standings"] {
                                 NavigationLink {
                                     CalorieEventView(exporter: exporter)
@@ -1055,6 +1061,7 @@ private struct ChallengeDateEditor: View {
 
     private enum Game: String, CaseIterable, Identifiable {
         case sisyphus, weakLink = "weak-link", roundRobin = "round-robin", calories = "calorie-standings"
+        case armyNavy = "army-navy"
         var id: Self { self }
         var title: String {
             switch self {
@@ -1062,6 +1069,7 @@ private struct ChallengeDateEditor: View {
             case .weakLink: "Weak Link"
             case .roundRobin: "Round-Robin"
             case .calories: "Calorie Standings"
+            case .armyNavy: "Army vs Navy"
             }
         }
     }
@@ -1121,6 +1129,136 @@ private struct ChallengeDateEditor: View {
             await updated()
             dismiss()
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+private struct ArmyNavyChallenge: View {
+    let exporter: WorkoutExporter
+
+    private enum Side: String, CaseIterable, Decodable, Identifiable {
+        case army, navy
+
+        var id: Self { self }
+        var title: String { self == .army ? "Army Red" : "Navy Blue" }
+        var color: Color { self == .army ? .red : .blue }
+    }
+
+    private struct Total: Decodable, Identifiable {
+        let id: Side
+        let members: Int
+        let submitted: Int
+        let calories: Double
+    }
+
+    private struct Board: Decodable {
+        let dates: ChallengeAPI.DateRange?
+        let open: Bool
+        let canJoin: Bool
+        let team: Side?
+        let yours: Double?
+        let teams: [Total]
+    }
+
+    private enum Action: String, Encodable { case join, score }
+    private struct Submission: Encodable {
+        let action: Action
+        let start: String
+        let end: String
+        let calories: Double?
+    }
+
+    @State private var board: Board?
+    @State private var working = false
+    @State private var confirmShare = false
+    @State private var message: String?
+
+    var body: some View {
+        List {
+            Section {
+                Text("Join to be assigned to one of two balanced teams. The team with the higher total of active workout calories wins.")
+                if let dates = board?.dates {
+                    Text(dates.label).font(.subheadline).foregroundStyle(.secondary)
+                } else if board != nil {
+                    Text("Your group organizer hasn’t set dates yet.").foregroundStyle(.secondary)
+                }
+            }
+            if let board, board.dates != nil {
+                Section("Team totals") {
+                    ForEach(Side.allCases) { side in
+                        let total = board.teams.first { $0.id == side }
+                        VStack(alignment: .leading, spacing: 6) {
+                            LabeledContent {
+                                Text(formatted(total?.calories ?? 0)).monospacedDigit()
+                            } label: {
+                                Label(side.title, systemImage: "flag.fill").foregroundStyle(side.color)
+                            }
+                            Text("\(total?.submitted ?? 0) of \(total?.members ?? 0) members synced")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if let army = board.teams.first(where: { $0.id == .army }), army.submitted > 0,
+                   let navy = board.teams.first(where: { $0.id == .navy }), navy.submitted > 0 {
+                    let side = army.calories > navy.calories ? Side.army : Side.navy
+                    Text(army.calories == navy.calories ? "Tied" :
+                            "\(side.title) \(board.canJoin ? "leads" : "wins")")
+                        .font(.headline)
+                }
+                Section("Your entry") {
+                    if let team = board.team {
+                        LabeledContent("Your team", value: team.title)
+                        if let yours = board.yours { LabeledContent("Your contribution", value: formatted(yours)) }
+                        if board.open {
+                            Button("Sync and share event calories") { confirmShare = true }.disabled(working)
+                        }
+                    } else if board.canJoin {
+                        Button("Join and get a team") { Task { await refresh(.join) } }.disabled(working)
+                    }
+                    if !board.open && board.canJoin { Text("Calorie sharing opens on the start date.") }
+                    if !board.canJoin { Text("This challenge has ended.") }
+                }
+            }
+            if working { ProgressView() }
+            if let message { Text(message) }
+            Button("Refresh team totals") { Task { await refresh() } }.disabled(working)
+        }
+        .navigationTitle("Army vs Navy")
+        .task { await refresh() }
+        .refreshable { await refresh() }
+        .confirmationDialog("Share your event calories with your team?", isPresented: $confirmShare, titleVisibility: .visible) {
+            Button("Share calories") { Task { await refresh(.score) } }
+        } message: {
+            Text("Your private group can see the team totals.")
+        }
+    }
+
+    private func formatted(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(0...2))) + " kcal"
+    }
+
+    private func refresh(_ action: Action? = nil) async {
+        guard !working else { return }
+        working = true
+        message = nil
+        defer { working = false }
+        do {
+            if let action, let dates = board?.dates {
+                var calories: Double?
+                if action == .score, let start = ChallengeAPI.DateRange.parse(dates.start),
+                   let end = ChallengeAPI.DateRange.parse(dates.end),
+                   let endExclusive = leaderboardCalendar.date(byAdding: .day, value: 1, to: end) {
+                    let total = try await exporter.challengeCalories(from: start, until: min(Date(), endExclusive))
+                    guard total.count > 0, total.missing == 0 else {
+                        message = "A complete workout calorie total is needed to share your score."
+                        return
+                    }
+                    calories = total.total
+                }
+                let submission = Submission(action: action, start: dates.start, end: dates.end, calories: calories)
+                let _: ChallengeAPI.Saved = try await ChallengeAPI.request("army-navy", body: JSONEncoder().encode(submission))
+            }
+            board = try await ChallengeAPI.request("army-navy")
+        } catch { message = error.localizedDescription }
     }
 }
 

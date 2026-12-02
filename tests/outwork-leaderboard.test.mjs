@@ -289,3 +289,50 @@ test("only an organizer can schedule events and calorie-event scores use the con
   assert.equal(board.open, false);
   assert.deepEqual(board.rows.map(({ value }) => value), [420, 300]);
 });
+
+test("Army vs Navy balances team assignments and sums only same-event group scores", async ({ mock }) => {
+  mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-07T20:00:00Z") });
+  const { endpoint, join, grantOrganizer, otherCode } = fixture();
+  const members = await Promise.all(["A", "B", "C", "D"].map((name) => join(name)));
+  const outsider = await join("Other", otherCode);
+  grantOrganizer(members[0]);
+  const start = "2026-12-08", end = "2026-12-09";
+  const schedule = await endpoint("challenge-dates", {
+    method: "PUT", token: members[0], data: { challenge: "army-navy", start, end },
+  });
+  assert.equal(schedule.status, 200);
+  const load = async (token) => (await endpoint("army-navy", { token })).body;
+  const submit = (token, action, calories) =>
+    endpoint("army-navy", { method: "PUT", token, data: { start, end, action, calories } });
+  assert.equal((await endpoint("army-navy")).status, 401);
+  assert.equal((await load(outsider)).dates, null);
+  assert.equal((await load(members[0])).open, false);
+  assert.equal((await submit(members[0], "score", 300)).status, 400);
+  const joined = await Promise.all(members.slice(0, 3).map((token) => submit(token, "join")));
+  assert.ok(joined.every(({ status }) => status === 200));
+  const before = await load(members[0]);
+  assert.deepEqual(before.teams.map(({ members }) => members).sort(), [1, 2]);
+  assert.equal((await submit(members[0], "join")).status, 200);
+  assert.equal((await load(members[0])).team, before.team);
+
+  mock.timers.setTime(Date.parse("2026-12-08T08:00:00Z"));
+  assert.equal((await submit(members[3], "score", 999)).status, 409);
+  assert.equal((await submit(members[3], "join")).status, 200);
+  const scores = [640, 410, 0, 275];
+  const expected = { army: 0, navy: 0 };
+  for (const [index, token] of members.entries()) {
+    const board = await load(token);
+    expected[board.team] += scores[index];
+    assert.equal((await submit(token, "score", scores[index])).status, 200);
+  }
+  expected[before.team] += 100;
+  assert.equal((await submit(members[0], "score", 740)).status, 200);
+  mock.timers.setTime(Date.parse("2026-12-10T08:00:00Z"));
+  assert.equal((await submit(members[0], "score", 1200)).status, 400);
+  const final = await load(members[0]);
+  assert.equal(final.yours, 740);
+  assert.equal(final.open, false);
+  assert.equal(final.canJoin, false);
+  assert.deepEqual(final.teams.map(({ id, members, submitted, calories }) =>
+    [id, members, submitted, calories]).sort(), [["army", 2, 2, expected.army], ["navy", 2, 2, expected.navy]]);
+});
