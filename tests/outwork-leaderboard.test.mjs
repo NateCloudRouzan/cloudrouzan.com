@@ -336,3 +336,44 @@ test("Army vs Navy balances team assignments and sums only same-event group scor
   assert.deepEqual(final.teams.map(({ id, members, submitted, calories }) =>
     [id, members, submitted, calories]).sort(), [["army", 2, 2, expected.army], ["navy", 2, 2, expected.navy]]);
 });
+
+test("Group Weight Goal pools only opted-in deltas and preserves the first milestone", async ({ mock }) => {
+  mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-08T20:00:00Z") });
+  const { endpoint, join, grantOrganizer, otherCode } = fixture();
+  const organizer = await join("Organizer");
+  const friend = await join("Friend");
+  const spectator = await join("Spectator");
+  const outsider = await join("Other", otherCode);
+  grantOrganizer(organizer);
+  const start = "2026-12-07", end = "2026-12-20", goal = 50;
+  const schedule = (token, target) => endpoint("challenge-dates", { method: "PUT", token,
+    data: { challenge: "group-weight", start, end, goal: target } });
+  const contribute = (token, pounds, extra = {}) => endpoint("group-weight", { method: "PUT", token,
+    data: { start, end, goal, pounds, ...extra } });
+  const load = async (token) => (await endpoint("group-weight", { token })).body;
+  assert.equal((await endpoint("group-weight")).status, 401);
+  assert.equal((await schedule(friend, goal)).status, 403);
+  assert.equal((await schedule(organizer, 60)).status, 400);
+  assert.equal((await schedule(organizer, goal)).status, 200);
+  assert.deepEqual((await load(organizer)).dates, { start, end, goal });
+  assert.equal((await load(outsider)).dates, null);
+  assert.equal((await contribute(friend, 10, { startingWeight: 210 })).status, 400);
+  assert.equal((await contribute(organizer, 20)).status, 200);
+  assert.equal((await load(spectator)).pounds, null);
+  assert.equal((await load(organizer)).yours, 20);
+  assert.equal((await contribute(friend, 25)).status, 200);
+  assert.equal((await load(spectator)).pounds, 45);
+  assert.equal((await load(spectator)).yours, null);
+  assert.equal((await load(spectator)).reached, null);
+  mock.timers.setTime(Date.parse("2026-12-09T20:00:00Z"));
+  assert.equal((await contribute(friend, 30)).status, 200);
+  assert.equal((await load(spectator)).pounds, 50);
+  assert.equal((await load(spectator)).reached, "2026-12-09");
+  mock.timers.setTime(Date.parse("2026-12-10T20:00:00Z"));
+  assert.equal((await contribute(friend, 32)).status, 200);
+  assert.equal((await load(spectator)).pounds, 52);
+  assert.equal((await load(spectator)).reached, "2026-12-09");
+  mock.timers.setTime(Date.parse("2026-12-21T08:00:00Z"));
+  assert.equal((await contribute(friend, 33)).status, 400);
+  assert.equal((await load(spectator)).open, false);
+});
