@@ -56,29 +56,36 @@ function fixture() {
     assert.equal(result.status, 200, JSON.stringify(result.body));
   }
 
-  return { endpoint, join, share, otherCode };
+  function grantOrganizer(token) {
+    const tokenHash = createHash("sha256").update(token).digest("hex");
+    sqlite.prepare(`INSERT INTO outwork_scores
+      SELECT id, 'challenge-schedule-owner', 'all', 1, 'owner', 'health', 'test'
+      FROM outwork_members WHERE token_hash = ?`).run(tokenHash);
+  }
+
+  return { endpoint, join, share, otherCode, grantOrganizer };
 }
 
-test("invite-only standings return the top twenty plus the viewer and keep groups isolated", async () => {
+test("invite-only standings return the top twenty-five plus the viewer and keep groups isolated", async () => {
   const { endpoint, join, share, otherCode } = fixture();
   assert.equal((await endpoint("board?metric=Mile")).status, 401);
   assert.equal((await endpoint("join", { method: "POST", data: { name: "Stranger", code: "0".repeat(32) } })).status, 403);
   const viewer = await join("Nate");
   await share(viewer, "Mile", 700);
-  for (let index = 0; index < 21; index += 1) {
+  for (let index = 0; index < 26; index += 1) {
     await share(await join("Runner " + index), "Mile", 350 + index);
   }
   await share(await join("Outsider", otherCode), "Mile", 100);
   const { body } = await endpoint("board?metric=Mile", { token: viewer });
-  assert.equal(body.rows.length, 21);
+  assert.equal(body.rows.length, 26);
   assert.equal(body.rows[0].value, 350);
-  assert.equal(body.rows[19].rank, 20);
-  assert.equal(body.rows[20].rank, 22);
-  assert.equal(body.rows[20].mine, 1);
+  assert.equal(body.rows[24].rank, 25);
+  assert.equal(body.rows[25].rank, 27);
+  assert.equal(body.rows[25].mine, 1);
   await share(viewer, "Mile", 340);
   await share(viewer, "Mile", 500);
   const promoted = (await endpoint("board?metric=Mile", { token: viewer })).body.rows;
-  assert.equal(promoted.length, 20);
+  assert.equal(promoted.length, 25);
   assert.equal(promoted[0].value, 340);
 });
 
@@ -241,4 +248,44 @@ test("all-user records are separately opted in across groups and omit private ph
   assert.equal((await endpoint("board?metric=week-calories&scope=all-users", { token: first })).status, 400);
   assert.equal((await endpoint("membership", { method: "DELETE", token: first })).status, 200);
   assert.equal((await global(outsider)).body.rows.length, 1);
+});
+
+test("all-time date history supports repeat names and deduplicates legacy same-day rows", async () => {
+  const { endpoint, join, share } = fixture();
+  const runner = await join("Runner");
+  await share(runner, "Mile", 440, "2024-06-01");
+  const publish = (scores) => endpoint("scores", { method: "PUT", token: runner, data: { history: true, scores } });
+  const entry = (value, achieved) => ({ metric: "Mile", value, achieved, source: "health" });
+  const scores = [entry(420, "2024-06-01"), entry(450, "2024-06-03"), entry(460, "2024-06-04")];
+  assert.equal((await publish(scores)).status, 200);
+  assert.equal((await publish(scores)).status, 200);
+  assert.equal((await publish([scores[0], scores[0]])).status, 400);
+  const rows = (await endpoint("board?metric=Mile", { token: runner })).body.rows;
+  assert.deepEqual(rows.map(({ name, value }) => [name, value]), [["Runner", 420], ["Runner", 450], ["Runner", 460]]);
+});
+
+test("only an organizer can schedule events and calorie-event scores use the configured dates", async ({ mock }) => {
+  mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-07T20:00:00Z") });
+  const { endpoint, join, grantOrganizer, otherCode } = fixture();
+  const organizer = await join("Organizer");
+  const member = await join("Member");
+  const outsider = await join("Other", otherCode);
+  grantOrganizer(organizer);
+  const set = (token, challenge, start, end) =>
+    endpoint("challenge-dates", { method: "PUT", token, data: { challenge, start, end } });
+  const start = "2026-12-07", end = "2026-12-08";
+  assert.equal((await set(member, "weak-link", start, end)).status, 403);
+  assert.equal((await set(organizer, "weak-link", end, start)).status, 400);
+  assert.equal((await set(organizer, "calorie-standings", start, end)).status, 200);
+  assert.deepEqual((await endpoint("challenge-dates", { token: member })).body.dates["calorie-standings"], { start, end });
+  assert.deepEqual((await endpoint("challenge-dates", { token: outsider })).body.dates, {});
+  const send = (token, calories) => endpoint("calorie-event", { method: "PUT", token, data: { start, end, calories } });
+  assert.equal((await send(member, 300)).status, 200);
+  assert.equal((await send(organizer, 420)).status, 200);
+  assert.equal((await send(outsider, 500)).status, 404);
+  mock.timers.setTime(Date.parse("2026-12-09T08:00:00Z"));
+  assert.equal((await send(member, 500)).status, 400);
+  const board = (await endpoint("calorie-event", { token: member })).body;
+  assert.equal(board.open, false);
+  assert.deepEqual(board.rows.map(({ value }) => value), [420, 300]);
 });

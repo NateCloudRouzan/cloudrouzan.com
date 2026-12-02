@@ -114,11 +114,12 @@ struct CalorieSample {
     let calories: Double
 }
 
-func rollingHourRecord(_ samples: [CalorieSample]) -> CalorieRecord? {
+func rankedRollingHours(_ samples: [CalorieSample]) -> [CalorieRecord] {
     let sorted = samples.sorted { $0.end < $1.end }
     var first = 0
     var total = 0.0
-    var best: CalorieRecord?
+    var bestByDay: [Date: CalorieRecord] = [:]
+    let calendar = leaderboardCalendar
     for (last, sample) in sorted.enumerated() {
         let start = sample.end.addingTimeInterval(-3600)
         total += sample.calories
@@ -126,11 +127,12 @@ func rollingHourRecord(_ samples: [CalorieSample]) -> CalorieRecord? {
             total -= sorted[first].calories
             first += 1
         }
-        if total > (best?.calories ?? 0) {
-            best = CalorieRecord(start: start, calories: total)
+        let day = calendar.startOfDay(for: start)
+        if total > (bestByDay[day]?.calories ?? 0) {
+            bestByDay[day] = CalorieRecord(start: start, calories: total)
         }
     }
-    return best
+    return Array(bestByDay.values.sorted { (-$0.calories, $0.start) < (-$1.calories, $1.start) }.prefix(25))
 }
 
 private enum RecordStorage {
@@ -198,14 +200,25 @@ enum WorkoutEnvironment: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+let leaderboardCalendar: Calendar = {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+    calendar.firstWeekday = 2
+    return calendar
+}()
+
 struct WorkoutRecordSet<Metric: Hashable, Record> {
     var all: [Metric: Record] { byEnvironment[.all, default: [:]] }
+    private(set) var byDay: [Metric: [Date: Record]] = [:]
     private(set) var byEnvironment: [WorkoutEnvironment: [Metric: Record]] = [:]
 
     mutating func consider(
         _ candidate: Record, for metric: Metric, environment: WorkoutEnvironment,
-        ranksBefore: (Record, Record) -> Bool
+        day: Date? = nil, ranksBefore: (Record, Record) -> Bool
     ) {
+        if let day, byDay[metric]?[day].map({ ranksBefore(candidate, $0) }) ?? true {
+            byDay[metric, default: [:]][day] = candidate
+        }
         for scope in [WorkoutEnvironment.all, environment] {
             if let existing = byEnvironment[scope]?[metric], !ranksBefore(candidate, existing) { continue }
             byEnvironment[scope, default: [:]][metric] = candidate
@@ -219,6 +232,9 @@ struct CachedHealthRecords: Codable {
     var calories: [CaloriePeriod: CalorieRecord]?
     var cycling: [CyclingMetric: CyclingRecord]?
 
+    var runningHistory: [RecordCategory: [RunningRecord]]?
+    var calorieHistory: [CaloriePeriod: [CalorieRecord]]?
+    var weightLossHistory: [WeightLossPeriod: [WeightLossRecord]]?
     var weightLoss: [WeightLossPeriod: WeightLossRecord]?
     var runningByEnvironment: [WorkoutEnvironment: [RecordCategory: RunningRecord]]?
     var cyclingByEnvironment: [WorkoutEnvironment: [CyclingMetric: CyclingRecord]]?

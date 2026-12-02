@@ -50,6 +50,7 @@ struct OutworkGroupBoard: View {
     let healthSyncInProgress: Bool
     let running: () async throws -> [RecordCategory: RunningRecord]
     let calories: () async throws -> [CaloriePeriod: CalorieRecord]
+    let history: () -> CachedHealthRecords
     let weightLoss: () -> [WeightLossPeriod: WeightLossRecord]
     let periodCalories: (Date, Date) async throws -> (total: Double, missing: Int, count: Int)
 
@@ -63,6 +64,7 @@ struct OutworkGroupBoard: View {
     @State private var submitting = false
     @State private var editingPhoto = false
     @State private var confirmShare = false
+    @State private var confirmBulkShare = false
     @State private var confirmLeave = false
     @State private var message: String?
     @State private var requestID = UUID()
@@ -112,17 +114,19 @@ struct OutworkGroupBoard: View {
                             }
                         }
                         .disabled(submitting)
-                        Button("Share my result") { confirmShare = true }
+                        Button("Share all eligible results") { confirmBulkShare = true }
+                            .disabled(submitting || healthSyncInProgress)
+                        Button("Share this category") { confirmShare = true }
                             .disabled(submitting || healthSyncInProgress)
                         if healthSyncInProgress { ProgressView("Syncing Health Data") }
                     }
-                    Section(board?.group ?? "Top 20") {
+                    Section(board?.group ?? "Top 25") {
                         if loading { ProgressView("Loading standings") }
                         if let board {
                             if board.period != "all" { Text("Period starts \(board.period) · Pacific time") }
                             if board.rows.isEmpty { Text("No scores shared yet.") }
                             ForEach(board.rows) { row in
-                                if row.rank > 20 { Text("Your rank").font(.caption).foregroundStyle(.secondary) }
+                                if row.rank > 25 { Text("Your rank").font(.caption).foregroundStyle(.secondary) }
                                 LabeledContent {
                                     VStack(alignment: .trailing) {
                                         Text(metric.display(row.value)).monospacedDigit()
@@ -183,6 +187,12 @@ struct OutworkGroupBoard: View {
                      ? "All signed-in Outwrk users can see your display name, result, date, and source."
                      : "Group members can see your display name, result, date, and source.")
             }
+            .confirmationDialog(globalRecords ? "Share all eligible records with all users?" : "Share all eligible results with your group?",
+                                isPresented: $confirmBulkShare, titleVisibility: .visible) {
+                Button("Share all results") { Task { await shareAll() } }
+            } message: {
+                Text("Shares up to 25 dates per category, including qualifying pounds-lost records if enabled. Individual weigh-ins and evidence photos stay on your iPhone.")
+            }
             .confirmationDialog("Remove your membership and shared scores?", isPresented: $confirmLeave, titleVisibility: .visible) {
                 Button("Leave group", role: .destructive) { Task { await leave() } }
             }
@@ -239,9 +249,84 @@ struct OutworkGroupBoard: View {
         message = nil
         do {
             let score = try await score(for: selected)
-            _ = try await send("scores", method: "PUT", body: JSONEncoder().encode(ScorePayload(scores: [score], scope: scope)))
+            _ = try await send("scores", method: "PUT", body: JSONEncoder().encode(ScorePayload(scores: [score], scope: scope, history: nil)))
             await refresh()
         } catch { message = error.localizedDescription }
+    }
+
+    @MainActor
+    private func shareAll() async {
+        guard !submitting else { return }
+        let scope = globalRecords ? "all-users" : nil
+        submitting = true
+        defer { submitting = false }
+        message = nil
+        let saved = history()
+        let manual = (try? ManualRunRecord.load()) ?? [:]
+        let weight = weightLoss()
+        let categories = BoardMetric.records + WeightLossPeriod.allCases.map(BoardMetric.weightLoss)
+        var pending: [ScorePayload] = []
+        for category in categories {
+            let scores = historyScores(for: category, saved: saved, manual: manual, weight: weight)
+            if !scores.isEmpty { pending.append(ScorePayload(scores: scores, scope: scope, history: true)) }
+        }
+        if scope == nil {
+            var totals: [BoardScore] = []
+            for category in [BoardMetric.week, .month] {
+                if let total = try? await score(for: category) { totals.append(total) }
+            }
+            if !totals.isEmpty { pending.append(ScorePayload(scores: totals, scope: nil, history: nil)) }
+        }
+        guard !pending.isEmpty else {
+            message = "Sync Health Data in Me vs Diesel to load your results before sharing."
+            return
+        }
+        var shared = 0
+        do {
+            for batch in pending {
+                _ = try await send("scores", method: "PUT", body: JSONEncoder().encode(batch))
+                shared += batch.scores.count
+            }
+            await refresh()
+            if message == nil { message = "Shared \(shared) results." }
+        } catch { message = "Shared \(shared) results before an error. \(error.localizedDescription)" }
+    }
+
+    private func historyScores(
+        for metric: BoardMetric, saved: CachedHealthRecords, manual: [String: ManualRunRecord],
+        weight: [WeightLossPeriod: WeightLossRecord]
+    ) -> [BoardScore] {
+        switch metric {
+        case .run(let category):
+            let health = saved.runningHistory?[category] ?? saved.running?[category].map { [$0] } ?? []
+            let entered = manual[category.title].map { [$0.record] } ?? []
+            var dates: Set<String> = []
+            return (health.map { ($0, source(for: $0)) } + entered.map { ($0, "screenshot") })
+                .sorted { category.ranksBefore($0.0, $1.0) }
+                .compactMap { record, source in
+                    let date = boardDate(record.date)
+                    guard dates.insert(date).inserted else { return nil }
+                    return BoardScore(metric: metric.key, value: category == .farthest ? record.meters ?? 0 : record.seconds,
+                                      achieved: date, source: source)
+                }.prefix(25).map { $0 }
+        case .calorie(let period):
+            let results = saved.calorieHistory?[period] ?? saved.calories?[period].map { [$0] } ?? []
+            return results.map {
+                BoardScore(metric: metric.key, value: $0.calories, achieved: boardDate($0.start), source: "health")
+            }
+        case .weightLoss(let period):
+            guard let best = weight[period] else { return [] }
+            return (saved.weightLossHistory?[period] ?? [best]).map {
+                BoardScore(metric: metric.key, value: $0.pounds, achieved: boardDate($0.start), source: "health")
+            }
+        case .week, .month:
+            return []
+        }
+    }
+
+    private func source(for record: RunningRecord) -> String {
+        if record.method.hasPrefix("GPS") { return "gps" }
+        return record.method.hasPrefix("Full time") ? "whole-run" : "health"
     }
 
     @MainActor
@@ -270,8 +355,7 @@ struct OutworkGroupBoard: View {
                 if manual == nil { throw error }
                 health = nil
             }
-            let candidates = [(manual, "screenshot"), (health, health?.method.hasPrefix("GPS") == true ? "gps" :
-                (health?.method.hasPrefix("Full time") == true ? "whole-run" : "health"))]
+            let candidates = [(manual, "screenshot"), (health, health.map(source(for:)) ?? "health")]
             guard let result = candidates.compactMap({ item in item.0.map { ($0, item.1) } })
                 .min(by: { category.ranksBefore($0.0, $1.0) }) else { throw BoardError.message("No qualifying result yet.") }
             return BoardScore(metric: metric.key, value: category == .farthest ? result.0.meters ?? 0 : result.0.seconds,
@@ -330,6 +414,7 @@ private struct BoardFailure: Decodable { let error: String }
 private struct ScorePayload: Encodable {
     let scores: [BoardScore]
     let scope: String?
+    let history: Bool?
 }
 private struct BoardScore: Encodable {
     let metric: String

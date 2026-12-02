@@ -13,6 +13,8 @@ struct OutworkExportApp: App {
 
     @State private var selectedTab = Tab.comparison
     @State private var calorieStandingsRequest = 0
+    @State private var challengeDates: ChallengeAPI.Schedule?
+    @State private var editingChallengeDates = false
     @StateObject private var exporter = WorkoutExporter()
     @StateObject private var healthSync = HealthSync()
     @StateObject private var comparison = ChallengeScores()
@@ -42,6 +44,7 @@ struct OutworkExportApp: App {
                         if let cached = healthSync.cached.calories { return cached }
                         return try await exporter.calorieRecords()
                     },
+                    history: { healthSync.cached },
                     weightLoss: { healthSync.weightEnabled ? healthSync.cached.weightLoss ?? [:] : [:] },
                     periodCalories: { start, end in
                         if let score = healthSync.recentScore(from: start) { return score }
@@ -57,32 +60,51 @@ struct OutworkExportApp: App {
                                 everestLog
                             } label: {
                                 challengeTile("Sisyphus", format: "1 vs All", symbol: "mountain.2.fill",
-                                              color: .green, schedule: "Weekdays")
+                                              color: .green, schedule: challengeDates?.dates["sisyphus"]?.label ?? "Weekdays")
                             }
                             NavigationLink {
                                 RoundRobinChallenge(exporter: exporter)
                             } label: {
                                 challengeTile("Round-Robin", format: "1 vs 1", symbol: "arrow.triangle.2.circlepath",
-                                              color: .blue, schedule: challengeWindow(.weekOfYear))
+                                              color: .blue, schedule: challengeDates?.dates["round-robin"]?.label ?? challengeWindow(.weekOfYear))
                             }
                             NavigationLink {
                                 WeakLinkChallenge(exporter: exporter)
                             } label: {
                                 challengeTile("Weak Link", format: "Teams of 2", symbol: "link",
-                                              color: .orange, schedule: challengeWindow(.day))
+                                              color: .orange, schedule: challengeDates?.dates["weak-link"]?.label ?? challengeWindow(.day))
                             }
-                            Button {
-                                calorieStandingsRequest += 1
-                                selectedTab = .leaderboard
-                            } label: {
-                                challengeTile("Calorie Standings", format: "Winner Takes All", symbol: "trophy.fill",
-                                              color: .purple, schedule: "Weekly & monthly")
+                            if let dates = challengeDates?.dates["calorie-standings"] {
+                                NavigationLink {
+                                    CalorieEventView(exporter: exporter)
+                                } label: {
+                                    challengeTile("Calorie Standings", format: "Winner Takes All", symbol: "trophy.fill",
+                                                  color: .purple, schedule: dates.label)
+                                }
+                            } else {
+                                Button {
+                                    calorieStandingsRequest += 1
+                                    selectedTab = .leaderboard
+                                } label: {
+                                    challengeTile("Calorie Standings", format: "Winner Takes All", symbol: "trophy.fill",
+                                                  color: .purple, schedule: "Weekly & monthly")
+                                }
                             }
                         }
                         .buttonStyle(.plain)
                         .padding()
                     }
                     .navigationTitle("Challenges")
+                    .task { await refreshChallengeDates() }
+                    .refreshable { await refreshChallengeDates() }
+                    .toolbar {
+                        if challengeDates?.canEdit == true {
+                            Button("Dates") { editingChallengeDates = true }
+                        }
+                    }
+                    .sheet(isPresented: $editingChallengeDates) {
+                        ChallengeDateEditor(schedule: challengeDates) { await refreshChallengeDates() }
+                    }
                 }
                 .tabItem { Label("Challenges", systemImage: "flag.checkered") }
                 .tag(Tab.challenges)
@@ -108,6 +130,16 @@ struct OutworkExportApp: App {
                 }
             }
             #endif
+        }
+    }
+
+    private func refreshChallengeDates() async {
+        guard OutworkGroupBoard.hasSavedMembership else {
+            challengeDates = nil
+            return
+        }
+        if let refreshed: ChallengeAPI.Schedule = try? await ChallengeAPI.request("challenge-dates") {
+            challengeDates = refreshed
         }
     }
 
@@ -154,7 +186,7 @@ struct OutworkExportApp: App {
             Section {
                 Text("You vs everyone. Each weekday, your active workout calories go up against everyone else playing in your private group. If anyone beats your total, your climb restarts.")
                     .foregroundStyle(.secondary)
-                SisyphusChallenge(exporter: exporter)
+                SisyphusChallenge(exporter: exporter, dates: challengeDates?.dates["sisyphus"])
                 Text(exporter.status)
                 if exporter.stairSessions.isEmpty {
                     Button("Allow Health access and refresh") {
@@ -486,19 +518,21 @@ private final class WorkoutExporter: ObservableObject {
         return poundsLost(first, last)
     }
 
-    func weightLossRecords() async throws -> [WeightLossPeriod: WeightLossRecord] {
+    func weightLossHistory() async throws -> [WeightLossPeriod: [WeightLossRecord]] {
         let samples = try await weighIns(from: nil, until: Date())
         var calendar = challengeCalendar
         calendar.firstWeekday = 2
         calendar.minimumDaysInFirstWeek = 4
-        var records: [WeightLossPeriod: WeightLossRecord] = [:]
+        var records: [WeightLossPeriod: [WeightLossRecord]] = [:]
         for period in WeightLossPeriod.allCases {
             let groups = Dictionary(grouping: samples) { period.interval(for: $0.startDate, in: calendar)?.start }
             for (start, group) in groups {
                 guard let start, let first = group.first, let last = group.last,
                       let pounds = poundsLost(first, last), pounds > 0 else { continue }
-                if let existing = records[period], (-existing.pounds, existing.start) <= (-pounds, start) { continue }
-                records[period] = WeightLossRecord(pounds: pounds, start: start)
+                records[period, default: []].append(WeightLossRecord(pounds: pounds, start: start))
+            }
+            records[period] = records[period].map {
+                Array($0.sorted { (-$0.pounds, $0.start) < (-$1.pounds, $1.start) }.prefix(25))
             }
         }
         return records
@@ -545,15 +579,16 @@ private final class WorkoutExporter: ObservableObject {
             let elapsed = workout.endDate.timeIntervalSince(workout.startDate)
             guard elapsed > 0, workout.endDate <= Date() else { continue }
             let environment = workoutEnvironment(for: [workout])
+            let day = leaderboardCalendar.startOfDay(for: workout.startDate)
             let total = (workout.statistics(for: distance)?.sumQuantity() ?? workout.totalDistance)?.doubleValue(for: .meter())
             if workout.duration.isFinite, workout.duration > 0, workout.duration <= elapsed {
                 let longest = RunningRecord(seconds: workout.duration, date: workout.startDate, method: "Recorded workout duration")
-                records.consider(longest, for: .longest, environment: environment,
+                records.consider(longest, for: .longest, environment: environment, day: day,
                                  ranksBefore: RecordCategory.longest.ranksBefore)
             }
             if let total, total.isFinite, total > 0, total / elapsed <= 13 {
                 let farthest = RunningRecord(seconds: elapsed, date: workout.startDate, method: "Whole run", meters: total)
-                records.consider(farthest, for: .farthest, environment: environment,
+                records.consider(farthest, for: .farthest, environment: environment, day: day,
                                  ranksBefore: RecordCategory.farthest.ranksBefore)
             }
             if let total, total < 995 { continue }
@@ -591,7 +626,7 @@ private final class WorkoutExporter: ObservableObject {
                         continue
                     }
                 }
-                records.consider(candidate, for: target, environment: environment, ranksBefore: target.ranksBefore)
+                records.consider(candidate, for: target, environment: environment, day: day, ranksBefore: target.ranksBefore)
             }
         }
         return records
@@ -625,7 +660,11 @@ private final class WorkoutExporter: ObservableObject {
         return traces
     }
 
-    func calorieRecords(requestAccess: Bool = true) async throws -> [CaloriePeriod: CalorieRecord] {
+    func calorieRecords() async throws -> [CaloriePeriod: CalorieRecord] {
+        try await calorieHistory().compactMapValues(\.first)
+    }
+
+    func calorieHistory(requestAccess: Bool = true) async throws -> [CaloriePeriod: [CalorieRecord]] {
         guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
         if requestAccess { try await store.requestAuthorization(toShare: [], read: [workoutType, energy]) }
         let sessions = try await workoutSessions(from: .distantPast, until: Date())
@@ -664,11 +703,12 @@ private final class WorkoutExporter: ObservableObject {
                 break
             }
         }
-        var records = totals.compactMapValues { periods -> CalorieRecord? in
-            periods.min { (-$0.value, $0.key) < (-$1.value, $1.key) }
+        var records = totals.mapValues { periods in
+            periods.sorted { (-$0.value, $0.key) < (-$1.value, $1.key) }.prefix(25)
                 .map { CalorieRecord(start: $0.key, calories: $0.value) }
         }
-        records[.hour] = rollingHourRecord(samples)
+        let hours = rankedRollingHours(samples)
+        if !hours.isEmpty { records[.hour] = hours }
         return records
     }
 
@@ -953,6 +993,207 @@ private struct SisyphusClimbArtwork: View {
     }
 }
 
+private enum ChallengeAPI {
+    struct DateRange: Codable {
+        let start: String
+        let end: String
+
+        var label: String {
+            "Starts " + Self.short(start) + " · Ends " + Self.short(end)
+        }
+
+        static func parse(_ day: String) -> Date? {
+            try? Date(day, strategy: format)
+        }
+
+        static func key(_ date: Date) -> String { date.formatted(format) }
+
+        private static let format = Date.ISO8601FormatStyle(timeZone: challengeCalendar.timeZone)
+            .year().month().day().dateSeparator(.dash)
+
+        private static func short(_ day: String) -> String {
+            var format = Date.FormatStyle().month(.abbreviated).day().year()
+            format.timeZone = challengeCalendar.timeZone
+            return parse(day)?.formatted(format) ?? day
+        }
+    }
+
+    struct Schedule: Decodable {
+        let canEdit: Bool
+        let dates: [String: DateRange]
+    }
+
+    struct Saved: Decodable { let saved: Bool }
+    private struct Failure: Decodable { let error: String }
+
+    static func request<Result: Decodable>(_ route: String, body: Data? = nil) async throws -> Result {
+        guard let token = try BoardCredential.load() else {
+            throw NSError(domain: "OutwrkChallenge", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "Join a private group in Leaderboard first."])
+        }
+        let url = URL(string: "https://cloudrouzan.com/api/outwork/" + route)!
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        if let body {
+            request.httpMethod = "PUT"
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            let text = (try? JSONDecoder().decode(Failure.self, from: data))?.error ?? "Challenge details are unavailable."
+            throw NSError(domain: "OutwrkChallenge", code: 1, userInfo: [NSLocalizedDescriptionKey: text])
+        }
+        return try JSONDecoder().decode(Result.self, from: data)
+    }
+}
+
+private struct ChallengeDateEditor: View {
+    let schedule: ChallengeAPI.Schedule?
+    let updated: () async -> Void
+
+    private enum Game: String, CaseIterable, Identifiable {
+        case sisyphus, weakLink = "weak-link", roundRobin = "round-robin", calories = "calorie-standings"
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .sisyphus: "Sisyphus"
+            case .weakLink: "Weak Link"
+            case .roundRobin: "Round-Robin"
+            case .calories: "Calorie Standings"
+            }
+        }
+    }
+    private struct Update: Encodable {
+        let challenge: String
+        let start: String
+        let end: String
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var game = Game.sisyphus
+    @State private var start = Date()
+    @State private var end = Date()
+    @State private var saving = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Picker("Challenge", selection: $game) {
+                    ForEach(Game.allCases) { Text($0.title).tag($0) }
+                }
+                DatePicker("Start date", selection: $start, displayedComponents: .date)
+                DatePicker("End date", selection: $end, displayedComponents: .date)
+                Text("Dates are inclusive and use Pacific time.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                if let error { Text(error) }
+            }
+            .environment(\.timeZone, challengeCalendar.timeZone)
+            .navigationTitle("Challenge Dates")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { Task { await save() } }
+                        .disabled(saving || challengeCalendar.startOfDay(for: end) < challengeCalendar.startOfDay(for: start))
+                }
+            }
+            .onAppear { loadDates() }
+            .onChange(of: game) { _, _ in loadDates() }
+        }
+    }
+
+    private func loadDates() {
+        let dates = schedule?.dates[game.rawValue]
+        start = dates.flatMap { ChallengeAPI.DateRange.parse($0.start) } ?? Date()
+        end = dates.flatMap { ChallengeAPI.DateRange.parse($0.end) }
+            ?? challengeCalendar.date(byAdding: .day, value: 6, to: start) ?? start
+    }
+
+    private func save() async {
+        saving = true
+        defer { saving = false }
+        do {
+            let update = Update(challenge: game.rawValue, start: ChallengeAPI.DateRange.key(start),
+                                end: ChallengeAPI.DateRange.key(end))
+            let _: ChallengeAPI.Saved = try await ChallengeAPI.request("challenge-dates", body: JSONEncoder().encode(update))
+            await updated()
+            dismiss()
+        } catch { self.error = error.localizedDescription }
+    }
+}
+
+private struct CalorieEventView: View {
+    let exporter: WorkoutExporter
+
+    private struct Standing: Decodable, Identifiable {
+        let name: String
+        let value: Double
+        var id: String { name }
+    }
+    private struct Board: Decodable {
+        let dates: ChallengeAPI.DateRange
+        let open: Bool
+        let rows: [Standing]
+    }
+    private struct Submission: Encodable {
+        let start: String
+        let end: String
+        let calories: Double
+    }
+
+    @State private var board: Board?
+    @State private var confirmShare = false
+    @State private var syncing = false
+    @State private var message: String?
+
+    var body: some View {
+        List {
+            if let board {
+                Text(board.dates.label)
+                if board.open {
+                    Button("Sync and share event calories") { confirmShare = true }.disabled(syncing)
+                }
+                Section("Top 25") {
+                    if board.rows.isEmpty { Text("No results shared yet.") }
+                    ForEach(board.rows) { row in
+                        LabeledContent(row.name, value: row.value.formatted(.number.precision(.fractionLength(0...2))) + " kcal")
+                    }
+                }
+            }
+            if let message { Text(message) }
+            if syncing { ProgressView() }
+        }
+        .navigationTitle("Calorie Standings")
+        .task { await refresh() }
+        .refreshable { await refresh() }
+        .confirmationDialog("Share event calories with your group?", isPresented: $confirmShare, titleVisibility: .visible) {
+            Button("Share calories") { Task { await refresh(sharing: true) } }
+        }
+    }
+
+    private func refresh(sharing: Bool = false) async {
+        guard !syncing else { return }
+        syncing = true
+        defer { syncing = false }
+        message = nil
+        do {
+            if sharing, let dates = board?.dates, let start = ChallengeAPI.DateRange.parse(dates.start),
+               let end = ChallengeAPI.DateRange.parse(dates.end),
+               let endExclusive = challengeCalendar.date(byAdding: .day, value: 1, to: end) {
+                let total = try await exporter.challengeCalories(from: start, until: min(Date(), endExclusive))
+                guard total.count > 0, total.missing == 0 else {
+                    message = "A complete workout calorie total is needed to share your score."
+                    return
+                }
+                let score = Submission(start: dates.start, end: dates.end, calories: total.total)
+                let _: ChallengeAPI.Saved = try await ChallengeAPI.request("calorie-event", body: JSONEncoder().encode(score))
+            }
+            board = try await ChallengeAPI.request("calorie-event")
+        } catch { message = error.localizedDescription }
+    }
+}
+
 private struct RoundRobinChallenge: View {
     let exporter: WorkoutExporter
 
@@ -965,6 +1206,9 @@ private struct RoundRobinChallenge: View {
     private struct Board: Decodable {
         let week: String
         let nextWeek: String
+        let scoreStart: String
+        let canEnter: Bool
+        let open: Bool
         let enrolled: Bool
         let opponent: String?
         let bye: Bool
@@ -1002,7 +1246,11 @@ private struct RoundRobinChallenge: View {
                         if let yours = board.yours, let theirs = board.theirs {
                             Text(yours == theirs ? "Tied" : (yours > theirs ? "You’re ahead" : "\(opponent) is ahead"))
                         }
-                        Button("Sync and share weekly calories") { confirmScore = true }.disabled(working)
+                        if board.open {
+                            Button("Sync and share weekly calories") { confirmScore = true }.disabled(working)
+                        } else {
+                            Text("This challenge is outside its scheduled dates.")
+                        }
                     } else if board.bye {
                         Text("You have a bye this week.")
                     } else if board.opponentLeft {
@@ -1025,8 +1273,9 @@ private struct RoundRobinChallenge: View {
                 Section("Next week · " + board.nextWeek) {
                     Button(board.enrolled ? "Withdraw from next week" : "Join next week") {
                         Task { await refresh(enrollment: !board.enrolled) }
-                    }.disabled(working)
+                    }.disabled(working || (!board.canEnter && !board.enrolled))
                     if board.enrolled { Text("You’re entered in the Monday draw.") }
+                    if !board.canEnter { Text("Next week is outside this challenge’s scheduled dates.") }
                 }
             }
             if let message { Text(message) }
@@ -1061,7 +1310,7 @@ private struct RoundRobinChallenge: View {
                 _ = try await request(token, method: "PUT", body: body)
             }
             if shareScore, let board, let week = try? Date(
-                board.week, strategy: Date.ISO8601FormatStyle(timeZone: challengeCalendar.timeZone)
+                board.scoreStart, strategy: Date.ISO8601FormatStyle(timeZone: challengeCalendar.timeZone)
                     .year().month().day().dateSeparator(.dash)
             ) {
                 let total = try await exporter.challengeCalories(from: week, until: Date())
@@ -1112,6 +1361,7 @@ private struct WeakLinkChallenge: View {
 
     private struct Board: Decodable {
         let date: String
+        let open: Bool
         let partner: String?
         let members: [Member]
         let teams: [Team]
@@ -1137,7 +1387,9 @@ private struct WeakLinkChallenge: View {
         List {
             if let board {
                 Section {
-                    if let locked = board.partner {
+                    if !board.open {
+                        Text("Weak Link is outside its scheduled dates.")
+                    } else if let locked = board.partner {
                         LabeledContent("Your partner", value: board.members.first { $0.id == locked }?.name ?? "Unavailable")
                         Button("Sync and share today’s calories") { confirmScore = true }
                             .disabled(working || !board.members.contains { $0.id == locked })
@@ -1240,6 +1492,7 @@ private struct WeakLinkChallenge: View {
 
 private struct SisyphusChallenge: View {
     @ObservedObject var exporter: WorkoutExporter
+    let dates: ChallengeAPI.DateRange?
     @AppStorage("sisyphusEnrolledDate") private var enrolledDate = ""
     @AppStorage("sisyphusLastLoss") private var lastLoss = ""
     @AppStorage("sisyphusRestartHistory") private var storedRestarts = Data()
@@ -1275,7 +1528,7 @@ private struct SisyphusChallenge: View {
         if !lastLoss.isEmpty && !entries.contains(where: { $0.date == lastLoss }) {
             entries.append(Restart(date: lastLoss, challenger: nil))
         }
-        return entries.sorted { $0.date > $1.date }
+        return entries.filter { matchesEvent($0.date) }.sorted { $0.date > $1.date }
     }
 
     private func displayDate(_ key: String) -> String {
@@ -1297,11 +1550,16 @@ private struct SisyphusChallenge: View {
 
     private func dateKey(_ date: Date) -> String { Self.dateFormat.string(from: date) }
 
+    private func matchesEvent(_ date: String) -> Bool {
+        dates.map { $0.start <= date && date <= $0.end } ?? true
+    }
+
     private var feet: Double {
         guard !enrolledDate.isEmpty else { return 0 }
         return exporter.stairSessions.filter {
             let day = dateKey($0.start)
-            return day >= enrolledDate && day > lastLoss && Self.isWeekday($0.start)
+            return day >= enrolledDate && matchesEvent(day) && (!matchesEvent(lastLoss) || day > lastLoss)
+                && Self.isWeekday($0.start)
         }.reduce(0) { $0 + Double($1.consoleFloors ?? 0) * 10 }
     }
 
@@ -1353,6 +1611,7 @@ private struct SisyphusChallenge: View {
             }
             if enrolledDate.isEmpty {
                 Button("Join Sisyphus Challenge") { confirming = true }
+                    .disabled(!matchesEvent(dateKey(Date())))
             } else {
                 Button(syncing ? "Syncing…" : "Sync challenge scores") {
                     Task { await sync() }
@@ -1436,7 +1695,7 @@ private struct SisyphusChallenge: View {
             let midnight = challengeCalendar.startOfDay(for: now)
             let dates = (0..<14).reversed().compactMap {
                 challengeCalendar.date(byAdding: .day, value: -$0, to: midnight)
-            }.filter { $0 < midnight && Self.isWeekday($0) && dateKey($0) >= start }
+            }.filter { $0 < midnight && Self.isWeekday($0) && dateKey($0) >= start && matchesEvent(dateKey($0)) }
             let summaries = try await exporter.comparisonDays(from: dates.first ?? midnight, until: now)
             let days = dates.compactMap { date -> DailyScore? in
                 let key = dateKey(date)
@@ -1454,7 +1713,9 @@ private struct SisyphusChallenge: View {
                 entries[restart.date] = restart
             }
             storedRestarts = try JSONEncoder().encode(entries.values.sorted { $0.date > $1.date })
-            if let loss = result.lastLoss, loss >= start { lastLoss = max(lastLoss, loss) }
+            if let loss = result.lastLoss, loss >= start {
+                lastLoss = matchesEvent(lastLoss) ? max(lastLoss, loss) : loss
+            }
             status = days.isEmpty ? "No complete weekday calorie totals to share yet." : "Weekday scores synced."
         } catch {
             status = "Couldn’t sync challenge scores. Try again when Apple Health and the leaderboard are available."
@@ -1932,6 +2193,7 @@ private final class HealthSync: ObservableObject {
             UserDefaults.standard.set(weightEnabled, forKey: "compareWeightLoss")
             if !weightEnabled {
                 cached.weightLoss = nil
+                cached.weightLossHistory = nil
                 do { try cached.save() }
                 catch { message = "Saved weight-loss records could not be removed." }
             }
@@ -1972,7 +2234,7 @@ private final class HealthSync: ObservableObject {
         }
 
         async let runningResults = exporter.runningRecordSet(requestAccess: false)
-        async let calorieResults = exporter.calorieRecords(requestAccess: false)
+        async let calorieResults = exporter.calorieHistory(requestAccess: false)
         async let cyclingResults = exporter.cyclingRecords()
         async let periods = exporter.currentPeriodCalories(until: Date())
         let weightAuthorized: Bool
@@ -1990,7 +2252,7 @@ private final class HealthSync: ObservableObject {
             weightAuthorized = false
             weightAccessFailed = false
         }
-        async let weightResults = weightAuthorized ? exporter.weightLossRecords() : [:]
+        async let weightResults = weightAuthorized ? exporter.weightLossHistory() : [:]
         let comparisonUpdated = await comparison.compare(using: exporter, requestAccess: false, includeWeight: weightAuthorized)
 
         var next = cached
@@ -2002,6 +2264,9 @@ private final class HealthSync: ObservableObject {
                 problems.append("Showing saved running records.")
             } else {
                 next.running = refreshed.all
+                next.runningHistory = refreshed.byDay.reduce(into: [:]) { history, entry in
+                    history[entry.key] = Array(entry.value.values.sorted(by: entry.key.ranksBefore).prefix(25))
+                }
                 next.runningByEnvironment = refreshed.byEnvironment
             }
         } catch { problems.append("Running records could not be refreshed.") }
@@ -2010,7 +2275,8 @@ private final class HealthSync: ObservableObject {
             if refreshed.isEmpty, let previous = cached.calories, !previous.isEmpty {
                 problems.append("Showing saved calorie records.")
             } else {
-                next.calories = refreshed
+                next.calories = refreshed.compactMapValues(\.first)
+                next.calorieHistory = refreshed
             }
         } catch { problems.append("Calorie records could not be refreshed.") }
         do {
@@ -2024,7 +2290,10 @@ private final class HealthSync: ObservableObject {
         } catch { problems.append("Biking records could not be refreshed.") }
         do {
             let weight = try await weightResults
-            if weightAuthorized, weightEnabled { next.weightLoss = weight }
+            if weightAuthorized, weightEnabled {
+                next.weightLoss = weight.compactMapValues(\.first)
+                next.weightLossHistory = weight
+            }
         } catch { problems.append("Weight-loss records could not be refreshed.") }
         do { periodScores = try await periods }
         catch {
@@ -2034,7 +2303,10 @@ private final class HealthSync: ObservableObject {
 
         guard !Task.isCancelled else { return }
         do {
-            if !weightEnabled { next.weightLoss = nil }
+            if !weightEnabled {
+                next.weightLoss = nil
+                next.weightLossHistory = nil
+            }
             try next.save()
             cached = next
         } catch {
