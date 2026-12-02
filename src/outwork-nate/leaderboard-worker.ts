@@ -142,6 +142,61 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
     }
 
     const current = periods();
+    if (route === "weak-link" && request.method === "PUT") {
+      const payload = await readPayload(request).catch(() => null);
+      if (!payload || payload.date !== current.today) return reply({ error: "Refresh to get today’s challenge." }, 400);
+      const { partner, calories } = payload;
+      if (typeof partner !== "string" || partner.length > 64 || partner === member.id ||
+          (calories !== undefined && (typeof calories !== "number" || !Number.isFinite(calories) || calories < 0 || calories > 100_000))) {
+        return reply({ error: "Invalid partner or calorie total." }, 400);
+      }
+      const candidate = await db.prepare("SELECT id FROM outwork_members WHERE id = ? AND group_id = ?")
+        .bind(partner, member.group_id).first<{ id: string }>();
+      if (!candidate) return reply({ error: "Choose a member of your group." }, 400);
+      const updated = new Date().toISOString();
+      // A daily choice is immutable. A pair counts only when both members choose each other.
+      await db.prepare(`INSERT OR IGNORE INTO outwork_scores (member_id, metric, period, value, achieved, source, updated)
+        VALUES (?, 'weak-link-partner', ?, 1, ?, 'health', ?)`)
+        .bind(member.id, current.today, partner, updated).run();
+      const choice = await db.prepare(`SELECT achieved FROM outwork_scores
+        WHERE member_id = ? AND metric = 'weak-link-partner' AND period = ?`)
+        .bind(member.id, current.today).first<{ achieved: string }>();
+      if (choice?.achieved !== partner) return reply({ error: "Your partner choice is locked for today." }, 409);
+      if (typeof calories === "number") {
+        await db.prepare(`INSERT INTO outwork_scores (member_id, metric, period, value, achieved, source, updated)
+          VALUES (?, 'weak-link-calories', ?, ?, ?, 'health', ?)
+          ON CONFLICT (member_id, metric, period) DO UPDATE SET value = excluded.value, updated = excluded.updated`)
+          .bind(member.id, current.today, Math.round(calories * 100) / 100 + 1, current.today, updated).run();
+      }
+      return reply({ saved: true });
+    }
+
+    if (route === "weak-link" && request.method === "GET") {
+      const result = await db.prepare(`WITH members AS (
+        SELECT m.id, m.name, p.achieved AS partner, c.value AS calories
+        FROM outwork_members m
+        LEFT JOIN outwork_scores p ON p.member_id = m.id AND p.metric = 'weak-link-partner' AND p.period = ?
+        LEFT JOIN outwork_scores c ON c.member_id = m.id AND c.metric = 'weak-link-calories' AND c.period = ?
+        WHERE m.group_id = ?
+      )
+      SELECT
+        (SELECT partner FROM members WHERE id = ?) AS partner,
+        (SELECT json_group_array(json_object('id', id, 'name', name))
+          FROM (SELECT id, name FROM members WHERE id != ? ORDER BY name COLLATE NOCASE)) AS members,
+        (SELECT json_group_array(json_object('id', id, 'first', first, 'second', second, 'score', score))
+          FROM (
+            SELECT a.id AS id, a.name AS first, b.name AS second, min(a.calories, b.calories) - 1 AS score
+            FROM members a JOIN members b ON a.partner = b.id AND b.partner = a.id AND a.id < b.id
+            ORDER BY score IS NULL, score DESC, first COLLATE NOCASE, second COLLATE NOCASE, a.id
+          )) AS teams`)
+        .bind(current.today, current.today, member.group_id, member.id, member.id)
+        .first<{ partner: string | null; members: string; teams: string }>();
+      return reply({
+        date: current.today, partner: result?.partner ?? null,
+        members: JSON.parse(result?.members ?? "[]"), teams: JSON.parse(result?.teams ?? "[]"),
+      });
+    }
+
     if (route === "diesel-weight-loss" && (request.method === "GET" || request.method === "PUT")) {
       const date = url.searchParams.get("date") ?? "";
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||

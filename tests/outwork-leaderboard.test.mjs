@@ -150,3 +150,39 @@ test("Sisyphus settles each completed Pacific weekday using scores from the same
     { date: dates[0], challenger: "Challenger" },
   ]);
 });
+
+test("Weak Link requires mutual partners and uses the lower submitted calories, including zero", async () => {
+  const { endpoint, join, otherCode } = fixture();
+  const first = await join("First");
+  const second = await join("Second");
+  const third = await join("Third");
+  const outsider = await join("Outsider", otherCode);
+  const load = (token) => endpoint("weak-link", { token });
+  const firstBoard = (await load(first)).body;
+  const secondBoard = (await load(second)).body;
+  const firstID = secondBoard.members.find(({ name }) => name === "First").id;
+  const secondID = firstBoard.members.find(({ name }) => name === "Second").id;
+  const thirdID = firstBoard.members.find(({ name }) => name === "Third").id;
+  const send = (token, partner, calories, date = firstBoard.date) =>
+    endpoint("weak-link", { method: "PUT", token, data: { date, partner, calories } });
+
+  assert.equal((await load()).status, 401);
+  assert.equal((await send(outsider, firstID)).status, 400);
+  assert.equal((await send(first, firstID)).status, 400);
+  assert.equal((await send(first, secondID, 640, "2020-01-01")).status, 400);
+  assert.equal((await send(first, secondID, 640)).status, 200);
+  assert.deepEqual((await load(first)).body.teams, []);
+  assert.equal((await send(first, thirdID, 640)).status, 409);
+  assert.equal((await send(second, firstID)).status, 200);
+  assert.equal((await load(third)).body.teams[0].score, null);
+  assert.equal((await send(second, firstID, 410)).status, 200);
+  const team = (await load(third)).body.teams[0];
+  assert.equal(team.score, 410);
+  assert.deepEqual([team.first, team.second].sort(), ["First", "Second"]);
+  assert.deepEqual(Object.keys(team).sort(), ["first", "id", "score", "second"]);
+  assert.equal((await send(second, firstID, 0)).status, 200);
+  assert.equal((await load(first)).body.teams[0].score, 0);
+  assert.deepEqual((await load(outsider)).body.teams, []);
+  assert.equal((await endpoint("membership", { method: "DELETE", token: second })).status, 200);
+  assert.deepEqual((await load(first)).body.teams, []);
+});
