@@ -401,6 +401,10 @@ private final class WorkoutExporter: ObservableObject {
     }
 
     func runningRecords(requestAccess: Bool = true) async throws -> [RecordCategory: RunningRecord] {
+        try await runningRecordSet(requestAccess: requestAccess).all
+    }
+
+    func runningRecordSet(requestAccess: Bool) async throws -> WorkoutRecordSet<RecordCategory, RunningRecord> {
         guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
         let distance = HKQuantityType(.distanceWalkingRunning)
         let routeType = HKSeriesType.workoutRoute()
@@ -408,24 +412,23 @@ private final class WorkoutExporter: ObservableObject {
         let running = HKQuery.predicateForWorkouts(with: .running)
         let query = HKSampleQueryDescriptor(predicates: [.workout(running)], sortDescriptors: [])
         let workouts = try await query.result(for: store)
-        var records: [RecordCategory: RunningRecord] = [:]
+        var records = WorkoutRecordSet<RecordCategory, RunningRecord>()
 
         for workout in workouts {
             try Task.checkCancellation()
             let elapsed = workout.endDate.timeIntervalSince(workout.startDate)
             guard elapsed > 0, workout.endDate <= Date() else { continue }
+            let environment = workoutEnvironment(for: [workout])
             let total = (workout.statistics(for: distance)?.sumQuantity() ?? workout.totalDistance)?.doubleValue(for: .meter())
             if workout.duration.isFinite, workout.duration > 0, workout.duration <= elapsed {
                 let longest = RunningRecord(seconds: workout.duration, date: workout.startDate, method: "Recorded workout duration")
-                if records[.longest].map({ RecordCategory.longest.ranksBefore(longest, $0) }) ?? true {
-                    records[.longest] = longest
-                }
+                records.consider(longest, for: .longest, environment: environment,
+                                 ranksBefore: RecordCategory.longest.ranksBefore)
             }
             if let total, total.isFinite, total > 0, total / elapsed <= 13 {
                 let farthest = RunningRecord(seconds: elapsed, date: workout.startDate, method: "Whole run", meters: total)
-                if records[.farthest].map({ RecordCategory.farthest.ranksBefore(farthest, $0) }) ?? true {
-                    records[.farthest] = farthest
-                }
+                records.consider(farthest, for: .farthest, environment: environment,
+                                 ranksBefore: RecordCategory.farthest.ranksBefore)
             }
             if let total, total < 995 { continue }
 
@@ -462,9 +465,7 @@ private final class WorkoutExporter: ObservableObject {
                         continue
                     }
                 }
-                if let current = records[target],
-                   (current.seconds, current.date) <= (candidate.seconds, candidate.date) { continue }
-                records[target] = candidate
+                records.consider(candidate, for: target, environment: environment, ranksBefore: target.ranksBefore)
             }
         }
         return records
@@ -545,14 +546,15 @@ private final class WorkoutExporter: ObservableObject {
         return records
     }
 
-    func cyclingRecords() async throws -> [CyclingMetric: CyclingRecord] {
+    func cyclingRecords() async throws -> WorkoutRecordSet<CyclingMetric, CyclingRecord> {
         let distance = HKQuantityType(.distanceCycling)
         let groups = try await workoutSessions(from: .distantPast, until: Date(), activity: .cycling)
-        var records: [CyclingMetric: CyclingRecord] = [:]
+        var records = WorkoutRecordSet<CyclingMetric, CyclingRecord>()
         for group in groups {
             try Task.checkCancellation()
             let ordered = group.sorted { $0.duration > $1.duration }
             let workout = ordered[0]
+            let environment = workoutEnvironment(for: group)
             let meters = ordered.lazy.compactMap {
                 ($0.statistics(for: distance)?.sumQuantity() ?? $0.totalDistance)?.doubleValue(for: .meter())
             }.first { $0.isFinite && $0 > 0 }
@@ -562,12 +564,18 @@ private final class WorkoutExporter: ObservableObject {
             for (metric, value) in results {
                 guard let value, value.isFinite, value > 0 else { continue }
                 let candidate = CyclingRecord(value: value, date: group[0].startDate)
-                if let existing = records[metric],
-                   (-existing.value, existing.date) <= (-candidate.value, candidate.date) { continue }
-                records[metric] = candidate
+                records.consider(candidate, for: metric, environment: environment) {
+                    (-$0.value, $0.date) < (-$1.value, $1.date)
+                }
             }
         }
         return records
+    }
+
+    private func workoutEnvironment(for workouts: [HKWorkout]) -> WorkoutEnvironment {
+        WorkoutEnvironment(indoorFlags: Set(workouts.compactMap {
+            $0.metadata?[HKMetadataKeyIndoorWorkout] as? Bool
+        }))
     }
 
     private func activeCalories(_ group: [HKWorkout]) -> Double? {
@@ -1389,7 +1397,7 @@ private final class HealthSync: ObservableObject {
             return
         }
 
-        async let runningResults = exporter.runningRecords(requestAccess: false)
+        async let runningResults = exporter.runningRecordSet(requestAccess: false)
         async let calorieResults = exporter.calorieRecords(requestAccess: false)
         async let cyclingResults = exporter.cyclingRecords()
         async let periods = exporter.currentPeriodCalories(until: Date())
@@ -1399,10 +1407,11 @@ private final class HealthSync: ObservableObject {
         var problems: [String] = comparisonUpdated ? [] : ["Me vs Diesel could not be refreshed."]
         do {
             let refreshed = try await runningResults
-            if refreshed.isEmpty, let previous = cached.running, !previous.isEmpty {
+            if refreshed.all.isEmpty, let previous = cached.running, !previous.isEmpty {
                 problems.append("Showing saved running records.")
             } else {
-                next.running = refreshed
+                next.running = refreshed.all
+                next.runningByEnvironment = refreshed.byEnvironment
             }
         } catch { problems.append("Running records could not be refreshed.") }
         do {
@@ -1415,10 +1424,11 @@ private final class HealthSync: ObservableObject {
         } catch { problems.append("Calorie records could not be refreshed.") }
         do {
             let refreshed = try await cyclingResults
-            if refreshed.isEmpty, let previous = cached.cycling, !previous.isEmpty {
+            if refreshed.all.isEmpty, let previous = cached.cycling, !previous.isEmpty {
                 problems.append("Showing saved biking records.")
             } else {
-                next.cycling = refreshed
+                next.cycling = refreshed.all
+                next.cyclingByEnvironment = refreshed.byEnvironment
             }
         } catch { problems.append("Biking records could not be refreshed.") }
         do { periodScores = try await periods }

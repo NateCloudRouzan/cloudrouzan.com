@@ -156,11 +156,46 @@ private enum RecordStorage {
     }
 }
 
+enum WorkoutEnvironment: String, Codable, CaseIterable, Identifiable {
+    case all = "All"
+    case indoor = "Indoor"
+    case outdoor = "Outdoor"
+    case unspecified = "Unspecified"
+
+    var id: Self { self }
+
+    init(indoorFlags: Set<Bool>) {
+        switch indoorFlags {
+        case [true]: self = .indoor
+        case [false]: self = .outdoor
+        default: self = .unspecified
+        }
+    }
+}
+
+struct WorkoutRecordSet<Metric: Hashable, Record> {
+    var all: [Metric: Record] { byEnvironment[.all, default: [:]] }
+    private(set) var byEnvironment: [WorkoutEnvironment: [Metric: Record]] = [:]
+
+    mutating func consider(
+        _ candidate: Record, for metric: Metric, environment: WorkoutEnvironment,
+        ranksBefore: (Record, Record) -> Bool
+    ) {
+        for scope in [WorkoutEnvironment.all, environment] {
+            if let existing = byEnvironment[scope]?[metric], !ranksBefore(candidate, existing) { continue }
+            byEnvironment[scope, default: [:]][metric] = candidate
+        }
+    }
+}
+
 struct CachedHealthRecords: Codable {
     private static let filename = "health-records.json"
     var running: [RecordCategory: RunningRecord]?
     var calories: [CaloriePeriod: CalorieRecord]?
     var cycling: [CyclingMetric: CyclingRecord]?
+
+    var runningByEnvironment: [WorkoutEnvironment: [RecordCategory: RunningRecord]]?
+    var cyclingByEnvironment: [WorkoutEnvironment: [CyclingMetric: CyclingRecord]]?
 
     static func load() throws -> Self {
         try RecordStorage.load(Self.self, from: filename) ?? Self()
@@ -179,8 +214,16 @@ struct RunningRecordsView: View {
     @State private var editingDistance: RecordCategory?
     @State private var errorMessage: String?
 
+    @State private var runningEnvironment = WorkoutEnvironment.all
+    @State private var cyclingEnvironment = WorkoutEnvironment.all
+
     private func best(for distance: RecordCategory) -> RunningRecord? {
-        [cached.running?[distance], manualRecords[distance.title]?.record].compactMap { $0 }
+        let health = runningEnvironment == .all
+            ? cached.running?[distance]
+            : cached.runningByEnvironment?[runningEnvironment]?[distance]
+        let manual = runningEnvironment == .all || runningEnvironment == .unspecified
+            ? manualRecords[distance.title]?.record : nil
+        return [health, manual].compactMap { $0 }
             .min(by: distance.ranksBefore)
     }
 
@@ -188,6 +231,7 @@ struct RunningRecordsView: View {
         NavigationStack {
             List {
                 Section("Running") {
+                    environmentPicker("Running environment", selection: $runningEnvironment)
                     ForEach(RecordCategory.allCases) { distance in
                         let record = best(for: distance)
                         let manual = manualRecords[distance.title]
@@ -241,8 +285,12 @@ struct RunningRecordsView: View {
                     }
                 }
                 Section("Biking") {
+                    environmentPicker("Biking environment", selection: $cyclingEnvironment)
                     ForEach(CyclingMetric.allCases) { metric in
-                        if let record = cached.cycling?[metric] {
+                        let selected = cyclingEnvironment == .all
+                            ? cached.cycling?[metric]
+                            : cached.cyclingByEnvironment?[cyclingEnvironment]?[metric]
+                        if let record = selected {
                             let result = metric.display(record.value)
                             NavigationLink {
                                 detail(title: metric.rawValue, date: record.date, result: result,
@@ -283,6 +331,15 @@ struct RunningRecordsView: View {
             manualStoreReady = false
             errorMessage = "Saved manual records could not be opened."
         }
+    }
+
+    private func environmentPicker(_ title: String, selection: Binding<WorkoutEnvironment>) -> some View {
+        Picker(title, selection: selection) {
+            ForEach(WorkoutEnvironment.allCases) { environment in
+                Text(environment.rawValue).tag(environment)
+            }
+        }
+        .pickerStyle(.segmented)
     }
 
     private func recordLine(_ title: String, date: Date?, result: String?, pacific: Bool = false) -> some View {
