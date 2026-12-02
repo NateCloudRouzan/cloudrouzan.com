@@ -76,6 +76,39 @@ struct CalorieRecord: Codable {
     let calories: Double
 }
 
+enum CyclingMetric: String, CaseIterable, Codable, Identifiable {
+    case farthest = "Farthest Ride"
+    case longest = "Longest Ride"
+    case calories = "Most Calories"
+
+    var id: Self { self }
+
+    func display(_ value: Double) -> String {
+        switch self {
+        case .farthest:
+            return (value / RecordCategory.metersPerMile).formatted(.number.precision(.fractionLength(0...2))) + " mi"
+        case .longest:
+            let pattern: Duration.TimeFormatStyle.Pattern = value >= 3600 ? .hourMinuteSecond : .minuteSecond
+            return Duration.seconds(value.rounded()).formatted(.time(pattern: pattern))
+        case .calories:
+            return value.formatted(.number.precision(.fractionLength(0))) + " kcal"
+        }
+    }
+
+    var method: String {
+        switch self {
+        case .farthest: "Total distance recorded for one cycling workout."
+        case .longest: "Duration recorded for one cycling workout."
+        case .calories: "Active calories recorded for one cycling workout."
+        }
+    }
+}
+
+struct CyclingRecord: Codable {
+    let value: Double
+    let date: Date
+}
+
 struct CalorieSample {
     let end: Date
     let calories: Double
@@ -127,6 +160,7 @@ struct CachedHealthRecords: Codable {
     private static let filename = "health-records.json"
     var running: [RecordCategory: RunningRecord]?
     var calories: [CaloriePeriod: CalorieRecord]?
+    var cycling: [CyclingMetric: CyclingRecord]?
 
     static func load() throws -> Self {
         try RecordStorage.load(Self.self, from: filename) ?? Self()
@@ -141,60 +175,84 @@ struct RunningRecordsView: View {
     let cached: CachedHealthRecords
     let syncMessage: String?
     @State private var manualStoreReady = false
-    @State private var nikeRecords: [String: NikeRecord] = [:]
+    @State private var manualRecords: [String: ManualRunRecord] = [:]
     @State private var editingDistance: RecordCategory?
     @State private var errorMessage: String?
 
     private func best(for distance: RecordCategory) -> RunningRecord? {
-        [cached.running?[distance], nikeRecords[distance.title]?.record].compactMap { $0 }
+        [cached.running?[distance], manualRecords[distance.title]?.record].compactMap { $0 }
             .min(by: distance.ranksBefore)
     }
 
     var body: some View {
         NavigationStack {
             List {
-                Section("Your personal bests") {
+                Section("Running") {
                     ForEach(RecordCategory.allCases) { distance in
-                        if let record = best(for: distance) {
-                            LabeledContent(distance.title) {
-                                VStack(alignment: .trailing) {
-                                    Text(distance.display(record))
-                                        .monospacedDigit()
-                                    Text(record.date.formatted(date: .abbreviated, time: .omitted))
-                                    Text(record.method)
+                        let record = best(for: distance)
+                        let manual = manualRecords[distance.title]
+                        let result = record.map(distance.display)
+                        NavigationLink {
+                            detail(
+                                title: distance.title, date: record?.date, result: result,
+                                source: record.map {
+                                    $0.method.hasSuffix(" · entered manually") ? (manual?.sourceName ?? "Manual entry") : "Apple Health"
+                                },
+                                method: record?.method
+                            ) {
+                                Section("Manual entry & evidence") {
+                                    if let manual, let image = UIImage(data: manual.evidence) {
+                                        LabeledContent("Saved result", value: distance.display(manual.record))
+                                        LabeledContent("Source", value: manual.sourceName)
+                                        Image(uiImage: image)
+                                            .resizable().scaledToFit()
+                                            .accessibilityLabel("Screenshot for the manually entered result")
+                                    }
+                                    Button(manual == nil ? "Add manual result" : "Edit manual result") {
+                                        editingDistance = distance
+                                    }
+                                    .disabled(!manualStoreReady)
                                 }
                             }
-                        } else {
-                            LabeledContent(distance.title, value: cached.running != nil ? "No qualifying run" : "—")
+                        } label: {
+                            recordLine(distance.title, date: record?.date, result: result)
                         }
                     }
                 }
-                Section("Active calorie records") {
+                Section("Calories Burned") {
                     ForEach(CaloriePeriod.allCases) { period in
                         if let record = cached.calories?[period] {
-                            LabeledContent(period.rawValue) {
-                                VStack(alignment: .trailing) {
-                                    Text(record.calories.formatted(.number.precision(.fractionLength(0))) + " kcal")
-                                        .monospacedDigit()
-                                    Text(calorieDate(record.start, period: period)).foregroundStyle(.secondary)
+                            let result = record.calories.formatted(.number.precision(.fractionLength(0))) + " kcal"
+                            NavigationLink {
+                                detail(title: period.rawValue, date: record.start, result: result, source: "Apple Health",
+                                       method: calorieMethod(period)) {
+                                    if period == .hour {
+                                        Section("Window start · Pacific time") {
+                                            Text(pacificTime(record.start))
+                                        }
+                                    }
                                 }
+                            } label: {
+                                recordLine(period.rawValue, date: record.start, result: result, pacific: true)
                             }
                         } else {
-                            LabeledContent(period.rawValue, value: cached.calories != nil ? "No data" : "—")
+                            recordLine(period.rawValue, date: nil, result: nil)
                         }
                     }
-                    Text("Pacific time. Weeks start Monday. Hour records use timestamped samples. Calendar totals use recorded workout calories.")
                 }
-                Section("Nike Run Club records") {
-                    ForEach(RecordCategory.allCases) { distance in
-                        Button {
-                            editingDistance = distance
-                        } label: {
-                            LabeledContent(distance.title, value: nikeRecords[distance.title].map {
-                                distance.display($0.record)
-                            } ?? "Add result")
+                Section("Biking") {
+                    ForEach(CyclingMetric.allCases) { metric in
+                        if let record = cached.cycling?[metric] {
+                            let result = metric.display(record.value)
+                            NavigationLink {
+                                detail(title: metric.rawValue, date: record.date, result: result,
+                                       source: "Apple Health", method: metric.method) { EmptyView() }
+                            } label: {
+                                recordLine(metric.rawValue, date: record.date, result: result)
+                            }
+                        } else {
+                            recordLine(metric.rawValue, date: nil, result: nil)
                         }
-                        .disabled(!manualStoreReady)
                     }
                 }
                 Section {
@@ -206,11 +264,11 @@ struct RunningRecordsView: View {
             }
             .navigationTitle("All-Time Records")
             .sheet(item: $editingDistance) { distance in
-                NikeRecordEditor(distance: distance, record: nikeRecords[distance.title]) { record in
-                    var next = try NikeRecord.load()
+                ManualRunRecordEditor(distance: distance, record: manualRecords[distance.title]) { record in
+                    var next = try ManualRunRecord.load()
                     next[distance.title] = record
-                    try NikeRecord.save(next)
-                    nikeRecords = next
+                    try ManualRunRecord.save(next)
+                    manualRecords = next
                 }
             }
             .onAppear(perform: restoreRecords)
@@ -219,35 +277,78 @@ struct RunningRecordsView: View {
 
     private func restoreRecords() {
         do {
-            nikeRecords = try NikeRecord.load()
+            manualRecords = try ManualRunRecord.load()
             manualStoreReady = true
         } catch {
             manualStoreReady = false
-            errorMessage = "Saved Nike records could not be opened. Existing entries were preserved."
+            errorMessage = "Saved manual records could not be opened."
         }
     }
 
-    private func calorieDate(_ date: Date, period: CaloriePeriod) -> String {
-        let format = DateFormatter()
-        format.timeZone = TimeZone(identifier: "America/Los_Angeles")
-        switch period {
-        case .hour:
-            format.dateStyle = .medium
-            format.timeStyle = .short
-        case .month:
-            format.setLocalizedDateFormatFromTemplate("MMMM yyyy")
-        default:
-            format.dateStyle = .medium
+    private func recordLine(_ title: String, date: Date?, result: String?, pacific: Bool = false) -> some View {
+        let formatted = date.map { recordDate($0, pacific: pacific) } ?? "—"
+        return HStack(spacing: 8) {
+            Text(title).frame(maxWidth: .infinity, alignment: .leading)
+            Text(formatted).foregroundStyle(.secondary)
+            Text(result ?? "—")
+                .monospacedDigit()
+                .frame(minWidth: 56, alignment: .trailing)
         }
-        let text = format.string(from: date)
-        return period == .week || period == .hour ? "Starts " + text : text
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title), \(formatted), \(result ?? "No result")")
+    }
+
+    private func recordDate(_ date: Date, pacific: Bool = false) -> String {
+        var format = Date.FormatStyle().month(.abbreviated).day().year(.twoDigits)
+        if pacific { format.timeZone = TimeZone(identifier: "America/Los_Angeles")! }
+        return date.formatted(format)
+    }
+
+    private func detail<Additional: View>(
+        title: String, date: Date?, result: String?, source: String?, method: String?,
+        @ViewBuilder additional: () -> Additional
+    ) -> some View {
+        List {
+            Section("Result") {
+                LabeledContent("Personal best", value: result ?? "No result")
+                if let date { LabeledContent("Date", value: recordDate(date, pacific: CaloriePeriod(rawValue: title) != nil)) }
+            }
+            if let source {
+                Section("Source") {
+                    Text(source)
+                    if let method, !method.hasSuffix(" · entered manually") { Text(method).foregroundStyle(.secondary) }
+                }
+            }
+            additional()
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func pacificTime(_ date: Date) -> String {
+        var format = Date.FormatStyle().hour().minute().timeZone()
+        format.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        return date.formatted(format)
+    }
+
+    private func calorieMethod(_ period: CaloriePeriod) -> String {
+        period == .hour
+            ? "Active workout calories from timestamped samples in a rolling 60-minute window."
+            : "Recorded active workout calories for the calendar period in Pacific time. Weeks start Monday."
     }
 
 }
 
-struct NikeRecord: Codable {
+struct ManualRunRecord: Codable {
     let record: RunningRecord
     let evidence: Data
+
+    var sourceName: String {
+        let suffix = " · entered manually"
+        return record.method.hasSuffix(suffix) ? String(record.method.dropLast(suffix.count)) : "Manual entry"
+    }
 
     private static let filename = "nike-running-records.json"
 
@@ -260,12 +361,13 @@ struct NikeRecord: Codable {
     }
 }
 
-private struct NikeRecordEditor: View {
+private struct ManualRunRecordEditor: View {
     let distance: RecordCategory
-    let record: NikeRecord?
-    let save: (NikeRecord?) throws -> Void
+    let record: ManualRunRecord?
+    let save: (ManualRunRecord?) throws -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @State private var sourceName = ""
     @State private var time = ""
     @State private var miles = ""
     @State private var date = Date()
@@ -281,7 +383,9 @@ private struct NikeRecordEditor: View {
     }
 
     private var entry: RunningRecord? {
-        let method = "Nike Run Club · entered manually"
+        let source = sourceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !source.isEmpty, source.count <= 80 else { return nil }
+        let method = source + " · entered manually"
         if distance == .farthest {
             guard let distanceInMeters else { return nil }
             return RunningRecord(seconds: 0, date: date, method: method, meters: distanceInMeters)
@@ -303,6 +407,7 @@ private struct NikeRecordEditor: View {
     var body: some View {
         NavigationStack {
             Form {
+                TextField("Source (app, race, or device)", text: $sourceName)
                 if distance == .farthest {
                     TextField("Distance (miles)", text: $miles)
                         .keyboardType(.decimalPad)
@@ -322,7 +427,7 @@ private struct NikeRecordEditor: View {
                             .resizable()
                             .scaledToFit()
                             .frame(maxHeight: 340)
-                            .accessibilityLabel("Nike Run Club record evidence")
+                            .accessibilityLabel("Manual result evidence")
                     }
                     Text("Attach a screenshot showing the result and date.")
                 }
@@ -331,7 +436,7 @@ private struct NikeRecordEditor: View {
                     Button("Remove record", role: .destructive) { persist(nil) }
                 }
             }
-            .navigationTitle("Nike Run Club · \(distance.title)")
+            .navigationTitle("Manual result · \(distance.title)")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -339,13 +444,14 @@ private struct NikeRecordEditor: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         guard let entry, let evidence else { return }
-                        persist(NikeRecord(record: entry, evidence: evidence))
+                        persist(ManualRunRecord(record: entry, evidence: evidence))
                     }
                     .disabled(entry == nil || evidence == nil || loadingPhoto)
                 }
             }
             .onAppear {
                 guard let record else { return }
+                sourceName = record.sourceName
                 date = record.record.date
                 evidence = record.evidence
                 if let meters = record.record.meters {
@@ -362,7 +468,7 @@ private struct NikeRecordEditor: View {
         }
     }
 
-    private func persist(_ entry: NikeRecord?) {
+    private func persist(_ entry: ManualRunRecord?) {
         do {
             try save(entry)
             dismiss()
