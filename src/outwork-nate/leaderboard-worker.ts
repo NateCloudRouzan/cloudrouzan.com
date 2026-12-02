@@ -106,6 +106,29 @@ function insideChallenge(day: string, dates: ChallengeDates | null) {
   return !dates || (dates.start <= day && day <= dates.end);
 }
 
+function challengePhase(today: string, dates: ChallengeDates | null) {
+  if (!dates) return "available";
+  if (today < dates.start) return "proposed";
+  return today <= dates.end ? "in-progress" : "completed";
+}
+
+function challengeKey(dates: ChallengeDates) {
+  return dates.start + "/" + dates.end + (dates.goal ? "/" + dates.goal : "");
+}
+
+function assignArmyNavy(db: LeaderboardDatabase, member: Member, eventKey: string, updated: string) {
+  return db.prepare(`INSERT OR IGNORE INTO outwork_scores (member_id, metric, period, value, achieved, source, updated)
+    SELECT ?, 'army-navy-team', ?, 1, CASE
+      WHEN army < navy THEN 'army'
+      WHEN navy < army THEN 'navy'
+      WHEN (random() & 1) = 0 THEN 'army' ELSE 'navy' END, 'health', ?
+    FROM (SELECT count(CASE WHEN s.achieved = 'army' THEN 1 END) AS army,
+                 count(CASE WHEN s.achieved = 'navy' THEN 1 END) AS navy
+          FROM outwork_scores s JOIN outwork_members m ON m.id = s.member_id
+          WHERE m.group_id = ? AND s.metric = 'army-navy-team' AND s.period = ?)`)
+    .bind(member.id, eventKey, updated, member.group_id, eventKey);
+}
+
 async function challengeDates(db: LeaderboardDatabase, group: string, challenge: string) {
   const row = await db.prepare(`SELECT s.achieved AS start, s.source AS end, s.value AS goal FROM outwork_scores s
     JOIN outwork_members m ON m.id = s.member_id
@@ -196,8 +219,46 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       }
       const entries = await Promise.all([...challenges].map(async (challenge) =>
         [challenge, await challengeDates(db, member.group_id, challenge)] as const));
-      return reply({ canEdit: !!owner, today: current.today,
+      const lifecycle = await Promise.all(entries.map(async ([challenge, dates]) => {
+        const phase = challengePhase(current.today, dates);
+        if (!dates) return [challenge, { phase, joined: false, members: 0 }] as const;
+        const roster = await db.prepare(`SELECT count(*) AS members, coalesce(max(s.member_id = ?), 0) AS joined
+          FROM outwork_scores s JOIN outwork_members m ON m.id = s.member_id
+          WHERE m.group_id = ? AND s.metric = ? AND s.period = ?`)
+          .bind(member.id, member.group_id, "challenge-signup:" + challenge, challengeKey(dates))
+          .first<{ joined: number; members: number }>();
+        return [challenge, { phase, joined: roster?.joined === 1, members: roster?.members ?? 0 }] as const;
+      }));
+      return reply({ canEdit: !!owner, today: current.today, lifecycle: Object.fromEntries(lifecycle),
         dates: Object.fromEntries(entries.filter(([, dates]) => dates !== null)) });
+    }
+
+    if (route === "challenge-signup" && request.method === "PUT") {
+      const payload = await readPayload(request).catch(() => null);
+      const { challenge, join, start, end, goal } = payload ?? {};
+      if (typeof challenge !== "string" || !challenges.has(challenge) || typeof join !== "boolean") {
+        return reply({ error: "Choose a valid challenge." }, 400);
+      }
+      const dates = await challengeDates(db, member.group_id, challenge);
+      if (!dates || challengePhase(current.today, dates) !== "proposed" ||
+          start !== dates.start || end !== dates.end || goal !== dates.goal) {
+        return reply({ error: "Signup is open before the scheduled start. Refresh the challenge dates." }, 409);
+      }
+      const eventKey = challengeKey(dates);
+      const metric = "challenge-signup:" + challenge;
+      const updated = new Date().toISOString();
+      if (join) {
+        const updates = [db.prepare(`INSERT OR IGNORE INTO outwork_scores
+          (member_id, metric, period, value, achieved, source, updated) VALUES (?, ?, ?, 1, ?, 'health', ?)`)
+          .bind(member.id, metric, eventKey, current.today, updated)];
+        if (challenge === "army-navy") updates.push(assignArmyNavy(db, member, eventKey, updated));
+        await db.batch(updates);
+      } else {
+        await db.prepare(`DELETE FROM outwork_scores WHERE member_id = ? AND period = ?
+          AND (metric = ? OR (? = 'army-navy' AND metric = 'army-navy-team'))`)
+          .bind(member.id, eventKey, metric, challenge).run();
+      }
+      return reply({ saved: true });
     }
 
     if (route === "group-weight" && (request.method === "GET" || request.method === "PUT")) {
@@ -267,18 +328,7 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
         }
         const updated = new Date().toISOString();
         if (payload.action === "join" && canJoin) {
-          // Insert and count in the same statement so concurrent joins stay balanced.
-          await db.prepare(`INSERT OR IGNORE INTO outwork_scores (member_id, metric, period, value, achieved, source, updated)
-            SELECT ?, 'army-navy-team', ?, 1, CASE
-              WHEN army < navy THEN 'army'
-              WHEN navy < army THEN 'navy'
-              WHEN (random() & 1) = 0 THEN 'army' ELSE 'navy' END, 'health', ?
-            FROM (SELECT
-              count(CASE WHEN s.achieved = 'army' THEN 1 END) AS army,
-              count(CASE WHEN s.achieved = 'navy' THEN 1 END) AS navy
-              FROM outwork_scores s JOIN outwork_members m ON m.id = s.member_id
-              WHERE m.group_id = ? AND s.metric = 'army-navy-team' AND s.period = ?)`)
-            .bind(member.id, eventKey, updated, member.group_id, eventKey).run();
+          await assignArmyNavy(db, member, eventKey, updated).run();
           return reply({ saved: true });
         }
         const value = payload.calories;
@@ -347,7 +397,11 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       const nextWeek = addDays(current.week, 7);
       const dates = await challengeDates(db, member.group_id, "round-robin");
       const canEnter = !dates || (nextWeek <= dates.end && addDays(nextWeek, 6) >= dates.start);
-      const scoreStart = dates && dates.start > current.week ? dates.start : current.week;
+      const phase = challengePhase(current.today, dates);
+      const finalWeek = dates && phase === "completed"
+        ? addDays(dates.end, -((new Date(dates.end + "T00:00:00Z").getUTCDay() + 6) % 7))
+        : current.week;
+      const scoreStart = dates && dates.start > finalWeek ? dates.start : finalWeek;
       if (request.method === "PUT") {
         const payload = await readPayload(request).catch(() => null);
         if (payload?.week !== nextWeek || typeof payload.join !== "boolean") {
@@ -367,10 +421,14 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
 
       if (request.method === "GET" || request.method === "POST") {
         // One atomic write draws and freezes the entire group's weekly slate.
-        await db.prepare(`WITH entrants AS MATERIALIZED (
-          SELECT m.id, row_number() OVER (ORDER BY random()) AS slot
-          FROM outwork_members m JOIN outwork_scores e ON e.member_id = m.id
-          WHERE m.group_id = ? AND e.metric = 'round-robin-entry' AND e.period = ?
+        if (insideChallenge(current.today, dates)) await db.prepare(`WITH eligible AS (
+          SELECT DISTINCT m.id FROM outwork_members m JOIN outwork_scores e ON e.member_id = m.id
+          WHERE m.group_id = ? AND (
+            (e.metric = 'round-robin-entry' AND e.period = ?) OR
+            (e.metric = 'challenge-signup:round-robin' AND e.period = ?)
+          )
+        ), entrants AS MATERIALIZED (
+          SELECT id, row_number() OVER (ORDER BY random()) AS slot FROM eligible
         )
         INSERT OR IGNORE INTO outwork_scores (member_id, metric, period, value, achieved, source, updated)
         SELECT a.id, 'round-robin-match', ?, 1, coalesce(b.id, 'bye'), 'health', ?
@@ -378,7 +436,8 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
         WHERE NOT EXISTS (
           SELECT 1 FROM outwork_scores s JOIN outwork_members m ON m.id = s.member_id
           WHERE m.group_id = ? AND s.metric = 'round-robin-match' AND s.period = ?
-        )`).bind(member.group_id, current.week, current.week, new Date().toISOString(), member.group_id, current.week).run();
+        )`).bind(member.group_id, current.week, dates ? challengeKey(dates) : "", current.week,
+                  new Date().toISOString(), member.group_id, current.week).run();
 
         const matchup = (week: string) => db.prepare(`SELECT p.achieved AS opponent, m.name,
             mine.value - 1 AS yours, theirs.value - 1 AS theirs
@@ -391,7 +450,7 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
           WHERE p.member_id = ? AND p.metric = 'round-robin-match' AND p.period = ?`)
           .bind(member.group_id, member.id, week)
           .first<{ opponent: string; name: string | null; yours: number | null; theirs: number | null }>();
-        const match = await matchup(current.week);
+        const match = await matchup(finalWeek);
         if (request.method === "POST") {
           const payload = await readPayload(request).catch(() => null);
           const calories = payload?.calories;
@@ -408,10 +467,10 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
         const entry = await db.prepare(`SELECT 1 AS joined FROM outwork_scores
           WHERE member_id = ? AND metric = 'round-robin-entry' AND period = ?`)
           .bind(member.id, nextWeek).first<{ joined: number }>();
-        const previous = await matchup(addDays(current.week, -7));
+        const previous = await matchup(addDays(finalWeek, -7));
         return reply({
           previous: previous?.name ? { opponent: previous.name, yours: previous.yours, theirs: previous.theirs } : null,
-          week: current.week, nextWeek, scoreStart, canEnter, open: insideChallenge(current.today, dates),
+          week: finalWeek, nextWeek, scoreStart, canEnter, open: insideChallenge(current.today, dates), phase,
           enrolled: entry?.joined === 1, opponent: match?.name ?? null,
           bye: match?.opponent === "bye", opponentLeft: !!match && match.opponent !== "bye" && !match.name,
           yours: match?.yours ?? null, theirs: match?.theirs ?? null,
@@ -451,6 +510,8 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
     }
 
     if (route === "weak-link" && request.method === "GET") {
+      const dates = await challengeDates(db, member.group_id, "weak-link");
+      const finalDay = dates && challengePhase(current.today, dates) === "completed" ? dates.end : current.today;
       const result = await db.prepare(`WITH members AS (
         SELECT m.id, m.name, p.achieved AS partner, c.value AS calories
         FROM outwork_members m
@@ -468,11 +529,10 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
             FROM members a JOIN members b ON a.partner = b.id AND b.partner = a.id AND a.id < b.id
             ORDER BY score IS NULL, score DESC, first COLLATE NOCASE, second COLLATE NOCASE, a.id
           )) AS teams`)
-        .bind(current.today, current.today, member.group_id, member.id, member.id)
+        .bind(finalDay, finalDay, member.group_id, member.id, member.id)
         .first<{ partner: string | null; members: string; teams: string }>();
-      const dates = await challengeDates(db, member.group_id, "weak-link");
       return reply({
-        date: current.today, open: insideChallenge(current.today, dates), partner: result?.partner ?? null,
+        date: finalDay, open: insideChallenge(current.today, dates), partner: result?.partner ?? null,
         members: JSON.parse(result?.members ?? "[]"), teams: JSON.parse(result?.teams ?? "[]"),
       });
     }

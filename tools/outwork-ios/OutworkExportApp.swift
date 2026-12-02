@@ -55,51 +55,18 @@ struct OutworkExportApp: App {
                     .tag(Tab.leaderboard)
                 NavigationStack {
                     ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
-                            NavigationLink {
-                                everestLog
-                            } label: {
-                                challengeTile("Sisyphus", format: "1 vs All", symbol: "mountain.2.fill",
-                                              color: .green, schedule: challengeDates?.dates["sisyphus"]?.label ?? "Weekdays")
-                            }
-                            NavigationLink {
-                                RoundRobinChallenge(exporter: exporter)
-                            } label: {
-                                challengeTile("Round-Robin", format: "1 vs 1", symbol: "arrow.triangle.2.circlepath",
-                                              color: .blue, schedule: challengeDates?.dates["round-robin"]?.label ?? challengeWindow(.weekOfYear))
-                            }
-                            NavigationLink {
-                                WeakLinkChallenge(exporter: exporter)
-                            } label: {
-                                challengeTile("Weak Link", format: "Teams of 2", symbol: "link",
-                                              color: .orange, schedule: challengeDates?.dates["weak-link"]?.label ?? challengeWindow(.day))
-                            }
-                            NavigationLink {
-                                ArmyNavyChallenge(exporter: exporter)
-                            } label: {
-                                challengeTile("Army vs Navy", format: "Team vs Team", symbol: "flag.2.crossed.fill",
-                                              color: .red, schedule: challengeDates?.dates["army-navy"]?.label ?? "Dates to be set")
-                            }
-                            NavigationLink {
-                                GroupWeightChallenge(exporter: exporter)
-                            } label: {
-                                challengeTile("Group Weight Goal", format: "Shared Goal", symbol: "target",
-                                              color: .teal, schedule: challengeDates?.dates["group-weight"]?.label ?? "Dates to be set")
-                            }
-                            if let dates = challengeDates?.dates["calorie-standings"] {
-                                NavigationLink {
-                                    CalorieEventView(exporter: exporter)
-                                } label: {
-                                    challengeTile("Calorie Standings", format: "Winner Takes All", symbol: "trophy.fill",
-                                                  color: .purple, schedule: dates.label)
-                                }
-                            } else {
-                                Button {
-                                    calorieStandingsRequest += 1
-                                    selectedTab = .leaderboard
-                                } label: {
-                                    challengeTile("Calorie Standings", format: "Winner Takes All", symbol: "trophy.fill",
-                                                  color: .purple, schedule: "Weekly & monthly")
+                        VStack(alignment: .leading, spacing: 20) {
+                            ForEach(ChallengeAPI.Stage.sections) { stage in
+                                let games = ChallengeGame.allCases.filter { challengeStage(for: $0) == stage }
+                                if !games.isEmpty {
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        Text(stage.title).font(.headline).accessibilityAddTraits(.isHeader)
+                                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
+                                            ForEach(games) { game in
+                                                challengeLink(game, stage: stage)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -109,6 +76,9 @@ struct OutworkExportApp: App {
                     .navigationTitle("Challenges")
                     .task { await refreshChallengeDates() }
                     .refreshable { await refreshChallengeDates() }
+                    .onChange(of: selectedTab) { _, tab in
+                        if tab == .challenges { Task { await refreshChallengeDates() } }
+                    }
                     .toolbar {
                         if challengeDates?.canEdit == true {
                             Button("Dates") { editingChallengeDates = true }
@@ -155,21 +125,80 @@ struct OutworkExportApp: App {
         }
     }
 
-    private func challengeTile(_ title: String, format: String, symbol: String, color: Color, schedule: String) -> some View {
+    private func challengeStage(for game: ChallengeGame) -> ChallengeAPI.Stage {
+        if let dates = challengeDates?.dates[game.rawValue] {
+            let today = ChallengeAPI.DateRange.key(Date())
+            if today < dates.start { return .proposed }
+            return today <= dates.end ? .inProgress : .completed
+        }
+        return .available
+    }
+
+    @ViewBuilder
+    private func challengeLink(_ game: ChallengeGame, stage: ChallengeAPI.Stage) -> some View {
+        let dates = challengeDates?.dates[game.rawValue]
+        if game == .calories && dates == nil {
+            Button {
+                calorieStandingsRequest += 1
+                selectedTab = .leaderboard
+            } label: {
+                challengeTile(game, dates: dates)
+            }
+        } else {
+            NavigationLink {
+                if stage == .proposed, let dates {
+                    ChallengeSignupView(game: game, dates: dates, status: challengeDates?.lifecycle?[game.rawValue]) {
+                        await refreshChallengeDates()
+                    }
+                } else {
+                    challengeDestination(game)
+                }
+            } label: {
+                challengeTile(game, dates: dates)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func challengeDestination(_ game: ChallengeGame) -> some View {
+        switch game {
+        case .sisyphus: everestLog
+        case .weakLink: WeakLinkChallenge(exporter: exporter)
+        case .roundRobin: RoundRobinChallenge(exporter: exporter)
+        case .armyNavy: ArmyNavyChallenge(exporter: exporter)
+        case .groupWeight: GroupWeightChallenge(exporter: exporter)
+        case .calories: CalorieEventView(exporter: exporter)
+        }
+    }
+
+    private func challengeTile(_ game: ChallengeGame, dates: ChallengeAPI.DateRange?) -> some View {
         VStack(alignment: .leading, spacing: 9) {
-            Image(systemName: symbol)
+            Image(systemName: game.symbol)
                 .font(.title2.weight(.semibold))
-                .foregroundStyle(color)
+                .foregroundStyle(game.color)
                 .accessibilityHidden(true)
-            Text(format).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            Text(title).font(.headline)
-            Text(schedule).font(.caption).foregroundStyle(.secondary)
+            Text(game.format).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text(game.title).font(.headline)
+            Text(dates?.label ?? defaultSchedule(for: game)).font(.caption).foregroundStyle(.secondary)
+            if challengeDates?.lifecycle?[game.rawValue]?.joined == true {
+                Label("Joined", systemImage: "checkmark.circle.fill").font(.caption.weight(.medium))
+            }
         }
         .frame(maxWidth: .infinity, minHeight: 118, alignment: .topLeading)
         .padding(14)
-        .background(color.opacity(0.11), in: RoundedRectangle(cornerRadius: 18))
+        .background(game.color.opacity(0.11), in: RoundedRectangle(cornerRadius: 18))
         .contentShape(RoundedRectangle(cornerRadius: 18))
         .accessibilityElement(children: .combine)
+    }
+
+    private func defaultSchedule(for game: ChallengeGame) -> String {
+        switch game {
+        case .sisyphus: "Weekdays"
+        case .weakLink: challengeWindow(.day)
+        case .roundRobin: challengeWindow(.weekOfYear)
+        case .armyNavy, .groupWeight: "Dates to be set"
+        case .calories: "Weekly & monthly"
+        }
     }
 
     private func challengeWindow(_ component: Calendar.Component) -> String {
@@ -1006,6 +1035,56 @@ private struct SisyphusClimbArtwork: View {
     }
 }
 
+private enum ChallengeGame: String, CaseIterable, Identifiable {
+    case sisyphus, roundRobin = "round-robin", weakLink = "weak-link", armyNavy = "army-navy"
+    case groupWeight = "group-weight", calories = "calorie-standings"
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .sisyphus: "Sisyphus"
+        case .weakLink: "Weak Link"
+        case .roundRobin: "Round-Robin"
+        case .calories: "Calorie Standings"
+        case .armyNavy: "Army vs Navy"
+        case .groupWeight: "Group Weight Goal"
+        }
+    }
+
+    var format: String {
+        switch self {
+        case .sisyphus: "1 vs All"
+        case .weakLink: "Teams of 2"
+        case .roundRobin: "1 vs 1"
+        case .calories: "Winner Takes All"
+        case .armyNavy: "Team vs Team"
+        case .groupWeight: "Shared Goal"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .sisyphus: "mountain.2.fill"
+        case .weakLink: "link"
+        case .roundRobin: "arrow.triangle.2.circlepath"
+        case .calories: "trophy.fill"
+        case .armyNavy: "flag.2.crossed.fill"
+        case .groupWeight: "target"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .sisyphus: .green
+        case .weakLink: .orange
+        case .roundRobin: .blue
+        case .calories: .purple
+        case .armyNavy: .red
+        case .groupWeight: .teal
+        }
+    }
+}
+
 private enum ChallengeAPI {
     struct DateRange: Codable {
         let start: String
@@ -1032,9 +1111,31 @@ private enum ChallengeAPI {
         }
     }
 
+    enum Stage: String, Decodable, Identifiable {
+        case available = "available", proposed = "proposed", inProgress = "in-progress", completed = "completed"
+        static let sections: [Self] = [.inProgress, .proposed, .available, .completed]
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .available: "Available"
+            case .proposed: "Proposed"
+            case .inProgress: "In Progress"
+            case .completed: "Completed"
+            }
+        }
+    }
+
+    struct Lifecycle: Decodable {
+        let phase: Stage
+        let joined: Bool
+        let members: Int
+    }
+
     struct Schedule: Decodable {
         let canEdit: Bool
         let dates: [String: DateRange]
+        let lifecycle: [String: Lifecycle]?
     }
 
     struct Saved: Decodable { let saved: Bool }
@@ -1062,26 +1163,77 @@ private enum ChallengeAPI {
     }
 }
 
+private struct ChallengeSignupView: View {
+    let game: ChallengeGame
+    let dates: ChallengeAPI.DateRange
+    let status: ChallengeAPI.Lifecycle?
+    let updated: () async -> Void
+
+    private struct Signup: Encodable {
+        let challenge: String
+        let join: Bool
+        let start: String
+        let end: String
+        let goal: Int?
+    }
+
+    @State private var working = false
+    @State private var latest: ChallengeAPI.Lifecycle?
+    @State private var message: String?
+
+    var body: some View {
+        let current = latest ?? status
+        let joined = current?.joined ?? false
+        List {
+            Section("Proposed") {
+                Text(dates.label)
+                LabeledContent("Members signed up", value: (current?.members ?? 0).formatted())
+                if let goal = dates.goal { LabeledContent("Group goal", value: "\(goal) lb") }
+            }
+            Section {
+                if current?.phase == .proposed || current == nil {
+                    Button(joined ? "Withdraw signup" : "Join challenge") {
+                        Task { await changeSignup(join: !joined) }
+                    }
+                    .disabled(working)
+                } else {
+                    Text("Return to Challenges to open the event.")
+                }
+                if joined { Text("You’re signed up.") }
+                if let message { Text(message).foregroundStyle(.secondary) }
+                if working { ProgressView() }
+            }
+        }
+        .navigationTitle(game.title)
+        .refreshable { await refreshStatus() }
+        .task { await refreshStatus() }
+    }
+
+    private func changeSignup(join: Bool) async {
+        guard !working else { return }
+        working = true
+        message = nil
+        defer { working = false }
+        do {
+            let signup = Signup(challenge: game.rawValue, join: join, start: dates.start, end: dates.end, goal: dates.goal)
+            let _: ChallengeAPI.Saved = try await ChallengeAPI.request("challenge-signup", body: JSONEncoder().encode(signup))
+            await refreshStatus()
+            await updated()
+        } catch { message = error.localizedDescription }
+    }
+
+    private func refreshStatus() async {
+        do {
+            let schedule: ChallengeAPI.Schedule = try await ChallengeAPI.request("challenge-dates")
+            latest = schedule.lifecycle?[game.rawValue]
+        } catch { message = error.localizedDescription }
+    }
+}
+
 private struct ChallengeDateEditor: View {
     let schedule: ChallengeAPI.Schedule?
     let updated: () async -> Void
 
-    private enum Game: String, CaseIterable, Identifiable {
-        case sisyphus, weakLink = "weak-link", roundRobin = "round-robin", calories = "calorie-standings"
-        case armyNavy = "army-navy"
-        case groupWeight = "group-weight"
-        var id: Self { self }
-        var title: String {
-            switch self {
-            case .sisyphus: "Sisyphus"
-            case .weakLink: "Weak Link"
-            case .roundRobin: "Round-Robin"
-            case .calories: "Calorie Standings"
-            case .armyNavy: "Army vs Navy"
-            case .groupWeight: "Group Weight Goal"
-            }
-        }
-    }
     private struct Update: Encodable {
         let challenge: String
         let start: String
@@ -1090,7 +1242,7 @@ private struct ChallengeDateEditor: View {
     }
 
     @Environment(\.dismiss) private var dismiss
-    @State private var game = Game.sisyphus
+    @State private var game = ChallengeGame.sisyphus
     @State private var start = Date()
     @State private var end = Date()
     @State private var goal = 50
@@ -1101,7 +1253,7 @@ private struct ChallengeDateEditor: View {
         NavigationStack {
             Form {
                 Picker("Challenge", selection: $game) {
-                    ForEach(Game.allCases) { Text($0.title).tag($0) }
+                    ForEach(ChallengeGame.allCases) { Text($0.title).tag($0) }
                 }
                 if game == .groupWeight {
                     Picker("Group goal", selection: $goal) {
@@ -1473,6 +1625,7 @@ private struct RoundRobinChallenge: View {
         let scoreStart: String
         let canEnter: Bool
         let open: Bool
+        let phase: ChallengeAPI.Stage?
         let enrolled: Bool
         let opponent: String?
         let bye: Bool
@@ -1503,12 +1656,14 @@ private struct RoundRobinChallenge: View {
         List {
             Text("Join for next week and get randomly matched with one person in your private group. The higher active workout calorie total wins. Weeks start Monday in Pacific time.")
             if let board {
-                Section("This week · " + board.week) {
+                Section((board.phase == .completed ? "Final week · " : "This week · ") + board.week) {
                     if let opponent = board.opponent {
                         LabeledContent("You", value: calories(board.yours))
                         LabeledContent(opponent, value: calories(board.theirs))
                         if let yours = board.yours, let theirs = board.theirs {
-                            Text(yours == theirs ? "Tied" : (yours > theirs ? "You’re ahead" : "\(opponent) is ahead"))
+                            Text(yours == theirs ? "Tied" :
+                                 (yours > theirs ? (board.phase == .completed ? "You won" : "You’re ahead") :
+                                    (board.phase == .completed ? "\(opponent) won" : "\(opponent) is ahead")))
                         }
                         if board.open {
                             Button("Sync and share weekly calories") { confirmScore = true }.disabled(working)

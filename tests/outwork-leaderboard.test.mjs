@@ -377,3 +377,43 @@ test("Group Weight Goal pools only opted-in deltas and preserves the first miles
   assert.equal((await contribute(friend, 33)).status, 400);
   assert.equal((await load(spectator)).open, false);
 });
+
+test("challenge lifecycle advances at Pacific boundaries and proposed signup feeds the weekly draw", async ({ mock }) => {
+  mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-06T18:00:00Z") });
+  const { endpoint, join, grantOrganizer, otherCode } = fixture();
+  const organizer = await join("Organizer");
+  const member = await join("Member");
+  const outsider = await join("Other", otherCode);
+  grantOrganizer(organizer);
+  const start = "2026-12-07", end = "2026-12-09", challenge = "round-robin";
+  const read = async (token) => (await endpoint("challenge-dates", { token })).body.lifecycle[challenge];
+  const signup = (token, join, overrides = {}) => endpoint("challenge-signup", { method: "PUT", token,
+    data: { challenge, join, start, end, ...overrides } });
+  assert.deepEqual(await read(member), { phase: "available", joined: false, members: 0 });
+  assert.equal((await endpoint("challenge-dates", { method: "PUT", token: organizer,
+    data: { challenge, start, end } })).status, 200);
+  assert.deepEqual(await read(member), { phase: "proposed", joined: false, members: 0 });
+  assert.equal((await signup(outsider, true)).status, 409);
+  assert.equal((await signup(member, true, { end: "2026-12-10" })).status, 409);
+  assert.equal((await signup(member, true)).status, 200);
+  assert.equal((await signup(member, true)).status, 200);
+  assert.deepEqual(await read(member), { phase: "proposed", joined: true, members: 1 });
+  assert.equal((await signup(member, false)).status, 200);
+  assert.deepEqual(await read(member), { phase: "proposed", joined: false, members: 0 });
+  assert.equal((await signup(member, true)).status, 200);
+  assert.equal((await signup(organizer, true)).status, 200);
+  mock.timers.setTime(Date.parse("2026-12-07T07:59:59Z"));
+  assert.equal((await read(member)).phase, "proposed");
+  mock.timers.setTime(Date.parse("2026-12-07T08:00:00Z"));
+  assert.deepEqual(await read(member), { phase: "in-progress", joined: true, members: 2 });
+  assert.equal((await signup(member, false)).status, 409);
+  assert.equal((await endpoint("round-robin", { token: member })).body.opponent, "Organizer");
+  assert.equal((await endpoint("round-robin", { method: "POST", token: member,
+    data: { week: start, calories: 420 } })).status, 200);
+  mock.timers.setTime(Date.parse("2026-12-14T08:00:00Z"));
+  assert.deepEqual(await read(member), { phase: "completed", joined: true, members: 2 });
+  const final = (await endpoint("round-robin", { token: member })).body;
+  assert.equal(final.week, start);
+  assert.equal(final.yours, 420);
+  assert.equal(final.open, false);
+});
