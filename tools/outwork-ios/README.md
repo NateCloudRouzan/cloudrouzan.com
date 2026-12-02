@@ -189,8 +189,9 @@ app removes local records and evidence.
 
 The **Outwrk** shared Xcode scheme archives the separate friends target with
 bundle ID `com.cloudrouzan.outwrk`. Its source excludes the admin export,
-iCloud Drive writer, Health background delivery, and Sisyphus tools at compile
-time. The **Outwork Export** target keeps bundle ID
+iCloud Drive writer and Health background delivery at compile time. The
+Sisyphus tab reads stair workouts on-device and can sync weekday calorie scores
+to the private group after the member joins. The **Outwork Export** target keeps bundle ID
 `com.cloudrouzan.outworkexport` for the existing admin install and local data.
 
 After the Apple Developer Program membership activates, select the paid team

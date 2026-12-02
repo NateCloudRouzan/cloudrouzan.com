@@ -1,10 +1,7 @@
 import CoreLocation
 import HealthKit
-#if OUTWRK_ADMIN
 import ImageIO
 import PhotosUI
-#endif
-
 import SwiftUI
 #if OUTWRK_ADMIN
 import UniformTypeIdentifiers
@@ -43,9 +40,9 @@ struct OutworkExportApp: App {
                     }
                 )
                     .tabItem { Label("Leaderboard", systemImage: "list.number") }
-                #if OUTWRK_ADMIN
                 everestLog
                     .tabItem { Label("Sisyphus", systemImage: "mountain.2") }
+                #if OUTWRK_ADMIN
                 exportForm
                     .tabItem { Label("Export", systemImage: "square.and.arrow.up") }
                 #endif
@@ -70,7 +67,6 @@ struct OutworkExportApp: App {
         await healthSync.refresh(using: exporter, comparison: comparison)
     }
 
-    #if OUTWRK_ADMIN
     private var everestLog: some View {
         NavigationStack {
             List {
@@ -79,9 +75,9 @@ struct OutworkExportApp: App {
                     Text(exporter.status)
                     if exporter.stairSessions.isEmpty {
                         Button("Allow Health access and refresh") {
-                            Task { await exporter.setup() }
+                            Task { await loadStairs(requestAccess: true) }
                         }
-                        .disabled(exporter.busy)
+                        .disabled(exporter.stairsLoading)
                     }
                 }
                 Section("Stair Stepper workouts") {
@@ -115,11 +111,20 @@ struct OutworkExportApp: App {
                 }
             }
             .navigationTitle("Sisyphus Challenge")
-            .task { await exporter.refresh() }
-            .refreshable { await exporter.refresh() }
+            .task { await loadStairs() }
+            .refreshable { await loadStairs(requestAccess: true) }
         }
     }
 
+    private func loadStairs(requestAccess: Bool = false) async {
+        #if OUTWRK_ADMIN
+        if requestAccess { await exporter.setup() } else { await exporter.refresh() }
+        #else
+        await exporter.refreshChallengeStairs(requestAccess: requestAccess)
+        #endif
+    }
+
+    #if OUTWRK_ADMIN
     private var exportForm: some View {
         Form {
             Section("Workout export") {
@@ -142,7 +147,6 @@ struct OutworkExportApp: App {
     #endif
 }
 
-#if OUTWRK_ADMIN
 private struct StairWorkoutDetail: View {
     let session: EverestExport.Session
     @ObservedObject var exporter: WorkoutExporter
@@ -197,8 +201,6 @@ private struct FloorEditor: View {
     }
 }
 
-#endif
-
 private struct Day: Encodable {
     let workoutTypes: [UInt]
     let duration: Double
@@ -222,7 +224,6 @@ private struct Day: Encodable {
     }
 }
 
-#if OUTWRK_ADMIN
 private struct EverestExport: Encodable {
     struct Session: Encodable, Identifiable {
         let id: String
@@ -238,37 +239,64 @@ private struct EverestExport: Encodable {
     let sessions: [Session]
 }
 
-#endif
-
 @MainActor
 private final class WorkoutExporter: ObservableObject {
-#if OUTWRK_ADMIN
+    @Published private(set) var stairSessions: [EverestExport.Session] = []
+    @Published private(set) var stairsLoading = false
+    private let floorKey = "everestConsoleFloors"
+
+    #if OUTWRK_ADMIN
     @Published var status = "Choose a private folder in iCloud Drive."
     @Published var busy = false
     @Published var choosingFolder = false
-    @Published private(set) var stairSessions: [EverestExport.Session] = []
-    private let floorKey = "everestConsoleFloors"
 
     func refreshIfConfigured() async {
         guard HKHealthStore.isHealthDataAvailable(),
               UserDefaults.standard.data(forKey: folderKey) != nil else { return }
         await refresh()
     }
+    #else
+    @Published var status = "Sync stair workouts to log floors."
+    #endif
 
     func saveFloors(_ count: Int, for session: EverestExport.Session) async {
         var floors = UserDefaults.standard.dictionary(forKey: floorKey) as? [String: Int] ?? [:]
         floors[session.id] = count
         UserDefaults.standard.set(floors, forKey: floorKey)
+        #if OUTWRK_ADMIN
         await refresh()
+        #else
+        await refreshChallengeStairs()
+        #endif
     }
-#endif
+
+    func refreshChallengeStairs(requestAccess: Bool = false) async {
+        guard HKHealthStore.isHealthDataAvailable() else {
+            status = "Apple Health is unavailable on this device."
+            return
+        }
+        guard !stairsLoading else { return }
+        stairsLoading = true
+        defer { stairsLoading = false }
+        do {
+            if requestAccess {
+                try await store.requestAuthorization(toShare: [], read: [workoutType, heart, energy, flights])
+            }
+            let start = challengeCalendar.date(from: DateComponents(year: 2026, month: 8, day: 10))!
+            let sessions = try await workoutSessions(from: start, until: Date())
+            stairSessions = stairRecords(sessions)
+            #if !OUTWRK_ADMIN
+            status = stairSessions.isEmpty ? "No stair workouts were visible in Apple Health." : "Stair workouts synced."
+            #endif
+        } catch { status = error.localizedDescription }
+    }
 
     private let store = HKHealthStore()
     private let workoutType = HKObjectType.workoutType()
     private let heart = HKQuantityType(.heartRate)
     private let energy = HKQuantityType(.activeEnergyBurned)
-#if OUTWRK_ADMIN
     private let flights = HKQuantityType(.flightsClimbed)
+#if OUTWRK_ADMIN
     private let folderKey = "outworkExportFolder"
     private var observer: HKObserverQuery?
     private var exportAgain = false
@@ -612,14 +640,10 @@ private final class WorkoutExporter: ObservableObject {
         }
     }
 
-#if OUTWRK_ADMIN
-    private func summaries() async throws -> ([String: Day], EverestExport) {
-        let start = challengeCalendar.date(from: DateComponents(year: 2026, month: 8, day: 10))!
-        let sessions = try await workoutSessions(from: start, until: Date())
-        let days = dailySummaries(sessions)
+    private func stairRecords(_ sessions: [[HKWorkout]]) -> [EverestExport.Session] {
         let bpm = HKUnit.count().unitDivided(by: .minute())
         let floors = UserDefaults.standard.dictionary(forKey: floorKey) as? [String: Int] ?? [:]
-        let stairSessions = sessions.compactMap { group -> EverestExport.Session? in
+        return sessions.compactMap { group -> EverestExport.Session? in
             let type = group[0].workoutActivityType
             guard type == .stairClimbing || type == .stairs else { return nil }
             let ordered = group.sorted {
@@ -640,7 +664,13 @@ private final class WorkoutExporter: ObservableObject {
                                              $0.statistics(for: self.heart)?.averageQuantity()?.doubleValue(for: bpm)
                                          }.first)
         }
-        return (days, EverestExport(sessions: stairSessions))
+    }
+
+#if OUTWRK_ADMIN
+    private func summaries() async throws -> ([String: Day], EverestExport) {
+        let start = challengeCalendar.date(from: DateComponents(year: 2026, month: 8, day: 10))!
+        let sessions = try await workoutSessions(from: start, until: Date())
+        return (dailySummaries(sessions), EverestExport(sessions: stairRecords(sessions)))
     }
 
     private func write<T: Encodable>(_ payload: T, as filename: String) throws {
@@ -665,7 +695,8 @@ private final class WorkoutExporter: ObservableObject {
         }
         if let error = writeError { throw error }
         if let error = coordinationError { throw error }
-    }#endif
+    }
+#endif
 
 
 }
@@ -684,7 +715,6 @@ private let challengeCalendar: Calendar = {
     return calendar
 }()
 
-#if OUTWRK_ADMIN
 private struct SisyphusClimbArtwork: View {
     let progress: Double
     let portrait: UIImage?
@@ -977,6 +1007,7 @@ private struct SisyphusChallenge: View {
                 return
             }
             let now = Date()
+            await exporter.refreshChallengeStairs(requestAccess: enrolling)
             if !enrolling && !Self.isWeekday(now) {
                 status = "Scores resume on the next Pacific weekday."
                 return
@@ -1025,8 +1056,6 @@ private struct SisyphusChallenge: View {
         return data
     }
 }
-
-#endif
 
 private enum ChallengeError: LocalizedError {
     case healthUnavailable, feedUnavailable
