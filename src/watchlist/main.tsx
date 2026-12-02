@@ -3,11 +3,20 @@ import { createRoot } from "react-dom/client";
 import { releases, type Kind, type Plan, type Release } from "./releases";
 import MoviePlanner, { MovieDecision, type MovieChoice } from "./MoviePlanner";
 import WatchlistBackup from "./WatchlistBackup";
-import type { Entry } from "./backup";
+import { parseWatchedMovies, type Entry } from "./backup";
 import "./watchlist.css";
 
 const storageKey = "cloudrouzan.watchlist.v1";
 const decisionsKey = "cloudrouzan.movie-planner.v1";
+
+const watchedMoviesKey = "cloudrouzan.movie-planner.watched.v1";
+function readWatchedMovies() {
+  try {
+    return parseWatchedMovies(JSON.parse(localStorage.getItem(watchedMoviesKey) ?? "{}"));
+  } catch {
+    return {};
+  }
+}
 
 function readDecisions(): Record<string, MovieChoice> {
   try {
@@ -37,6 +46,7 @@ function App() {
   const [entries, setEntries] = useState(readEntries);
   const [view, setView] = useState<"Movie planner" | "TV trailers" | "My watchlist">("Movie planner");
   const [decisions, setDecisions] = useState(readDecisions);
+  const [watchedMovies, setWatchedMovies] = useState(readWatchedMovies);
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("");
   const [service, setService] = useState("");
@@ -55,11 +65,12 @@ function App() {
     try {
       localStorage.setItem(storageKey, JSON.stringify(entries));
       localStorage.setItem(decisionsKey, JSON.stringify(decisions));
+      localStorage.setItem(watchedMoviesKey, JSON.stringify(watchedMovies));
       setStorageError(false);
     } catch {
       setStorageError(true);
     }
-  }, [entries, decisions]);
+  }, [entries, decisions, watchedMovies]);
 
   useEffect(() => {
     if (editing || bulk) editorDialog.current?.showModal();
@@ -181,14 +192,16 @@ function App() {
 
       <main>
         <div className="backup-toolbar">
-          <WatchlistBackup current={{ version: 1, entries, decisions }} onRestore={(backup) => {
+          <WatchlistBackup current={{ version: 1, entries, decisions, watchedMovies }} onRestore={(backup) => {
             setEntries(backup.entries);
             setDecisions(backup.decisions);
+            setWatchedMovies(backup.watchedMovies ?? {});
           }} />
         </div>
         {storageError && <p role="alert">Browser storage is unavailable. Changes may be lost when you leave.</p>}
         <p className="feedback" role="status">{feedback}</p>
         {view === "Movie planner" ? <MoviePlanner today={today} dateLabel={dateLabel} decisions={decisions}
+          watchedMovies={watchedMovies} onToggleWatched={(id) => setWatchedMovies((previous) => ({ ...previous, [id]: !previous[id] }))}
           onChoose={chooseMovie} onTrailer={setTrailer} /> : view === "TV trailers" ? <>
           <section className="hero" aria-labelledby="watchlist-title">
             <img src={`https://i.ytimg.com/vi/${featured.trailer}/maxresdefault.jpg`} alt="" />

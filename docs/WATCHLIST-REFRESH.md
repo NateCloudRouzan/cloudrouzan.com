@@ -32,8 +32,8 @@ curated catalog covers other companies and manually verified releases.
 
 The snapshot retains prior entries when a source fails or omits them. A source
 can correct dates when it returns the title again. A previous omission alone
-does not establish cancellation. The app hides elapsed dates in the schedule
-while preserving browser-saved picks. Review unresolved cancellations against
+does not establish cancellation. The release schedule keeps elapsed dates under Past releases and preserves
+browser-saved picks. Review unresolved cancellations against
 the source when needed.
 
 For a local Universal refresh, run `node scripts/refresh-watchlist.mjs` from
