@@ -123,7 +123,7 @@ Records can credit the whole elapsed time with a label explaining the result.
 
 The Leaderboard tab supports a private invite code, one display name per group,
 and twelve all-time categories plus the current week and month calorie boards.
-Tap **Share all eligible results** to submit up to 25 ranked dates per all-time
+Tap **Sync & Share All Results** to refresh Apple Health and submit up to 25 ranked dates per all-time
 category at once, or **Share this category** to send just the selected result.
 The service keeps the best all-time entry per person per Pacific date and the
 latest score in the current calendar period. It shows the top 25 entries and

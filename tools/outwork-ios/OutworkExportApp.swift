@@ -35,7 +35,7 @@ struct OutworkExportApp: App {
                     .tag(Tab.records)
                 OutworkGroupBoard(
                     calorieStandingsRequest: calorieStandingsRequest,
-                    onJoin: syncAll, lastHealthSync: healthSync.lastSync, healthSyncInProgress: healthSync.running,
+                    syncHealthData: syncAll, lastHealthSync: healthSync.lastSync, healthSyncInProgress: healthSync.running,
                     running: {
                         if let cached = healthSync.cached.running { return cached }
                         return try await exporter.runningRecords()

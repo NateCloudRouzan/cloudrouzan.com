@@ -50,7 +50,7 @@ struct OutworkGroupBoard: View {
     static var hasSavedMembership: Bool { (try? BoardCredential.load()) != nil }
 
     let calorieStandingsRequest: Int
-    let onJoin: () async -> Void
+    let syncHealthData: () async -> Void
     let lastHealthSync: Date?
     let healthSyncInProgress: Bool
     let running: () async throws -> [RecordCategory: RunningRecord]
@@ -70,6 +70,7 @@ struct OutworkGroupBoard: View {
     @State private var editingPhoto = false
     @State private var confirmShare = false
     @State private var confirmBulkShare = false
+    @State private var sharingAll = false
     @State private var confirmLeave = false
     @State private var message: String?
     @State private var requestID = UUID()
@@ -88,6 +89,16 @@ struct OutworkGroupBoard: View {
                             .disabled(submitting || name.trimmingCharacters(in: .whitespaces).isEmpty || code.isEmpty)
                     }
                 } else {
+                    Section {
+                        Button { confirmBulkShare = true } label: {
+                            Label(bulkShareTitle, systemImage: "arrow.clockwise")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(submitting || healthSyncInProgress)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
+                    }
                     Section {
                         Button {
                             editingPhoto = true
@@ -119,8 +130,6 @@ struct OutworkGroupBoard: View {
                             }
                         }
                         .disabled(submitting)
-                        Button("Share all eligible results") { confirmBulkShare = true }
-                            .disabled(submitting || healthSyncInProgress)
                         Button("Share this category") { confirmShare = true }
                             .disabled(submitting || healthSyncInProgress)
                         if healthSyncInProgress { ProgressView("Syncing Health Data") }
@@ -173,7 +182,7 @@ struct OutworkGroupBoard: View {
                 if token != nil { await refresh() }
             }
             .onChange(of: lastHealthSync) { _, _ in
-                if token != nil { Task { await refresh() } }
+                if token != nil, !submitting { Task { await refresh() } }
             }
             .onChange(of: calorieStandingsRequest) { _, _ in
                 globalRecords = false
@@ -195,9 +204,9 @@ struct OutworkGroupBoard: View {
                      ? "All signed-in Outwrk users can see your display name, result, date, and source."
                      : "Group members can see your display name, result, date, and source.")
             }
-            .confirmationDialog(globalRecords ? "Share all eligible records with all users?" : "Share all eligible results with your group?",
+            .confirmationDialog(globalRecords ? "Sync and share all eligible records with all users?" : "Sync and share all eligible results with your group?",
                                 isPresented: $confirmBulkShare, titleVisibility: .visible) {
-                Button("Share all results") { Task { await shareAll() } }
+                Button("Sync & Share") { Task { await shareAll() } }
             } message: {
                 Text("Shares up to 25 dates per category, including qualifying pounds-lost records if enabled. Individual weigh-ins and evidence photos stay on your iPhone.")
             }
@@ -205,6 +214,11 @@ struct OutworkGroupBoard: View {
                 Button("Leave group", role: .destructive) { Task { await leave() } }
             }
         }
+    }
+
+    private var bulkShareTitle: String {
+        if healthSyncInProgress { return "Syncing Health Data…" }
+        return sharingAll ? "Sharing Results…" : "Sync & Share All Results"
     }
 
     private func resultDetail(_ row: BoardRow, category: BoardMetric) -> some View {
@@ -264,7 +278,7 @@ struct OutworkGroupBoard: View {
             try BoardCredential.save(joined.token)
             token = joined.token
             code = ""
-            async let sync: Void = onJoin()
+            async let sync: Void = syncHealthData()
             await refresh()
             await sync
         } catch { message = error.localizedDescription }
@@ -309,10 +323,20 @@ struct OutworkGroupBoard: View {
     @MainActor
     private func shareAll() async {
         guard !submitting else { return }
+        guard !healthSyncInProgress else {
+            message = "Health data is syncing. Try again when it finishes."
+            return
+        }
         let scope = globalRecords ? "all-users" : nil
         submitting = true
-        defer { submitting = false }
+        sharingAll = true
+        defer {
+            sharingAll = false
+            submitting = false
+        }
         message = nil
+        await syncHealthData()
+        guard !Task.isCancelled else { return }
         let saved = history()
         let manual = (try? ManualRunRecord.load()) ?? [:]
         let weight = weightLoss()
@@ -330,7 +354,7 @@ struct OutworkGroupBoard: View {
             if !totals.isEmpty { pending.append(ScorePayload(scores: totals, scope: nil, history: nil)) }
         }
         guard !pending.isEmpty else {
-            message = "Sync Health Data in Me vs Diesel to load your results before sharing."
+            message = "No eligible results to share. Check Outwrk’s Apple Health permissions if you expected results."
             return
         }
         var shared = 0
