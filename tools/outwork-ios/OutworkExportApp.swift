@@ -52,7 +52,7 @@ struct OutworkExportApp: App {
                 #if OUTWRK_ADMIN
                 exporter.observe()
                 #endif
-                if OutworkGroupBoard.hasSavedMembership || wasAutoRefreshing { await syncAll() }
+                if OutworkGroupBoard.hasSavedMembership || wasAutoRefreshing || healthSync.weightEnabled { await syncAll() }
             }
             #if OUTWRK_ADMIN
             .onChange(of: scenePhase) { phase in
@@ -1111,11 +1111,12 @@ private struct SisyphusChallenge: View {
 }
 
 private enum ChallengeError: LocalizedError {
-    case healthUnavailable, feedUnavailable, weightGroupRequired, weightShareFailed
+    case healthUnavailable, feedUnavailable, weightGroupRequired, weightShareFailed, weightResultUnavailable
 
     var errorDescription: String? {
         switch self {
         case .healthUnavailable: "Apple Health is unavailable on this device."
+        case .weightResultUnavailable: "Sync Apple Health to calculate pounds lost for the selected week."
         case .weightGroupRequired: "Join your private group in Leaderboard to share a comparison."
         case .weightShareFailed: "Could not share pounds lost. Use the Diesel display name in your group and try again."
         case .feedUnavailable: "Diesel’s published calories are temporarily unavailable."
@@ -1372,7 +1373,9 @@ private final class ChallengeScores: ObservableObject {
     private struct SharedWeightLoss: Codable { let pounds: Double? }
 
     func shareWeightLoss() async throws {
-        guard let pounds = localWeightLoss, let date = weightDate, date == endDate else { return }
+        guard let pounds = localWeightLoss, let date = weightDate, date == endDate else {
+            throw ChallengeError.weightResultUnavailable
+        }
         _ = try await weightComparison(date: date, pounds: pounds)
         if endDate == date { dieselWeightLoss = pounds }
     }
@@ -1558,13 +1561,20 @@ private final class HealthSync: ObservableObject {
         async let calorieResults = exporter.calorieRecords(requestAccess: false)
         async let cyclingResults = exporter.cyclingRecords()
         async let periods = exporter.currentPeriodCalories(until: Date())
-        var weightAuthorized = false
-        var weightAccessFailed = false
+        let weightAuthorized: Bool
+        let weightAccessFailed: Bool
         if weightEnabled {
             do {
                 try await exporter.authorizeWeightLoss()
                 weightAuthorized = weightEnabled
-            } catch { weightAccessFailed = true }
+                weightAccessFailed = false
+            } catch {
+                weightAuthorized = false
+                weightAccessFailed = true
+            }
+        } else {
+            weightAuthorized = false
+            weightAccessFailed = false
         }
         async let weightResults = weightAuthorized ? exporter.weightLossRecords() : [:]
         let comparisonUpdated = await comparison.compare(using: exporter, requestAccess: false, includeWeight: weightAuthorized)
