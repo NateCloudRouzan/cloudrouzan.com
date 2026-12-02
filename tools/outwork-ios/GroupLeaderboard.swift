@@ -44,6 +44,7 @@ private enum BoardMetric: Hashable, Identifiable {
 struct OutworkGroupBoard: View {
     static var hasSavedMembership: Bool { (try? BoardCredential.load()) != nil }
 
+    let calorieStandingsRequest: Int
     let onJoin: () async -> Void
     let lastHealthSync: Date?
     let healthSyncInProgress: Bool
@@ -52,6 +53,7 @@ struct OutworkGroupBoard: View {
     let weightLoss: () -> [WeightLossPeriod: WeightLossRecord]
     let periodCalories: (Date, Date) async throws -> (total: Double, missing: Int, count: Int)
 
+    @State private var globalRecords = false
     @State private var metric: BoardMetric = .week
     @State private var token: String?
     @State private var code = ""
@@ -89,9 +91,17 @@ struct OutworkGroupBoard: View {
                             }
                         }
                         .disabled(submitting)
+                        Picker("Who can see the standings", selection: $globalRecords) {
+                            Text("My Group").tag(false)
+                            Text("All Users").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .disabled(submitting)
                         Picker("Standings", selection: $metric) {
-                            Text("This Week").tag(BoardMetric.week)
-                            Text("This Month").tag(BoardMetric.month)
+                            if !globalRecords {
+                                Text("This Week").tag(BoardMetric.week)
+                                Text("This Month").tag(BoardMetric.month)
+                            }
                             Section("All-Time Records") {
                                 ForEach(BoardMetric.records) { item in Text(item.title).tag(item) }
                             }
@@ -153,14 +163,25 @@ struct OutworkGroupBoard: View {
             .onChange(of: lastHealthSync) { _, _ in
                 if token != nil { Task { await refresh() } }
             }
+            .onChange(of: calorieStandingsRequest) { _, _ in
+                globalRecords = false
+                metric = .week
+            }
+            .onChange(of: globalRecords) { _, enabled in
+                board = nil
+                if enabled && (metric == .week || metric == .month) { metric = .run(.mile) }
+                Task { await refresh() }
+            }
             .onChange(of: metric) { _, _ in
                 board = nil
                 Task { await refresh() }
             }
-            .confirmationDialog("Share this result with your group?", isPresented: $confirmShare, titleVisibility: .visible) {
+            .confirmationDialog(globalRecords ? "Share this result with all Outwrk users?" : "Share this result with your group?", isPresented: $confirmShare, titleVisibility: .visible) {
                 Button("Share result") { Task { await share() } }
             } message: {
-                Text("Group members can see your display name, result, date, and source.")
+                Text(globalRecords
+                     ? "All signed-in Outwrk users can see your display name, result, date, and source."
+                     : "Group members can see your display name, result, date, and source.")
             }
             .confirmationDialog("Remove your membership and shared scores?", isPresented: $confirmLeave, titleVisibility: .visible) {
                 Button("Leave group", role: .destructive) { Task { await leave() } }
@@ -191,14 +212,17 @@ struct OutworkGroupBoard: View {
     private func refresh() async {
         guard token != nil else { return }
         let requested = metric
+        let scope = globalRecords
         let id = UUID()
         requestID = id
         loading = true
         message = nil
         defer { if requestID == id { loading = false } }
         do {
-            let data = try await send("board", query: [URLQueryItem(name: "metric", value: requested.key)])
-            guard requestID == id, requested == metric else { return }
+            var query = [URLQueryItem(name: "metric", value: requested.key)]
+            if scope { query.append(URLQueryItem(name: "scope", value: "all-users")) }
+            let data = try await send("board", query: query)
+            guard requestID == id, requested == metric, globalRecords == scope else { return }
             board = try JSONDecoder().decode(GroupBoard.self, from: data)
         } catch {
             if requestID == id { message = error.localizedDescription }
@@ -209,12 +233,13 @@ struct OutworkGroupBoard: View {
     private func share() async {
         guard !submitting else { return }
         let selected = metric
+        let scope = globalRecords ? "all-users" : nil
         submitting = true
         defer { submitting = false }
         message = nil
         do {
             let score = try await score(for: selected)
-            _ = try await send("scores", method: "PUT", body: JSONEncoder().encode(ScorePayload(scores: [score])))
+            _ = try await send("scores", method: "PUT", body: JSONEncoder().encode(ScorePayload(scores: [score], scope: scope)))
             await refresh()
         } catch { message = error.localizedDescription }
     }
@@ -302,7 +327,10 @@ struct OutworkGroupBoard: View {
 private struct JoinGroup: Encodable { let name: String; let code: String }
 private struct JoinedGroup: Decodable { let token: String }
 private struct BoardFailure: Decodable { let error: String }
-private struct ScorePayload: Encodable { let scores: [BoardScore] }
+private struct ScorePayload: Encodable {
+    let scores: [BoardScore]
+    let scope: String?
+}
 private struct BoardScore: Encodable {
     let metric: String
     let value: Double

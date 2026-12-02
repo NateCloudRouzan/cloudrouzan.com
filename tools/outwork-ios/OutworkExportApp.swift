@@ -12,6 +12,7 @@ struct OutworkExportApp: App {
     private enum Tab { case comparison, records, leaderboard, challenges, export }
 
     @State private var selectedTab = Tab.comparison
+    @State private var calorieStandingsRequest = 0
     @StateObject private var exporter = WorkoutExporter()
     @StateObject private var healthSync = HealthSync()
     @StateObject private var comparison = ChallengeScores()
@@ -31,6 +32,7 @@ struct OutworkExportApp: App {
                     .tabItem { Label("Records", systemImage: "trophy") }
                     .tag(Tab.records)
                 OutworkGroupBoard(
+                    calorieStandingsRequest: calorieStandingsRequest,
                     onJoin: syncAll, lastHealthSync: healthSync.lastSync, healthSyncInProgress: healthSync.running,
                     running: {
                         if let cached = healthSync.cached.running { return cached }
@@ -49,23 +51,36 @@ struct OutworkExportApp: App {
                     .tabItem { Label("Leaderboard", systemImage: "list.number") }
                     .tag(Tab.leaderboard)
                 NavigationStack {
-                    List {
-                        Section("1 vs All") {
-                            NavigationLink("Sisyphus") { everestLog }
-                        }
-                        Section("1 vs 1") {
-                            NavigationLink("Round-Robin") { RoundRobinChallenge(exporter: exporter) }
-                        }
-                        Section("Teams of 2") {
-                            NavigationLink("Weak Link") { WeakLinkChallenge(exporter: exporter) }
-                        }
-                        Section("Winner Takes All") {
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
+                            NavigationLink {
+                                everestLog
+                            } label: {
+                                challengeTile("Sisyphus", format: "1 vs All", symbol: "mountain.2.fill",
+                                              color: .green, schedule: "Weekdays")
+                            }
+                            NavigationLink {
+                                RoundRobinChallenge(exporter: exporter)
+                            } label: {
+                                challengeTile("Round-Robin", format: "1 vs 1", symbol: "arrow.triangle.2.circlepath",
+                                              color: .blue, schedule: challengeWindow(.weekOfYear))
+                            }
+                            NavigationLink {
+                                WeakLinkChallenge(exporter: exporter)
+                            } label: {
+                                challengeTile("Weak Link", format: "Teams of 2", symbol: "link",
+                                              color: .orange, schedule: challengeWindow(.day))
+                            }
                             Button {
+                                calorieStandingsRequest += 1
                                 selectedTab = .leaderboard
                             } label: {
-                                Label("Weekly & Monthly Calories", systemImage: "list.number")
+                                challengeTile("Calorie Standings", format: "Winner Takes All", symbol: "trophy.fill",
+                                              color: .purple, schedule: "Weekly & monthly")
                             }
                         }
+                        .buttonStyle(.plain)
+                        .padding()
                     }
                     .navigationTitle("Challenges")
                 }
@@ -94,6 +109,34 @@ struct OutworkExportApp: App {
             }
             #endif
         }
+    }
+
+    private func challengeTile(_ title: String, format: String, symbol: String, color: Color, schedule: String) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Image(systemName: symbol)
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(color)
+                .accessibilityHidden(true)
+            Text(format).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text(title).font(.headline)
+            Text(schedule).font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, minHeight: 118, alignment: .topLeading)
+        .padding(14)
+        .background(color.opacity(0.11), in: RoundedRectangle(cornerRadius: 18))
+        .contentShape(RoundedRectangle(cornerRadius: 18))
+        .accessibilityElement(children: .combine)
+    }
+
+    private func challengeWindow(_ component: Calendar.Component) -> String {
+        var calendar = challengeCalendar
+        calendar.firstWeekday = 2
+        guard let interval = calendar.dateInterval(of: component, for: Date()),
+              let lastDay = calendar.date(byAdding: .day, value: -1, to: interval.end) else { return "" }
+        var format = Date.FormatStyle().month(.abbreviated).day()
+        format.timeZone = calendar.timeZone
+        let start = interval.start.formatted(format)
+        return component == .day ? start : start + " – " + lastDay.formatted(format)
     }
 
     private func syncAll() async {
