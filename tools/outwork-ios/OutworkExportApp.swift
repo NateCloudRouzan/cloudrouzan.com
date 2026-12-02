@@ -80,6 +80,12 @@ struct OutworkExportApp: App {
                                 challengeTile("Army vs Navy", format: "Team vs Team", symbol: "flag.2.crossed.fill",
                                               color: .red, schedule: challengeDates?.dates["army-navy"]?.label ?? "Dates to be set")
                             }
+                            NavigationLink {
+                                GroupWeightChallenge(exporter: exporter)
+                            } label: {
+                                challengeTile("Group Weight Goal", format: "Shared Goal", symbol: "target",
+                                              color: .teal, schedule: challengeDates?.dates["group-weight"]?.label ?? "Dates to be set")
+                            }
                             if let dates = challengeDates?.dates["calorie-standings"] {
                                 NavigationLink {
                                     CalorieEventView(exporter: exporter)
@@ -518,7 +524,7 @@ private final class WorkoutExporter: ObservableObject {
         return max(0, (difference * 10).rounded() / 10)
     }
 
-    func weeklyWeightLoss(from start: Date, until end: Date) async throws -> Double? {
+    func weightLoss(from start: Date, until end: Date) async throws -> Double? {
         let samples = try await weighIns(from: start, until: min(end, Date()))
         guard let first = samples.first, let last = samples.last else { return nil }
         return poundsLost(first, last)
@@ -1004,6 +1010,7 @@ private enum ChallengeAPI {
     struct DateRange: Codable {
         let start: String
         let end: String
+        let goal: Int?
 
         var label: String {
             "Starts " + Self.short(start) + " · Ends " + Self.short(end)
@@ -1062,6 +1069,7 @@ private struct ChallengeDateEditor: View {
     private enum Game: String, CaseIterable, Identifiable {
         case sisyphus, weakLink = "weak-link", roundRobin = "round-robin", calories = "calorie-standings"
         case armyNavy = "army-navy"
+        case groupWeight = "group-weight"
         var id: Self { self }
         var title: String {
             switch self {
@@ -1070,6 +1078,7 @@ private struct ChallengeDateEditor: View {
             case .roundRobin: "Round-Robin"
             case .calories: "Calorie Standings"
             case .armyNavy: "Army vs Navy"
+            case .groupWeight: "Group Weight Goal"
             }
         }
     }
@@ -1077,12 +1086,14 @@ private struct ChallengeDateEditor: View {
         let challenge: String
         let start: String
         let end: String
+        let goal: Int?
     }
 
     @Environment(\.dismiss) private var dismiss
     @State private var game = Game.sisyphus
     @State private var start = Date()
     @State private var end = Date()
+    @State private var goal = 50
     @State private var saving = false
     @State private var error: String?
 
@@ -1091,6 +1102,11 @@ private struct ChallengeDateEditor: View {
             Form {
                 Picker("Challenge", selection: $game) {
                     ForEach(Game.allCases) { Text($0.title).tag($0) }
+                }
+                if game == .groupWeight {
+                    Picker("Group goal", selection: $goal) {
+                        ForEach([50, 75, 100], id: \.self) { Text("\($0) lb").tag($0) }
+                    }
                 }
                 DatePicker("Start date", selection: $start, displayedComponents: .date)
                 DatePicker("End date", selection: $end, displayedComponents: .date)
@@ -1117,6 +1133,7 @@ private struct ChallengeDateEditor: View {
         start = dates.flatMap { ChallengeAPI.DateRange.parse($0.start) } ?? Date()
         end = dates.flatMap { ChallengeAPI.DateRange.parse($0.end) }
             ?? challengeCalendar.date(byAdding: .day, value: 6, to: start) ?? start
+        goal = dates?.goal ?? 50
     }
 
     private func save() async {
@@ -1124,11 +1141,119 @@ private struct ChallengeDateEditor: View {
         defer { saving = false }
         do {
             let update = Update(challenge: game.rawValue, start: ChallengeAPI.DateRange.key(start),
-                                end: ChallengeAPI.DateRange.key(end))
+                                end: ChallengeAPI.DateRange.key(end), goal: game == .groupWeight ? goal : nil)
             let _: ChallengeAPI.Saved = try await ChallengeAPI.request("challenge-dates", body: JSONEncoder().encode(update))
             await updated()
             dismiss()
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+private struct GroupWeightChallenge: View {
+    let exporter: WorkoutExporter
+
+    private struct Board: Decodable {
+        let dates: ChallengeAPI.DateRange?
+        let open: Bool
+        let pounds: Double?
+        let contributors: Int
+        let yours: Double?
+        let reached: String?
+    }
+
+    private struct Submission: Encodable {
+        let start: String
+        let end: String
+        let goal: Int
+        let pounds: Double
+    }
+
+    @State private var board: Board?
+    @State private var preview: Submission?
+    @State private var working = false
+    @State private var confirmShare = false
+    @State private var message: String?
+
+    var body: some View {
+        List {
+            if let board {
+                if let dates = board.dates, let goal = dates.goal {
+                    Section("Group progress") {
+                        Text(dates.label)
+                        LabeledContent("Goal", value: "\(goal) lb")
+                        if let pounds = board.pounds {
+                            ProgressView(value: min(pounds, Double(goal)), total: Double(goal)) {
+                                Text(WeightLossRecord.display(pounds) + " pooled")
+                            }
+                        } else {
+                            Text("The group total appears after two members share.")
+                        }
+                        LabeledContent("Contributors", value: board.contributors.formatted())
+                        if let reached = board.reached, let start = ChallengeAPI.DateRange.parse(dates.start),
+                           let finish = ChallengeAPI.DateRange.parse(reached),
+                           let days = leaderboardCalendar.dateComponents([.day], from: start, to: finish).day {
+                            Text("Goal first reached on day \(days + 1).").font(.headline)
+                        }
+                    }
+                    Section("Your contribution") {
+                        if let yours = board.yours {
+                            LabeledContent("Last shared", value: WeightLossRecord.display(yours))
+                        }
+                        if board.open {
+                            Button("Review my pounds lost") { Task { await prepare(dates, goal: goal) } }
+                                .disabled(working)
+                        } else {
+                            Text("Contributions are accepted during the scheduled dates.")
+                        }
+                    }
+                } else {
+                    Text("Your organizer can set a goal and dates under Challenges → Dates.")
+                }
+            }
+            if let message { Text(message) }
+            if working { ProgressView() }
+        }
+        .navigationTitle("Group Weight Goal")
+        .task { await refresh() }
+        .refreshable { await refresh() }
+        .confirmationDialog("Add your pounds lost to the group goal?", isPresented: $confirmShare, titleVisibility: .visible) {
+            if let preview {
+                Button("Share " + WeightLossRecord.display(preview.pounds)) { Task { await refresh(sharing: preview) } }
+            }
+        } message: {
+            Text("The group sees the pooled total and contribution count. This replaces your last contribution. Your individual weigh-ins stay in Apple Health.")
+        }
+    }
+
+    private func prepare(_ dates: ChallengeAPI.DateRange, goal: Int) async {
+        guard !working, let start = ChallengeAPI.DateRange.parse(dates.start),
+              let end = ChallengeAPI.DateRange.parse(dates.end),
+              let endExclusive = leaderboardCalendar.date(byAdding: .day, value: 1, to: end) else { return }
+        working = true
+        message = nil
+        defer { working = false }
+        do {
+            try await exporter.authorizeWeightLoss()
+            guard let pounds = try await exporter.weightLoss(from: start, until: endExclusive) else {
+                message = "Two Apple Health weigh-ins within the challenge dates are needed."
+                return
+            }
+            preview = Submission(start: dates.start, end: dates.end, goal: goal, pounds: pounds)
+            confirmShare = true
+        } catch { message = error.localizedDescription }
+    }
+
+    private func refresh(sharing: Submission? = nil) async {
+        guard !working else { return }
+        working = true
+        message = nil
+        defer { working = false }
+        do {
+            if let sharing {
+                let _: ChallengeAPI.Saved = try await ChallengeAPI.request("group-weight", body: JSONEncoder().encode(sharing))
+            }
+            board = try await ChallengeAPI.request("group-weight")
+        } catch { message = error.localizedDescription }
     }
 }
 
@@ -2148,7 +2273,7 @@ private final class ChallengeScores: ObservableObject {
         let id = UUID()
         weightRefreshID = id
         async let opponent = try? weightComparison(date: selected)
-        let local = try? await exporter.weeklyWeightLoss(from: start, until: end)
+        let local = try? await exporter.weightLoss(from: start, until: end)
         let shared = await opponent
         guard endDate == selected, weightRefreshID == id, !Task.isCancelled else { return }
         localWeightLoss = local
@@ -2169,7 +2294,7 @@ private final class ChallengeScores: ObservableObject {
         let start = challengeCalendar.date(byAdding: .day, value: -6, to: today)!
         do {
             let membership = try BoardCredential.load()
-            guard let pounds = try await exporter.weeklyWeightLoss(from: start, until: now) else {
+            guard let pounds = try await exporter.weightLoss(from: start, until: now) else {
                 automaticWeightShareStatus = "Two weigh-ins in the last seven days are needed to share a result."
                 return
             }

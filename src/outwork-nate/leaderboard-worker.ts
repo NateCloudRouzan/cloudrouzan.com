@@ -87,8 +87,9 @@ function scoreFrom(raw: unknown, current: ReturnType<typeof periods>): Score {
   return { metric, value: Math.round(value * 100) / 100, achieved, source };
 }
 
-const challenges = new Set(["sisyphus", "weak-link", "round-robin", "calorie-standings", "army-navy"]);
-type ChallengeDates = { start: string; end: string };
+const challenges = new Set(["sisyphus", "weak-link", "round-robin", "calorie-standings", "army-navy", "group-weight"]);
+type ChallengeDates = { start: string; end: string; goal?: number };
+const weightGoals = new Set([50, 75, 100]);
 
 function validDay(value: unknown): value is string {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
@@ -105,11 +106,15 @@ function insideChallenge(day: string, dates: ChallengeDates | null) {
   return !dates || (dates.start <= day && day <= dates.end);
 }
 
-function challengeDates(db: LeaderboardDatabase, group: string, challenge: string) {
-  return db.prepare(`SELECT s.achieved AS start, s.source AS end FROM outwork_scores s
+async function challengeDates(db: LeaderboardDatabase, group: string, challenge: string) {
+  const row = await db.prepare(`SELECT s.achieved AS start, s.source AS end, s.value AS goal FROM outwork_scores s
     JOIN outwork_members m ON m.id = s.member_id
     WHERE m.group_id = ? AND s.metric = ? AND s.period = 'schedule' LIMIT 1`)
-    .bind(group, "challenge-dates:" + challenge).first<ChallengeDates>();
+    .bind(group, "challenge-dates:" + challenge).first<{ start: string; end: string; goal: number }>();
+  if (!row) return null;
+  const dates: ChallengeDates = { start: row.start, end: row.end };
+  if (challenge === "group-weight") dates.goal = row.goal;
+  return dates;
 }
 
 export async function outworkLeaderboard(request: Request, url: URL, db?: LeaderboardDatabase): Promise<Response> {
@@ -176,21 +181,77 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       if (request.method === "PUT") {
         if (!owner) return reply({ error: "Only your group’s organizer can set challenge dates." }, 403);
         const payload = await readPayload(request).catch(() => null);
-        const { challenge, start, end } = payload ?? {};
+        const { challenge, start, end, goal } = payload ?? {};
         if (typeof challenge !== "string" || !challenges.has(challenge) ||
-            !validDay(start) || !validDay(end) || end < start) {
+            !validDay(start) || !validDay(end) || end < start ||
+            (challenge === "group-weight" && (typeof goal !== "number" || !weightGoals.has(goal)))) {
           return reply({ error: "Enter a valid start and end date." }, 400);
         }
         await db.prepare(`INSERT INTO outwork_scores (member_id, metric, period, value, achieved, source, updated)
-          VALUES (?, ?, 'schedule', 1, ?, ?, ?) ON CONFLICT (member_id, metric, period) DO UPDATE SET
-          achieved = excluded.achieved, source = excluded.source, updated = excluded.updated`)
-          .bind(member.id, "challenge-dates:" + challenge, start, end, new Date().toISOString()).run();
+          VALUES (?, ?, 'schedule', ?, ?, ?, ?) ON CONFLICT (member_id, metric, period) DO UPDATE SET
+          value = excluded.value, achieved = excluded.achieved, source = excluded.source, updated = excluded.updated`)
+          .bind(member.id, "challenge-dates:" + challenge, challenge === "group-weight" && typeof goal === "number" ? goal : 1,
+                start, end, new Date().toISOString()).run();
         return reply({ saved: true });
       }
       const entries = await Promise.all([...challenges].map(async (challenge) =>
         [challenge, await challengeDates(db, member.group_id, challenge)] as const));
       return reply({ canEdit: !!owner, today: current.today,
         dates: Object.fromEntries(entries.filter(([, dates]) => dates !== null)) });
+    }
+
+    if (route === "group-weight" && (request.method === "GET" || request.method === "PUT")) {
+      const dates = await challengeDates(db, member.group_id, "group-weight");
+      if (!dates?.goal) return reply({ dates: null, open: false, pounds: null, contributors: 0, yours: null, reached: null });
+      const goal = dates.goal;
+      const eventKey = dates.start + "/" + dates.end + "/" + goal;
+      const open = insideChallenge(current.today, dates);
+      if (request.method === "PUT") {
+        const payload = await readPayload(request).catch(() => null);
+        const pounds = payload?.pounds;
+        const fields = new Set(["start", "end", "goal", "pounds"]);
+        if (!open || !payload || Object.keys(payload).some((key) => !fields.has(key)) ||
+            payload.start !== dates.start || payload.end !== dates.end || payload.goal !== goal ||
+            typeof pounds !== "number" || !Number.isFinite(pounds) || pounds < 0 || pounds > 1_000) {
+          return reply({ error: "The challenge must be open and your pounds-lost total valid." }, 400);
+        }
+        const updated = new Date().toISOString();
+        await db.batch([
+          db.prepare(`INSERT INTO outwork_scores (member_id, metric, period, value, achieved, source, updated)
+            VALUES (?, 'group-weight-pounds', ?, ?, ?, 'health', ?)
+            ON CONFLICT (member_id, metric, period) DO UPDATE SET
+            value = excluded.value, achieved = excluded.achieved, updated = excluded.updated`)
+            .bind(member.id, eventKey, Math.round(pounds * 10) / 10 + 1, current.today, updated),
+          db.prepare(`INSERT OR IGNORE INTO outwork_scores (member_id, metric, period, value, achieved, source, updated)
+            SELECT schedule.member_id, 'group-weight-goal-reached', ?, 1, ?, 'health', ?
+            FROM outwork_scores schedule JOIN outwork_members owner ON owner.id = schedule.member_id
+            WHERE owner.group_id = ? AND schedule.metric = 'challenge-dates:group-weight' AND schedule.period = 'schedule'
+              AND schedule.achieved = ? AND schedule.source = ? AND schedule.value = ?
+              AND EXISTS (
+                SELECT count(*) FROM outwork_scores s JOIN outwork_members m ON m.id = s.member_id
+                WHERE m.group_id = ? AND s.metric = 'group-weight-pounds' AND s.period = ?
+                HAVING count(*) >= 2 AND round(sum(s.value - 1), 1) >= ?
+              )`)
+            .bind(eventKey, current.today, updated, member.group_id, dates.start, dates.end, goal,
+                  member.group_id, eventKey, goal),
+        ]);
+        return reply({ saved: true });
+      }
+
+      const totals = await db.prepare(`SELECT
+          count(*) AS contributors,
+          CASE WHEN count(*) >= 2 THEN round(sum(s.value - 1), 1) END AS pounds,
+          max(CASE WHEN s.member_id = ? THEN round(s.value - 1, 1) END) AS yours
+        FROM outwork_scores s JOIN outwork_members m ON m.id = s.member_id
+        WHERE m.group_id = ? AND s.metric = 'group-weight-pounds' AND s.period = ?`)
+        .bind(member.id, member.group_id, eventKey)
+        .first<{ contributors: number; pounds: number | null; yours: number | null }>();
+      const reached = await db.prepare(`SELECT s.achieved AS date FROM outwork_scores s
+        JOIN outwork_members m ON m.id = s.member_id
+        WHERE m.group_id = ? AND s.metric = 'group-weight-goal-reached' AND s.period = ? LIMIT 1`)
+        .bind(member.group_id, eventKey).first<{ date: string }>();
+      return reply({ dates, open, pounds: totals?.pounds ?? null, contributors: totals?.contributors ?? 0,
+        yours: totals?.yours ?? null, reached: reached?.date ?? null });
     }
 
     if (route === "army-navy" && (request.method === "GET" || request.method === "PUT")) {
