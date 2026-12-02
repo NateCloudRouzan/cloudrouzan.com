@@ -13,8 +13,11 @@ private enum BoardMetric: Hashable, Identifiable {
 
     static let records = RecordCategory.allCases.map(Self.run) + CaloriePeriod.allCases.map(Self.calorie)
     var title: String {
-        if case .weightLoss(let period) = self { return period.title }
-        return key
+        switch self {
+        case .calorie(.hour): "Calories in an Hour"
+        case .weightLoss(let period): period.title
+        default: key
+        }
     }
 
     var id: Self { self }
