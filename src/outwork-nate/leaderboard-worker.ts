@@ -12,8 +12,9 @@ export type LeaderboardDatabase = {
 export const leaderboardPrefix = "/api/outwork/";
 const fastest = new Set(["1K", "Mile", "5K", "10K", "Half Marathon", "Marathon"]);
 const periodic = new Set(["week-calories", "month-calories"]);
+const weightLoss = new Set(["weight-loss-week", "weight-loss-month", "weight-loss-quarter"]);
 const metrics = new Set([
-  ...fastest, ...periodic, "Farthest Run", "Longest Run",
+  ...fastest, ...periodic, ...weightLoss, "Farthest Run", "Longest Run",
   "Most in an hour", "Most in a day", "Most in a week", "Most in a month",
 ]);
 const sources = new Set(["health", "gps", "screenshot", "whole-run"]);
@@ -80,6 +81,8 @@ function scoreFrom(raw: unknown, current: ReturnType<typeof periods>): Score {
       || !Number.isFinite(Date.parse(achieved)) || new Date(achieved).toISOString().slice(0, 10) !== achieved
       || achieved < "1900-01-01" || achieved > current.today
       || typeof source !== "string" || !sources.has(source)) throw new Error();
+  if (weightLoss.has(metric) && (source !== "health" || value > 1_000
+      || Object.keys(raw).some((key) => !["metric", "value", "achieved", "source"].includes(key)))) throw new Error();
   if (periodic.has(metric) && (source !== "health" || achieved !== periodFor(metric, current))) throw new Error();
   return { metric, value: Math.round(value * 100) / 100, achieved, source };
 }
@@ -139,6 +142,37 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
     }
 
     const current = periods();
+    if (route === "diesel-weight-loss" && (request.method === "GET" || request.method === "PUT")) {
+      const date = url.searchParams.get("date") ?? "";
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||
+          new Date(date).toISOString().slice(0, 10) !== date || date < "1900-01-01" || date > current.today) {
+        return reply({ error: "Invalid week ending date." }, 400);
+      }
+      const diesel = await db.prepare("SELECT id FROM outwork_members WHERE group_id = ? AND name = ? COLLATE NOCASE")
+        .bind(member.group_id, "Diesel").first<{ id: string }>();
+      if (request.method === "PUT") {
+        if (diesel?.id !== member.id) return reply({ error: "Only Diesel can share this comparison." }, 403);
+        const payload = await readPayload(request).catch(() => null);
+        const pounds = payload?.pounds;
+        if (!payload || Object.keys(payload).length !== 1 || typeof pounds !== "number" ||
+            !Number.isFinite(pounds) || pounds < 0 || pounds > 1_000) {
+          return reply({ error: "Invalid pounds lost." }, 400);
+        }
+        const rounded = Math.round(pounds * 10) / 10;
+        // The score table requires positive values. Store zero loss as one.
+        await db.prepare(`INSERT INTO outwork_scores (member_id, metric, period, value, achieved, source, updated)
+          VALUES (?, 'diesel-weight-loss', ?, ?, ?, 'health', ?)
+          ON CONFLICT (member_id, metric, period) DO UPDATE SET value = excluded.value, updated = excluded.updated`)
+          .bind(member.id, date, rounded + 1, date, new Date().toISOString()).run();
+        return reply({ pounds: rounded });
+      }
+      if (!diesel) return reply({ pounds: null });
+      const shared = await db.prepare(`SELECT value FROM outwork_scores
+        WHERE member_id = ? AND metric = 'diesel-weight-loss' AND period = ?`)
+        .bind(diesel.id, date).first<{ value: number }>();
+      return reply({ pounds: shared ? Math.round((shared.value - 1) * 10) / 10 : null });
+    }
+
     if (route === "sisyphus" && request.method === "PUT") {
       const payload = await readPayload(request).catch(() => null);
       const days = payload?.days;

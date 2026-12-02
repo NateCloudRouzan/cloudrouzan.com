@@ -156,6 +156,31 @@ private enum RecordStorage {
     }
 }
 
+enum WeightLossPeriod: String, CaseIterable, Codable, Identifiable {
+    case week, month, quarter
+
+    var id: Self { self }
+    var title: String { "Most lost in a " + rawValue }
+    var key: String { "weight-loss-" + rawValue }
+
+    func interval(for date: Date, in calendar: Calendar) -> DateInterval? {
+        switch self {
+        case .week: calendar.dateInterval(of: .weekOfYear, for: date)
+        case .month: calendar.dateInterval(of: .month, for: date)
+        case .quarter: calendar.dateInterval(of: .quarter, for: date)
+        }
+    }
+}
+
+struct WeightLossRecord: Codable {
+    let pounds: Double
+    let start: Date
+
+    static func display(_ pounds: Double) -> String {
+        pounds.formatted(.number.precision(.fractionLength(0...1))) + " lb"
+    }
+}
+
 enum WorkoutEnvironment: String, Codable, CaseIterable, Identifiable {
     case all = "All"
     case indoor = "Indoor"
@@ -194,6 +219,7 @@ struct CachedHealthRecords: Codable {
     var calories: [CaloriePeriod: CalorieRecord]?
     var cycling: [CyclingMetric: CyclingRecord]?
 
+    var weightLoss: [WeightLossPeriod: WeightLossRecord]?
     var runningByEnvironment: [WorkoutEnvironment: [RecordCategory: RunningRecord]]?
     var cyclingByEnvironment: [WorkoutEnvironment: [CyclingMetric: CyclingRecord]]?
 
@@ -208,6 +234,7 @@ struct CachedHealthRecords: Codable {
 
 struct RunningRecordsView: View {
     let cached: CachedHealthRecords
+    let weightEnabled: Bool
     let syncMessage: String?
     @State private var manualStoreReady = false
     @State private var manualRecords: [String: ManualRunRecord] = [:]
@@ -281,6 +308,21 @@ struct RunningRecordsView: View {
                             }
                         } else {
                             recordLine(period.rawValue, date: nil, result: nil)
+                        }
+                    }
+                }
+                if weightEnabled {
+                    Section("Weight Lost") {
+                        ForEach(WeightLossPeriod.allCases) { period in
+                            let record = cached.weightLoss?[period]
+                            let result = record.map { WeightLossRecord.display($0.pounds) }
+                            NavigationLink {
+                                detail(title: period.title, date: record?.start, result: result, source: "Apple Health",
+                                       method: "First and last weigh-ins within a calendar period in Pacific time. Weeks start Monday.")
+                                { EmptyView() }
+                            } label: {
+                                recordLine(period.title, date: record?.start, result: result, pacific: true)
+                            }
                         }
                     }
                 }
