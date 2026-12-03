@@ -9,10 +9,11 @@ import UniformTypeIdentifiers
 
 @main
 struct OutworkExportApp: App {
-    private enum Tab { case comparison, records, leaderboard, challenges, export }
+    private enum Tab { case comparison, records, leaderboard, groupRecords, challenges }
 
     @State private var selectedTab = Tab.comparison
     @State private var calorieStandingsRequest = 0
+    @State private var groupToken = try? BoardCredential.load()
     @State private var challengeDates: ChallengeAPI.Schedule?
     @State private var editingChallengeDates = false
     @StateObject private var exporter = WorkoutExporter()
@@ -23,6 +24,7 @@ struct OutworkExportApp: App {
     #if OUTWRK_ADMIN
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("autoShareDieselWeightLoss") private var autoShareWeightLoss = false
+    @State private var showingExport = false
     #endif
 
     var body: some Scene {
@@ -34,26 +36,12 @@ struct OutworkExportApp: App {
                 RunningRecordsView(cached: healthSync.cached, weightEnabled: healthSync.weightEnabled, syncMessage: healthSync.message)
                     .tabItem { Label("Records", systemImage: "trophy") }
                     .tag(Tab.records)
-                OutworkGroupBoard(
-                    calorieStandingsRequest: calorieStandingsRequest,
-                    syncHealthData: syncAll, lastHealthSync: healthSync.lastSync, healthSyncInProgress: healthSync.running,
-                    running: {
-                        if let cached = healthSync.cached.running { return cached }
-                        return try await exporter.runningRecords()
-                    },
-                    calories: {
-                        if let cached = healthSync.cached.calories { return cached }
-                        return try await exporter.calorieRecords()
-                    },
-                    history: { healthSync.cached },
-                    weightLoss: { healthSync.weightEnabled ? healthSync.cached.weightLoss ?? [:] : [:] },
-                    periodCalories: { start, end in
-                        if let score = healthSync.recentScore(from: start) { return score }
-                        return try await exporter.challengeCalories(from: start, until: end)
-                    }
-                )
+                recordsBoard(global: true)
                     .tabItem { Label("Leaderboard", systemImage: "list.number") }
                     .tag(Tab.leaderboard)
+                recordsBoard(global: false)
+                    .tabItem { Label("Group Records", systemImage: "person.2") }
+                    .tag(Tab.groupRecords)
                 NavigationStack {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
@@ -94,7 +82,23 @@ struct OutworkExportApp: App {
                         .padding()
                     }
                     .navigationTitle("Challenges")
-                    .task { await refreshChallengeDates() }
+                    #if OUTWRK_ADMIN
+                    .toolbar {
+                        Button("Export", systemImage: "square.and.arrow.up") { showingExport = true }
+                    }
+                    .sheet(isPresented: $showingExport) {
+                        NavigationStack {
+                            exportForm
+                                .navigationTitle("Export")
+                                .toolbar {
+                                    ToolbarItem(placement: .confirmationAction) {
+                                        Button("Done") { showingExport = false }
+                                    }
+                                }
+                        }
+                    }
+                    #endif
+                    .task(id: groupToken) { await refreshChallengeDates() }
                     .refreshable { await refreshChallengeDates() }
                     .onChange(of: selectedTab) { _, tab in
                         if tab == .challenges { Task { await refreshChallengeDates() } }
@@ -105,11 +109,6 @@ struct OutworkExportApp: App {
                 }
                 .tabItem { Label("Challenges", systemImage: "flag.checkered") }
                 .tag(Tab.challenges)
-                #if OUTWRK_ADMIN
-                exportForm
-                    .tabItem { Label("Export", systemImage: "square.and.arrow.up") }
-                    .tag(Tab.export)
-                #endif
             }
             .task {
                 #if OUTWRK_ADMIN
@@ -130,12 +129,36 @@ struct OutworkExportApp: App {
         }
     }
 
+    private func recordsBoard(global: Bool) -> some View {
+        OutworkGroupBoard(
+            globalRecords: global, token: $groupToken,
+            calorieStandingsRequest: global ? 0 : calorieStandingsRequest,
+            syncHealthData: syncAll, lastHealthSync: healthSync.lastSync, healthSyncInProgress: healthSync.running,
+            running: {
+                if let cached = healthSync.cached.running { return cached }
+                return try await exporter.runningRecords()
+            },
+            calories: {
+                if let cached = healthSync.cached.calories { return cached }
+                return try await exporter.calorieRecords()
+            },
+            history: { healthSync.cached },
+            weightLoss: { healthSync.weightEnabled ? healthSync.cached.weightLoss ?? [:] : [:] },
+            periodCalories: { start, end in
+                if let score = healthSync.recentScore(from: start) { return score }
+                return try await exporter.challengeCalories(from: start, until: end)
+            }
+        )
+    }
+
     private func refreshChallengeDates() async {
         guard OutworkGroupBoard.hasSavedMembership else {
             challengeDates = nil
             return
         }
-        if let refreshed: ChallengeAPI.Schedule = try? await ChallengeAPI.request("challenge-dates") {
+        let token = groupToken
+        if let refreshed: ChallengeAPI.Schedule = try? await ChallengeAPI.request("challenge-dates"),
+           !Task.isCancelled, token == groupToken {
             challengeDates = refreshed
         }
     }
@@ -168,7 +191,7 @@ struct OutworkExportApp: App {
         if game == .calories && dates == nil {
             Button {
                 calorieStandingsRequest += 1
-                selectedTab = .leaderboard
+                selectedTab = .groupRecords
             } label: {
                 challengeTile(game, dates: dates, stage: stage)
             }
