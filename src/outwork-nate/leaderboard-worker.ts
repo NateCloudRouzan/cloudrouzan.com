@@ -90,7 +90,7 @@ function scoreFrom(raw: unknown, current: ReturnType<typeof periods>): Score {
 const challenges = new Set(["sisyphus", "weak-link", "round-robin", "calorie-standings", "army-navy", "group-weight", "cardio-points"]);
 type ChallengeDates = {
   start: string; end: string; goal?: number; balanceByCalories?: boolean;
-  climber?: { id: string; name: string }; isClimber?: boolean; cardioFormat?: string;
+  climber?: { id: string; name: string }; isClimber?: boolean; cardioFormat?: string; archivedOn?: string;
 };
 const cardioFormats = ["individual", "teams", "partners"];
 const weightGoals = new Set([50, 75, 100]);
@@ -106,12 +106,17 @@ function addDays(day: string, count: number) {
   return value.toISOString().slice(0, 10);
 }
 
+function lastChallengeDay(dates: ChallengeDates) {
+  return dates.archivedOn && dates.archivedOn < dates.end ? dates.archivedOn : dates.end;
+}
+
 function insideChallenge(day: string, dates: ChallengeDates | null) {
-  return !dates || (dates.start <= day && day <= dates.end);
+  return !dates || (!dates.archivedOn && dates.start <= day && day <= dates.end);
 }
 
 function challengePhase(today: string, dates: ChallengeDates | null) {
   if (!dates) return "available";
+  if (dates.archivedOn) return "completed";
   if (today < dates.start) return "proposed";
   return today <= dates.end ? "in-progress" : "completed";
 }
@@ -144,6 +149,11 @@ async function challengeDates(db: LeaderboardDatabase, group: string, challenge:
   if (challenge === "group-weight") dates.goal = row.goal;
   if (challenge === "cardio-points") dates.cardioFormat = cardioFormats[row.goal - 1] ?? "individual";
   if (challenge === "army-navy" && row.goal === 2) dates.balanceByCalories = true;
+  const archive = await db.prepare(`SELECT s.achieved AS day FROM outwork_scores s
+    JOIN outwork_members m ON m.id = s.member_id WHERE m.group_id = ? AND s.metric = ? AND s.period = ?
+    ORDER BY s.achieved LIMIT 1`)
+    .bind(group, "challenge-archive:" + challenge, challengeKey(dates)).first<{ day: string }>();
+  if (archive) dates.archivedOn = archive.day;
   if (challenge === "sisyphus") {
     const climber = await db.prepare(`SELECT selected.id, selected.name
       FROM outwork_scores role JOIN outwork_members owner ON owner.id = role.member_id
@@ -223,7 +233,22 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       if (request.method === "PUT") {
         if (!owner) return reply({ error: "Only your group’s organizer can set challenge dates." }, 403);
         const payload = await readPayload(request).catch(() => null);
-        const { challenge, start, end, goal, climber, balanceByCalories, cardioFormat } = payload ?? {};
+        const { action, challenge, start, end, goal, climber, balanceByCalories, cardioFormat } = payload ?? {};
+        if (action === "archive") {
+          if (typeof challenge !== "string" || !challenges.has(challenge)) {
+            return reply({ error: "Choose a valid challenge." }, 400);
+          }
+          const dates = await challengeDates(db, member.group_id, challenge);
+          if (!dates || start !== dates.start || end !== dates.end || goal !== dates.goal || cardioFormat !== dates.cardioFormat) {
+            return reply({ error: "The challenge changed. Refresh and try again." }, 409);
+          }
+          if (!dates.archivedOn) {
+            await db.prepare(`INSERT OR IGNORE INTO outwork_scores (member_id, metric, period, value, achieved, source, updated)
+              VALUES (?, ?, ?, 1, ?, 'health', ?)`)
+              .bind(member.id, "challenge-archive:" + challenge, challengeKey(dates), current.today, new Date().toISOString()).run();
+          }
+          return reply({ saved: true });
+        }
         if (typeof challenge !== "string" || !challenges.has(challenge) ||
             !validDay(start) || !validDay(end) || end < start ||
             (challenge === "group-weight" && (typeof goal !== "number" || !weightGoals.has(goal)))) {
@@ -242,6 +267,9 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
           }
         }
         const previous = await challengeDates(db, member.group_id, challenge);
+        if (previous?.archivedOn && previous.start === start && previous.end === end) {
+          return reply({ error: "Choose new dates for a new challenge." }, 409);
+        }
         if (challenge === "cardio-points" &&
             (previous?.start !== start || previous.end !== end || previous.cardioFormat !== cardioFormat) &&
             start <= current.today) {
@@ -335,7 +363,7 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       const key = challengeKey(dates);
       const open = insideChallenge(current.today, dates);
 
-      if (current.today >= dates.start) {
+      if (!dates.archivedOn && current.today >= dates.start) {
         // The first request after the start freezes the draw without reshuffling after a retry.
         await db.prepare(`WITH field AS MATERIALIZED (
           SELECT e.member_id, row_number() OVER (ORDER BY random()) AS position, count(*) OVER () AS field_size
@@ -452,8 +480,8 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       if (!dates) return reply({ dates: null, open: false, canJoin: false, team: null, teams: [] });
       const eventKey = dates.start + "/" + dates.end;
       const open = insideChallenge(current.today, dates);
-      const canJoin = current.today <= dates.end && !dates.balanceByCalories;
-      if (dates.balanceByCalories && current.today >= dates.start) {
+      const canJoin = !dates.archivedOn && current.today <= dates.end && !dates.balanceByCalories;
+      if (!dates.archivedOn && dates.balanceByCalories && current.today >= dates.start) {
         // Freeze the sorted roster on first access after the event begins.
         await db.prepare(`WITH seeded AS MATERIALIZED (
           SELECT e.member_id, row_number() OVER (ORDER BY e.value DESC, e.member_id) AS seed
@@ -544,15 +572,15 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
     if (route === "round-robin") {
       const nextWeek = addDays(current.week, 7);
       const dates = await challengeDates(db, member.group_id, "round-robin");
-      const canEnter = !dates || (nextWeek <= dates.end && addDays(nextWeek, 6) >= dates.start);
+      const canEnter = !dates || (!dates.archivedOn && nextWeek <= dates.end && addDays(nextWeek, 6) >= dates.start);
       const phase = challengePhase(current.today, dates);
       const finalWeek = dates && phase === "completed"
-        ? addDays(dates.end, -((new Date(dates.end + "T00:00:00Z").getUTCDay() + 6) % 7))
+        ? addDays(lastChallengeDay(dates), -((new Date(lastChallengeDay(dates) + "T00:00:00Z").getUTCDay() + 6) % 7))
         : current.week;
       const scoreStart = dates && dates.start > finalWeek ? dates.start : finalWeek;
       if (request.method === "PUT") {
         const payload = await readPayload(request).catch(() => null);
-        if (payload?.week !== nextWeek || typeof payload.join !== "boolean") {
+        if (dates?.archivedOn || payload?.week !== nextWeek || typeof payload.join !== "boolean") {
           return reply({ error: "Refresh to get the next signup week." }, 400);
         }
         if (payload.join && !canEnter) return reply({ error: "Next week falls outside the challenge dates." }, 400);
@@ -659,7 +687,7 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
 
     if (route === "weak-link" && request.method === "GET") {
       const dates = await challengeDates(db, member.group_id, "weak-link");
-      const finalDay = dates && challengePhase(current.today, dates) === "completed" ? dates.end : current.today;
+      const finalDay = dates && challengePhase(current.today, dates) === "completed" ? lastChallengeDay(dates) : current.today;
       const result = await db.prepare(`WITH members AS (
         SELECT m.id, m.name, p.achieved AS partner, c.value AS calories
         FROM outwork_members m
@@ -722,6 +750,7 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       if (!Array.isArray(days) || days.length > 14) return reply({ error: "Invalid challenge days." }, 400);
       const today = Date.parse(current.today);
       const dates = await challengeDates(db, member.group_id, "sisyphus");
+      if (dates?.archivedOn) return reply({ error: "This challenge is archived." }, 409);
       const seen = new Set<string>();
       const statements: Statement[] = [];
       for (const day of days) {
@@ -764,7 +793,7 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       )
       SELECT max(date) AS lastLoss, json_group_array(json_object('date', date, 'challenger', challenger)) AS entries
       FROM (SELECT date, challenger FROM losses WHERE challenger IS NOT NULL ORDER BY date DESC)`)
-        .bind(member.group_id, dates?.climber?.id ?? member.id, current.today, dates?.start ?? "1900-01-01", dates?.end ?? current.today).first<{ lastLoss: string | null; entries: string }>();
+        .bind(member.group_id, dates?.climber?.id ?? member.id, current.today, dates?.start ?? "1900-01-01", dates ? lastChallengeDay(dates) : current.today).first<{ lastLoss: string | null; entries: string }>();
       return reply({ lastLoss: result?.lastLoss ?? null, restarts: JSON.parse(result?.entries ?? "[]") });
     }
 

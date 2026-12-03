@@ -515,3 +515,34 @@ test("Cardio Points supports each format, freezes its draw, and ranks the latest
     for (const [index, token] of players.entries()) assert.equal((await read(token)).team, rosters[index].team);
   }
 });
+
+test("only the group organizer can archive an event, preserving its scores and closing updates", async ({ mock }) => {
+  mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-07T20:00:00Z") });
+  const { endpoint, join, grantOrganizer, otherCode } = fixture();
+  const owner = await join("Organizer");
+  const member = await join("Member");
+  const outsider = await join("Other Organizer", otherCode);
+  grantOrganizer(owner);
+  grantOrganizer(outsider);
+  const dates = { challenge: "calorie-standings", start: "2026-12-07", end: "2026-12-09" };
+  const schedule = (token, data) => endpoint("challenge-dates", { method: "PUT", token, data });
+  const score = (calories) => endpoint("calorie-event", { method: "PUT", token: member,
+    data: { start: dates.start, end: dates.end, calories } });
+  const archive = { ...dates, action: "archive" };
+  assert.equal((await schedule(owner, dates)).status, 200);
+  assert.equal((await score(300)).status, 200);
+  assert.equal((await schedule(member, archive)).status, 403);
+  assert.equal((await schedule(outsider, archive)).status, 409);
+  assert.equal((await schedule(owner, { ...archive, end: "2026-12-10" })).status, 409);
+  assert.equal((await schedule(owner, archive)).status, 200);
+  assert.equal((await schedule(owner, archive)).status, 200);
+  assert.equal((await score(500)).status, 400);
+  const saved = (await endpoint("challenge-dates", { token: member })).body;
+  assert.equal(saved.dates["calorie-standings"].archivedOn, "2026-12-07");
+  assert.equal(saved.lifecycle["calorie-standings"].phase, "completed");
+  const board = (await endpoint("calorie-event", { token: member })).body;
+  assert.equal(board.open, false);
+  assert.deepEqual(board.rows.map(({ value }) => value), [300]);
+  assert.equal((await schedule(owner, { ...dates, start: "2026-12-10", end: "2026-12-12" })).status, 200);
+  assert.equal((await endpoint("challenge-dates", { token: member })).body.dates["calorie-standings"].archivedOn, undefined);
+});
