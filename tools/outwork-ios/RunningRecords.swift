@@ -61,6 +61,15 @@ enum CaloriePeriod: String, CaseIterable, Codable, Identifiable {
 
     var id: Self { self }
 
+    var title: String {
+        switch self {
+        case .hour: "Calories in an Hour"
+        case .day: "Calories in a Day"
+        case .week: "Calories in a Week"
+        case .month: "Calories in a Month"
+        }
+    }
+
     var calendarComponent: Calendar.Component? {
         switch self {
         case .hour: nil
@@ -323,7 +332,7 @@ struct RunningRecordsView: View {
                 }
                 Section("Running") {
                     environmentPicker("Running environment", selection: $runningEnvironment)
-                    ForEach(RecordCategory.allCases) { distance in
+                    ForEach(RecordCategory.allCases.filter { best(for: $0) != nil }) { distance in
                         let record = best(for: distance)
                         let manual = manualRecords[distance.title]
                         let result = record.map(distance.display)
@@ -353,13 +362,19 @@ struct RunningRecordsView: View {
                             recordLine(distance.title, date: record?.date, result: result)
                         }
                     }
+                    Menu("Add or edit a manual result") {
+                        ForEach(RecordCategory.allCases) { distance in
+                            Button(distance.title) { editingDistance = distance }
+                        }
+                    }
+                    .disabled(!manualStoreReady)
                 }
                 Section("Calories Burned") {
                     ForEach(CaloriePeriod.allCases) { period in
                         if let record = best(in: cached.recentCalories?[period], allTime: cached.calories?[period], date: \.start) {
                             let result = record.calories.formatted(.number.precision(.fractionLength(0))) + " kcal"
                             NavigationLink {
-                                detail(title: period.rawValue, date: record.start, result: result, source: "Apple Health",
+                                detail(title: period.title, date: record.start, result: result, source: "Apple Health",
                                        method: calorieMethod(period),
                                        dateLabel: period == .month ? recordPeriodLabel(record.start) : nil) {
                                     if period == .hour {
@@ -369,17 +384,17 @@ struct RunningRecordsView: View {
                                     }
                                 }
                             } label: {
-                                recordLine(period.rawValue, date: record.start, result: result, pacific: true,
+                                recordLine(period.title, date: record.start, result: result, pacific: true,
                                            dateLabel: period == .month ? recordPeriodLabel(record.start) : nil)
                             }
-                        } else {
-                            recordLine(period.rawValue, date: nil, result: nil)
                         }
                     }
                 }
                 if weightEnabled {
                     Section("Weight Lost") {
-                        ForEach(WeightLossPeriod.allCases) { period in
+                        ForEach(WeightLossPeriod.allCases.filter {
+                            best(in: cached.recentWeightLoss?[$0], allTime: cached.weightLoss?[$0], date: \.start) != nil
+                        }) { period in
                             let record = best(in: cached.recentWeightLoss?[period], allTime: cached.weightLoss?[period], date: \.start)
                             let result = record.map { WeightLossRecord.display($0.pounds) }
                             let dateLabel = period == .week ? nil : record.map { recordPeriodLabel($0.start, quarter: period == .quarter) }
@@ -408,8 +423,6 @@ struct RunningRecordsView: View {
                             } label: {
                                 recordLine(metric.rawValue, date: record.date, result: result)
                             }
-                        } else {
-                            recordLine(metric.rawValue, date: nil, result: nil)
                         }
                     }
                 }
@@ -424,6 +437,7 @@ struct RunningRecordsView: View {
                 }
             }
             .navigationTitle(period == .allTime ? "Personal All-Time Records" : "Personal Records")
+            .navigationBarTitleDisplayMode(.inline)
             .sheet(item: $editingDistance) { distance in
                 ManualRunRecordEditor(distance: distance, record: manualRecords[distance.title]) { record in
                     var next = try ManualRunRecord.load()
@@ -458,13 +472,14 @@ struct RunningRecordsView: View {
     private func recordLine(_ title: String, date: Date?, result: String?, pacific: Bool = false, dateLabel: String? = nil) -> some View {
         let formatted = dateLabel ?? date.map { recordDate($0, pacific: pacific) } ?? "—"
         return HStack(spacing: 8) {
-            Text(title).frame(maxWidth: .infinity, alignment: .leading)
-            Text(formatted).foregroundStyle(.secondary)
+            Text(title).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+            Text(formatted).lineLimit(1).foregroundStyle(.secondary).layoutPriority(1)
             Text(result ?? "—")
                 .monospacedDigit()
+                .lineLimit(1)
+                .layoutPriority(1)
                 .frame(minWidth: 56, alignment: .trailing)
         }
-        .lineLimit(1)
         .minimumScaleFactor(0.7)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(title), \(formatted), \(result ?? "No result")")
@@ -484,7 +499,7 @@ struct RunningRecordsView: View {
             Section("Result") {
                 LabeledContent("Personal best", value: result ?? "No result")
                 if let dateLabel { LabeledContent("Period", value: dateLabel) }
-                else if let date { LabeledContent("Date", value: recordDate(date, pacific: CaloriePeriod(rawValue: title) != nil)) }
+                else if let date { LabeledContent("Date", value: recordDate(date, pacific: CaloriePeriod.allCases.contains { $0.title == title })) }
             }
             if let source {
                 Section("Source") {
