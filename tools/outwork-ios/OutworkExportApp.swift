@@ -91,11 +91,6 @@ struct OutworkExportApp: App {
                     .onChange(of: selectedTab) { _, tab in
                         if tab == .challenges { Task { await refreshChallengeDates() } }
                     }
-                    .toolbar {
-                        if challengeDates?.canEdit == true {
-                            Button("Dates") { editingChallengeDates = true }
-                        }
-                    }
                     .sheet(isPresented: $editingChallengeDates) {
                         ChallengeDateEditor(schedule: challengeDates) { await refreshChallengeDates() }
                     }
@@ -1087,6 +1082,17 @@ private enum ChallengeGame: String, CaseIterable, Identifiable {
         }
     }
 
+    var description: String {
+        switch self {
+        case .sisyphus: "Face everyone each weekday. If anyone beats your workout calories, your climb restarts."
+        case .weakLink: "Pair up. The lower of the two daily workout calorie totals becomes the team score."
+        case .roundRobin: "Draw a random opponent each week and compete head to head on workout calories."
+        case .armyNavy: "Join Army Red or Navy Blue. The team with the most combined workout calories wins."
+        case .groupWeight: "Work toward a shared pounds-lost goal. Members choose whether to contribute."
+        case .calories: "Compete for the highest active workout calorie total during the event."
+        }
+    }
+
     var symbol: String {
         switch self {
         case .sisyphus: "mountain.2.fill"
@@ -1266,7 +1272,7 @@ private struct ChallengeDateEditor: View {
     }
 
     @Environment(\.dismiss) private var dismiss
-    @State private var game = ChallengeGame.sisyphus
+    @State private var game: ChallengeGame?
     @State private var start = Date()
     @State private var end = Date()
     @State private var goal = 50
@@ -1276,35 +1282,58 @@ private struct ChallengeDateEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                Picker("Challenge", selection: $game) {
-                    ForEach(ChallengeGame.allCases) { Text($0.title).tag($0) }
-                }
-                if game == .groupWeight {
-                    Picker("Group goal", selection: $goal) {
-                        ForEach([50, 75, 100], id: \.self) { Text("\($0) lb").tag($0) }
+                if let game {
+                    Text(game.description).foregroundStyle(.secondary)
+                    if game == .groupWeight {
+                        Picker("Group goal", selection: $goal) {
+                            ForEach([50, 75, 100], id: \.self) { Text("\($0) lb").tag($0) }
+                        }
+                    }
+                    DatePicker("Start date", selection: $start, displayedComponents: .date)
+                    DatePicker("End date", selection: $end, displayedComponents: .date)
+                    Text("Dates are inclusive and use Pacific time. Group members can find the event in Challenges and choose to join.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    if let error { Text(error) }
+                } else {
+                    ForEach(ChallengeGame.allCases) { option in
+                        Button {
+                            game = option
+                            loadDates(for: option)
+                        } label: {
+                            HStack(alignment: .top, spacing: 12) {
+                                Image(systemName: option.symbol).foregroundStyle(option.color)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(option.title).font(.headline)
+                                    Text(option.description).font(.subheadline).foregroundStyle(.secondary)
+                                    if let dates = schedule?.dates[option.rawValue] {
+                                        Text(dates.label).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                DatePicker("Start date", selection: $start, displayedComponents: .date)
-                DatePicker("End date", selection: $end, displayedComponents: .date)
-                Text("Dates are inclusive and use Pacific time.")
-                    .font(.footnote).foregroundStyle(.secondary)
-                if let error { Text(error) }
             }
             .environment(\.timeZone, challengeCalendar.timeZone)
-            .navigationTitle("Challenge Dates")
+            .navigationTitle(game?.title ?? "Choose a Challenge")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { Task { await save() } }
-                        .disabled(saving || challengeCalendar.startOfDay(for: end) < challengeCalendar.startOfDay(for: start))
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(game == nil ? "Cancel" : "Back") {
+                        if game == nil { dismiss() } else { game = nil; error = nil }
+                    }.disabled(saving)
+                }
+                if game != nil {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Save") { Task { await save() } }
+                            .disabled(saving || challengeCalendar.startOfDay(for: end) < challengeCalendar.startOfDay(for: start))
+                    }
                 }
             }
-            .onAppear { loadDates() }
-            .onChange(of: game) { _, _ in loadDates() }
         }
     }
 
-    private func loadDates() {
+    private func loadDates(for game: ChallengeGame) {
         let dates = schedule?.dates[game.rawValue]
         start = dates.flatMap { ChallengeAPI.DateRange.parse($0.start) } ?? Date()
         end = dates.flatMap { ChallengeAPI.DateRange.parse($0.end) }
@@ -1313,6 +1342,7 @@ private struct ChallengeDateEditor: View {
     }
 
     private func save() async {
+        guard let game else { return }
         saving = true
         defer { saving = false }
         do {
@@ -2337,7 +2367,10 @@ private struct CalorieChallenge: View {
 
     private var dailyBreakdown: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Daily active calories").font(.headline)
+            Text("Daily active calories")
+                .font(.headline)
+                .frame(maxWidth: .infinity)
+                .multilineTextAlignment(.center)
             Grid(alignment: .center, horizontalSpacing: 10, verticalSpacing: 10) {
                 GridRow {
                     Text("You").foregroundStyle(yourColor).frame(maxWidth: .infinity)
