@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 
 @main
 struct OutworkExportApp: App {
-    private enum Tab { case comparison, records, leaderboard, groupRecords, challenges }
+    private enum Tab { case comparison, leaderboard, groupRecords, challenges, me }
 
     @State private var selectedTab = Tab.comparison
     @State private var calorieStandingsRequest = 0
@@ -33,9 +33,6 @@ struct OutworkExportApp: App {
                 CalorieChallenge(exporter: exporter, model: comparison, healthSync: healthSync, sync: syncAll)
                     .tabItem { Label("Me vs Diesel", systemImage: "flame") }
                     .tag(Tab.comparison)
-                RunningRecordsView(cached: healthSync.cached, weightEnabled: healthSync.weightEnabled, syncMessage: healthSync.message)
-                    .tabItem { Label("Records", systemImage: "trophy") }
-                    .tag(Tab.records)
                 recordsBoard(global: true)
                     .tabItem { Label("Leaderboard", systemImage: "list.number") }
                     .tag(Tab.leaderboard)
@@ -109,6 +106,12 @@ struct OutworkExportApp: App {
                 }
                 .tabItem { Label("Challenges", systemImage: "flag.checkered") }
                 .tag(Tab.challenges)
+                OutwrkMeView(token: groupToken, records: {
+                    RunningRecordsView(cached: healthSync.cached, weightEnabled: healthSync.weightEnabled,
+                                       syncMessage: healthSync.message)
+                }, openGroupRecords: { selectedTab = .groupRecords })
+                    .tabItem { Label("Me", systemImage: "person.crop.circle") }
+                    .tag(Tab.me)
             }
             .task {
                 #if OUTWRK_ADMIN

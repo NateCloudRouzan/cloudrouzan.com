@@ -111,12 +111,18 @@ test("profile photos can be uploaded and removed by their authenticated owner", 
   const { endpoint, join, share } = fixture();
   const runner = await join("Runner");
   const other = await join("Teammate");
+  assert.equal((await endpoint("profile")).status, 401);
+  assert.deepEqual(await endpoint("profile", { token: runner }),
+    { status: 200, body: { name: "Runner", group: "Run Club", avatar: null } });
   await share(runner, "Mile", 420);
   assert.equal((await endpoint("profile", { method: "PUT", data: { avatar: null } })).status, 401);
   assert.equal((await endpoint("profile", { method: "PUT", token: runner, data: { avatar: "broken" } })).status, 400);
   const jpeg = Buffer.from([255, 216, 255, 224, 255, 217]).toString("base64");
   assert.equal((await endpoint("profile", { method: "PUT", token: runner, data: { avatar: jpeg } })).status, 200);
   assert.equal((await endpoint("board?metric=Mile", { token: other })).body.rows[0].avatar, jpeg);
+  assert.equal((await endpoint("profile", { token: runner })).body.avatar, jpeg);
+  assert.deepEqual((await endpoint("profile", { token: other })).body,
+    { name: "Teammate", group: "Run Club", avatar: null });
   assert.equal((await endpoint("profile", { method: "PUT", token: runner, data: { avatar: null } })).status, 200);
   assert.equal((await endpoint("board?metric=Mile", { token: other })).body.rows[0].avatar, null);
 });

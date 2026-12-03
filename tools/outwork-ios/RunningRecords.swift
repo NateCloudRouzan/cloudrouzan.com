@@ -325,129 +325,127 @@ struct RunningRecordsView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            List {
-                Picker("Record period", selection: $period) {
-                    ForEach(PersonalRecordPeriod.allCases) { Text($0.rawValue).tag($0) }
+        List {
+            Picker("Record period", selection: $period) {
+                ForEach(PersonalRecordPeriod.allCases) { Text($0.rawValue).tag($0) }
+            }
+            Section("Running") {
+                environmentPicker("Running environment", selection: $runningEnvironment)
+                ForEach(RecordCategory.allCases.filter { best(for: $0) != nil }) { distance in
+                    let record = best(for: distance)
+                    let manual = manualRecords[distance.title]
+                    let result = record.map(distance.display)
+                    NavigationLink {
+                        detail(
+                            title: distance.title, date: record?.date, result: result,
+                            source: record.map {
+                                $0.method.hasSuffix(" · entered manually") ? (manual?.sourceName ?? "Manual entry") : "Apple Health"
+                            },
+                            method: record?.method
+                        ) {
+                            Section("Manual entry & evidence") {
+                                if let manual, let image = UIImage(data: manual.evidence) {
+                                    LabeledContent("Saved result", value: distance.display(manual.record))
+                                    LabeledContent("Source", value: manual.sourceName)
+                                    Image(uiImage: image)
+                                        .resizable().scaledToFit()
+                                        .accessibilityLabel("Screenshot for the manually entered result")
+                                }
+                                Button(manual == nil ? "Add manual result" : "Edit manual result") {
+                                    editingDistance = distance
+                                }
+                                .disabled(!manualStoreReady)
+                            }
+                        }
+                    } label: {
+                        recordLine(distance.title, date: record?.date, result: result)
+                    }
                 }
-                Section("Running") {
-                    environmentPicker("Running environment", selection: $runningEnvironment)
-                    ForEach(RecordCategory.allCases.filter { best(for: $0) != nil }) { distance in
-                        let record = best(for: distance)
-                        let manual = manualRecords[distance.title]
-                        let result = record.map(distance.display)
+                Menu("Add or edit a manual result") {
+                    ForEach(RecordCategory.allCases) { distance in
+                        Button(distance.title) { editingDistance = distance }
+                    }
+                }
+                .disabled(!manualStoreReady)
+            }
+            Section("Calories Burned") {
+                ForEach(CaloriePeriod.allCases) { period in
+                    if let record = best(in: cached.recentCalories?[period], allTime: cached.calories?[period], date: \.start) {
+                        let result = record.calories.formatted(.number.precision(.fractionLength(0))) + " kcal"
                         NavigationLink {
-                            detail(
-                                title: distance.title, date: record?.date, result: result,
-                                source: record.map {
-                                    $0.method.hasSuffix(" · entered manually") ? (manual?.sourceName ?? "Manual entry") : "Apple Health"
-                                },
-                                method: record?.method
-                            ) {
-                                Section("Manual entry & evidence") {
-                                    if let manual, let image = UIImage(data: manual.evidence) {
-                                        LabeledContent("Saved result", value: distance.display(manual.record))
-                                        LabeledContent("Source", value: manual.sourceName)
-                                        Image(uiImage: image)
-                                            .resizable().scaledToFit()
-                                            .accessibilityLabel("Screenshot for the manually entered result")
+                            detail(title: period.title, date: record.start, result: result, source: "Apple Health",
+                                   method: calorieMethod(period),
+                                   dateLabel: period == .month ? recordPeriodLabel(record.start) : nil) {
+                                if period == .hour {
+                                    Section("Window start · Pacific time") {
+                                        Text(pacificTime(record.start))
                                     }
-                                    Button(manual == nil ? "Add manual result" : "Edit manual result") {
-                                        editingDistance = distance
-                                    }
-                                    .disabled(!manualStoreReady)
                                 }
                             }
                         } label: {
-                            recordLine(distance.title, date: record?.date, result: result)
+                            recordLine(period.title, date: record.start, result: result, pacific: true,
+                                       dateLabel: period == .month ? recordPeriodLabel(record.start) : nil)
                         }
                     }
-                    Menu("Add or edit a manual result") {
-                        ForEach(RecordCategory.allCases) { distance in
-                            Button(distance.title) { editingDistance = distance }
-                        }
-                    }
-                    .disabled(!manualStoreReady)
-                }
-                Section("Calories Burned") {
-                    ForEach(CaloriePeriod.allCases) { period in
-                        if let record = best(in: cached.recentCalories?[period], allTime: cached.calories?[period], date: \.start) {
-                            let result = record.calories.formatted(.number.precision(.fractionLength(0))) + " kcal"
-                            NavigationLink {
-                                detail(title: period.title, date: record.start, result: result, source: "Apple Health",
-                                       method: calorieMethod(period),
-                                       dateLabel: period == .month ? recordPeriodLabel(record.start) : nil) {
-                                    if period == .hour {
-                                        Section("Window start · Pacific time") {
-                                            Text(pacificTime(record.start))
-                                        }
-                                    }
-                                }
-                            } label: {
-                                recordLine(period.title, date: record.start, result: result, pacific: true,
-                                           dateLabel: period == .month ? recordPeriodLabel(record.start) : nil)
-                            }
-                        }
-                    }
-                }
-                if weightEnabled {
-                    Section("Weight Lost") {
-                        ForEach(WeightLossPeriod.allCases.filter {
-                            best(in: cached.recentWeightLoss?[$0], allTime: cached.weightLoss?[$0], date: \.start) != nil
-                        }) { period in
-                            let record = best(in: cached.recentWeightLoss?[period], allTime: cached.weightLoss?[period], date: \.start)
-                            let result = record.map { WeightLossRecord.display($0.pounds) }
-                            let dateLabel = period == .week ? nil : record.map { recordPeriodLabel($0.start, quarter: period == .quarter) }
-                            NavigationLink {
-                                detail(title: period.title, date: record?.start, result: result, source: "Apple Health",
-                                       method: "First and last weigh-ins within a calendar period in Pacific time. Weeks start Monday.",
-                                       dateLabel: dateLabel)
-                                { EmptyView() }
-                            } label: {
-                                recordLine(period.title, date: record?.start, result: result, pacific: true, dateLabel: dateLabel)
-                            }
-                        }
-                    }
-                }
-                Section("Biking") {
-                    environmentPicker("Biking environment", selection: $cyclingEnvironment)
-                    ForEach(CyclingMetric.allCases) { metric in
-                        let allTime = cyclingEnvironment == .all
-                            ? cached.cycling?[metric]
-                            : cached.cyclingByEnvironment?[cyclingEnvironment]?[metric]
-                        if let record = best(in: cached.recentCycling?[cyclingEnvironment]?[metric], allTime: allTime, date: \.date) {
-                            let result = metric.display(record.value)
-                            NavigationLink {
-                                detail(title: metric.rawValue, date: record.date, result: result,
-                                       source: "Apple Health", method: metric.method) { EmptyView() }
-                            } label: {
-                                recordLine(metric.rawValue, date: record.date, result: result)
-                            }
-                        }
-                    }
-                }
-                Section {
-                    if let errorMessage { Text(errorMessage) }
-                    if let syncMessage { Text(syncMessage) }
-                    if period != .allTime {
-                        Text("Record dates use Pacific time. Weekly, monthly, and quarterly results are dated by the start of the period.")
-                    }
-                    Text("Use Sync Health Data in Me vs Diesel to update these records.")
-                    Text("Results use elapsed time and stay on this iPhone.")
                 }
             }
-            .navigationTitle(period == .allTime ? "Personal All-Time Records" : "Personal Records")
-            .navigationBarTitleDisplayMode(.inline)
-            .sheet(item: $editingDistance) { distance in
-                ManualRunRecordEditor(distance: distance, record: manualRecords[distance.title]) { record in
-                    var next = try ManualRunRecord.load()
-                    next[distance.title] = record
-                    try ManualRunRecord.save(next)
-                    manualRecords = next
+            if weightEnabled {
+                Section("Weight Lost") {
+                    ForEach(WeightLossPeriod.allCases.filter {
+                        best(in: cached.recentWeightLoss?[$0], allTime: cached.weightLoss?[$0], date: \.start) != nil
+                    }) { period in
+                        let record = best(in: cached.recentWeightLoss?[period], allTime: cached.weightLoss?[period], date: \.start)
+                        let result = record.map { WeightLossRecord.display($0.pounds) }
+                        let dateLabel = period == .week ? nil : record.map { recordPeriodLabel($0.start, quarter: period == .quarter) }
+                        NavigationLink {
+                            detail(title: period.title, date: record?.start, result: result, source: "Apple Health",
+                                   method: "First and last weigh-ins within a calendar period in Pacific time. Weeks start Monday.",
+                                   dateLabel: dateLabel)
+                            { EmptyView() }
+                        } label: {
+                            recordLine(period.title, date: record?.start, result: result, pacific: true, dateLabel: dateLabel)
+                        }
+                    }
                 }
             }
-            .onAppear(perform: restoreRecords)
+            Section("Biking") {
+                environmentPicker("Biking environment", selection: $cyclingEnvironment)
+                ForEach(CyclingMetric.allCases) { metric in
+                    let allTime = cyclingEnvironment == .all
+                        ? cached.cycling?[metric]
+                        : cached.cyclingByEnvironment?[cyclingEnvironment]?[metric]
+                    if let record = best(in: cached.recentCycling?[cyclingEnvironment]?[metric], allTime: allTime, date: \.date) {
+                        let result = metric.display(record.value)
+                        NavigationLink {
+                            detail(title: metric.rawValue, date: record.date, result: result,
+                                   source: "Apple Health", method: metric.method) { EmptyView() }
+                        } label: {
+                            recordLine(metric.rawValue, date: record.date, result: result)
+                        }
+                    }
+                }
+            }
+            Section {
+                if let errorMessage { Text(errorMessage) }
+                if let syncMessage { Text(syncMessage) }
+                if period != .allTime {
+                    Text("Record dates use Pacific time. Weekly, monthly, and quarterly results are dated by the start of the period.")
+                }
+                Text("Use Sync Health Data in Me vs Diesel to update these records.")
+                Text("Results use elapsed time and stay on this iPhone.")
+            }
         }
+        .navigationTitle(period == .allTime ? "Personal All-Time Records" : "Personal Records")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $editingDistance) { distance in
+            ManualRunRecordEditor(distance: distance, record: manualRecords[distance.title]) { record in
+                var next = try ManualRunRecord.load()
+                next[distance.title] = record
+                try ManualRunRecord.save(next)
+                manualRecords = next
+            }
+        }
+        .onAppear(perform: restoreRecords)
     }
 
     private func restoreRecords() {

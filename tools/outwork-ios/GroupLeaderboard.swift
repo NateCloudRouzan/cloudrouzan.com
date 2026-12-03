@@ -79,7 +79,6 @@ struct OutworkGroupBoard: View {
     @State private var board: GroupBoard?
     @State private var loading = false
     @State private var submitting = false
-    @State private var editingPhoto = false
     @State private var confirmShare = false
     @State private var confirmBulkShare = false
     @State private var sharingAll = false
@@ -112,15 +111,6 @@ struct OutworkGroupBoard: View {
                         .listRowInsets(EdgeInsets())
                     }
                     Section {
-                        Button {
-                            editingPhoto = true
-                        } label: {
-                            HStack {
-                                BoardAvatar(photo: board?.avatar, name: "You")
-                                Text("Edit profile photo")
-                            }
-                        }
-                        .disabled(submitting)
                         Picker("Standings", selection: Binding(get: { metric }, set: { selectedMetric = $0 })) {
                             if !globalRecords {
                                 Text("This Week").tag(BoardMetric.week)
@@ -177,12 +167,6 @@ struct OutworkGroupBoard: View {
             }
             .navigationTitle(globalRecords ? "All-Time Leaderboard" : "Group Records")
             .refreshable { await refresh() }
-            .sheet(isPresented: $editingPhoto) {
-                BoardPhotoEditor(current: board?.avatar) { photo in
-                    _ = try await send("profile", method: "PUT", body: JSONEncoder().encode(BoardPhotoPayload(photo: photo)))
-                    await refresh()
-                }
-            }
             .task(id: token) {
                 requestID = UUID()
                 board = nil
@@ -470,19 +454,95 @@ struct OutworkGroupBoard: View {
     }
 
     private func send(_ path: String, method: String = "GET", query: [URLQueryItem] = [], body: Data? = nil) async throws -> Data {
-        var url = URLComponents(string: "https://cloudrouzan.com/api/outwork/" + path)!
-        if !query.isEmpty { url.queryItems = query }
-        var request = URLRequest(url: url.url!, timeoutInterval: 20)
-        request.httpMethod = method
-        request.httpBody = body
-        if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
-        if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let status = (response as? HTTPURLResponse)?.statusCode, (200...299).contains(status) else {
-            let failure = try? JSONDecoder().decode(BoardFailure.self, from: data)
-            throw BoardError.message(failure?.error ?? "The leaderboard is unavailable right now.")
+        try await sendGroupRequest(path, token: token, method: method, query: query, body: body)
+    }
+}
+
+private func sendGroupRequest(_ path: String, token: String?, method: String = "GET", query: [URLQueryItem] = [], body: Data? = nil) async throws -> Data {
+    var url = URLComponents(string: "https://cloudrouzan.com/api/outwork/" + path)!
+    if !query.isEmpty { url.queryItems = query }
+    var request = URLRequest(url: url.url!, timeoutInterval: 20)
+    request.httpMethod = method
+    request.httpBody = body
+    if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+    if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
+    let (data, response) = try await URLSession.shared.data(for: request)
+    guard let status = (response as? HTTPURLResponse)?.statusCode, (200...299).contains(status) else {
+        let failure = try? JSONDecoder().decode(BoardFailure.self, from: data)
+        throw BoardError.message(failure?.error ?? "The leaderboard is unavailable right now.")
+    }
+    return data
+}
+
+struct OutwrkMeView<Records: View>: View {
+    let token: String?
+    let records: () -> Records
+    let openGroupRecords: () -> Void
+
+    @State private var profile: Profile?
+    @State private var editingPhoto = false
+    @State private var loading = false
+    @State private var error: String?
+
+    private struct Profile: Decodable {
+        let name: String
+        let group: String
+        var avatar: String?
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Profile") {
+                    if let profile {
+                        HStack {
+                            BoardAvatar(photo: profile.avatar, name: profile.name)
+                            VStack(alignment: .leading) {
+                                Text(profile.name).font(.headline)
+                                Text(profile.group).font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }
+                        Button("Edit profile photo") { editingPhoto = true }
+                    } else if token == nil {
+                        Button("Join a private group", action: openGroupRecords)
+                    } else if loading {
+                        ProgressView("Loading profile")
+                    }
+                    if let error {
+                        Text(error).foregroundStyle(.secondary)
+                        Button("Retry") { Task { await refresh() } }
+                    }
+                }
+                NavigationLink("Personal Records", destination: records)
+            }
+            .navigationTitle("Me")
+            .task(id: token) {
+                profile = nil
+                await refresh()
+            }
+            .refreshable { await refresh() }
+            .sheet(isPresented: $editingPhoto) {
+                BoardPhotoEditor(current: profile?.avatar) { photo in
+                    let body = try JSONEncoder().encode(BoardPhotoPayload(photo: photo))
+                    _ = try await sendGroupRequest("profile", token: token, method: "PUT", body: body)
+                    profile?.avatar = photo
+                }
+            }
         }
-        return data
+    }
+
+    private func refresh() async {
+        error = nil
+        guard let token else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let data = try await sendGroupRequest("profile", token: token)
+            guard !Task.isCancelled else { return }
+            profile = try JSONDecoder().decode(Profile.self, from: data)
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
+        }
     }
 }
 
