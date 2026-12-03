@@ -462,3 +462,50 @@ test("Army vs Navy alternates ranked signups when the event starts", async ({ mo
   assert.ok(boards.every(({ canJoin, completed }) => !canJoin && !completed));
   assert.ok(boards.every((board) => !JSON.stringify(board).includes("averageCalories")));
 });
+
+test("Cardio Points supports each format, freezes its draw, and ranks the latest points", async ({ mock }) => {
+  mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-07T20:00:00Z") });
+  const { endpoint, join, grantOrganizer, otherCode } = fixture();
+  const players = await Promise.all(["A", "B", "C"].map((name) => join(name)));
+  const outsider = await join("Outside", otherCode);
+  const organizer = players[0];
+  grantOrganizer(organizer);
+  const eventEnd = "2026-12-20";
+  const read = async (token) => (await endpoint("cardio-points", { token })).body;
+  for (const [format, previous, day] of [
+    ["individual", "2026-12-07", "2026-12-08"],
+    ["teams", "2026-12-08", "2026-12-09"],
+    ["partners", "2026-12-09", "2026-12-10"],
+  ]) {
+    mock.timers.setTime(Date.parse(previous + "T20:00:00Z"));
+    const event = { start: day, end: eventEnd };
+    const schedule = (start) => endpoint("challenge-dates", { method: "PUT", token: organizer,
+      data: { ...event, start, challenge: "cardio-points", cardioFormat: format } });
+    assert.equal((await schedule(previous)).status, 400);
+    assert.equal((await schedule(day)).status, 200);
+    for (const token of players) {
+      assert.equal((await endpoint("challenge-signup", { method: "PUT", token, data: {
+        ...event, challenge: "cardio-points", join: true, cardioFormat: format,
+      } })).status, 200);
+    }
+    mock.timers.setTime(Date.parse(day + "T08:00:00Z"));
+    const rosters = await Promise.all(players.map(read));
+    assert.ok(rosters.every(({ joined }) => joined));
+    assert.equal((await read(outsider)).dates, null);
+    const share = (token, points) => endpoint("cardio-points", {
+      method: "PUT", token, data: { ...event, format, points },
+    });
+    for (const [index, token] of players.entries()) {
+      assert.equal((await share(token, index + 1.25)).status, rosters[index].bye ? 400 : 200);
+    }
+    const board = await read(organizer);
+    assert.equal(board.rows.length, format === "individual" ? 3 : format === "teams" ? 2 : 1);
+    if (format === "teams") assert.deepEqual(board.rows.map(({ members }) => members).sort(), [1, 2]);
+    if (format === "partners") {
+      assert.equal(rosters.filter(({ bye }) => bye).length, 1);
+      assert.equal(board.rows[0].members, 2);
+    }
+    if (format === "individual") assert.deepEqual(board.rows.map(({ points }) => points), [3.25, 2.25, 1.25]);
+    for (const [index, token] of players.entries()) assert.equal((await read(token)).team, rosters[index].team);
+  }
+});
