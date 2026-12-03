@@ -34,6 +34,17 @@ private enum BoardMetric: Hashable, Identifiable {
         }
     }
 
+    func dateLabel(_ key: String) -> String {
+        let quarter: Bool
+        switch self {
+        case .weightLoss(.quarter): quarter = true
+        case .weightLoss(.month), .calorie(.month), .month: quarter = false
+        default: return key
+        }
+        let style = Date.ISO8601FormatStyle(timeZone: leaderboardCalendar.timeZone).year().month().day().dateSeparator(.dash)
+        return (try? style.parse(key)).map { recordPeriodLabel($0, quarter: quarter) } ?? key
+    }
+
     func display(_ value: Double) -> String {
         switch self {
         case .run(let category):
@@ -149,14 +160,14 @@ struct OutworkGroupBoard: View {
                                         BoardAvatar(photo: row.avatar, name: row.name)
                                         Text("#\(row.rank) \(row.mine == 1 ? "You" : row.name)")
                                             .frame(maxWidth: .infinity, alignment: .leading)
-                                        Text(row.achieved).foregroundStyle(.secondary)
+                                        Text(category.dateLabel(row.achieved)).foregroundStyle(.secondary)
                                         Text(category.display(row.value)).monospacedDigit()
                                             .layoutPriority(1)
                                     }
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.75)
                                     .accessibilityElement(children: .ignore)
-                                    .accessibilityLabel("Rank \(row.rank), \(row.mine == 1 ? "You" : row.name), \(row.achieved), \(category.display(row.value))")
+                                    .accessibilityLabel("Rank \(row.rank), \(row.mine == 1 ? "You" : row.name), \(category.dateLabel(row.achieved)), \(category.display(row.value))")
                                 }
                             }
                         }
@@ -229,7 +240,7 @@ struct OutworkGroupBoard: View {
                 LabeledContent("Rank", value: row.rank.formatted())
                 LabeledContent("Score", value: category.display(row.value))
                 LabeledContent(category == .week || category == .month ? "Period started" : "Record date",
-                               value: row.achieved)
+                               value: category.dateLabel(row.achieved))
                 LabeledContent("Last updated", value: String(row.updated.prefix(10)))
             }
             Section("Source") {
