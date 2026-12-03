@@ -18,6 +18,7 @@ struct OutworkExportApp: App {
     @StateObject private var exporter = WorkoutExporter()
     @StateObject private var healthSync = HealthSync()
     @StateObject private var comparison = ChallengeScores()
+    @AppStorage("sisyphusEnrolledDate") private var sisyphusEnrolledDate = ""
     @AppStorage("autoRefreshChallengeCalories") private var wasAutoRefreshing = false
     #if OUTWRK_ADMIN
     @Environment(\.scenePhase) private var scenePhase
@@ -56,10 +57,17 @@ struct OutworkExportApp: App {
                 NavigationStack {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
-                            if challengeGames(in: .inProgress).isEmpty {
+                            let activeGames = challengeGames(in: .inProgress)
+                            let availableGames = activeGames.filter { $0 == .sisyphus && sisyphusEnrolledDate.isEmpty }
+                            let joinedGames = activeGames.filter { !availableGames.contains($0) }
+                            if joinedGames.isEmpty {
                                 ContentUnavailableView("No active challenges", systemImage: "flag.checkered")
                             } else {
-                                challengeGrid(for: .inProgress)
+                                challengeGrid(joinedGames, stage: .inProgress)
+                            }
+                            if !availableGames.isEmpty {
+                                Text("Available to Join").font(.headline)
+                                challengeGrid(availableGames, stage: .inProgress)
                             }
                             if challengeDates?.canEdit == true {
                                 Button {
@@ -73,7 +81,7 @@ struct OutworkExportApp: App {
                             ForEach([ChallengeAPI.Stage.proposed, .completed]) { stage in
                                 if !challengeGames(in: stage).isEmpty {
                                     NavigationLink {
-                                        ScrollView { challengeGrid(for: stage).padding() }
+                                        ScrollView { challengeGrid(challengeGames(in: stage), stage: stage).padding() }
                                             .navigationTitle(stage.title)
                                     } label: {
                                         Label(stage == .proposed ? "Upcoming Challenges" : "Completed Challenges",
@@ -136,9 +144,9 @@ struct OutworkExportApp: App {
         ChallengeGame.allCases.filter { challengeStage(for: $0) == stage }
     }
 
-    private func challengeGrid(for stage: ChallengeAPI.Stage) -> some View {
+    private func challengeGrid(_ games: [ChallengeGame], stage: ChallengeAPI.Stage) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
-            ForEach(challengeGames(in: stage)) { game in
+            ForEach(games) { game in
                 challengeLink(game, stage: stage)
             }
         }
@@ -162,7 +170,7 @@ struct OutworkExportApp: App {
                 calorieStandingsRequest += 1
                 selectedTab = .leaderboard
             } label: {
-                challengeTile(game, dates: dates)
+                challengeTile(game, dates: dates, stage: stage)
             }
         } else {
             NavigationLink {
@@ -174,7 +182,7 @@ struct OutworkExportApp: App {
                     challengeDestination(game)
                 }
             } label: {
-                challengeTile(game, dates: dates)
+                challengeTile(game, dates: dates, stage: stage)
             }
         }
     }
@@ -192,7 +200,7 @@ struct OutworkExportApp: App {
         }
     }
 
-    private func challengeTile(_ game: ChallengeGame, dates: ChallengeAPI.DateRange?) -> some View {
+    private func challengeTile(_ game: ChallengeGame, dates: ChallengeAPI.DateRange?, stage: ChallengeAPI.Stage) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             Image(systemName: game.symbol)
                 .font(.title2.weight(.semibold))
@@ -201,7 +209,10 @@ struct OutworkExportApp: App {
             Text(game.format).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             Text(game.title).font(.headline)
             Text(dates?.label ?? defaultSchedule(for: game)).font(.caption).foregroundStyle(.secondary)
-            if challengeDates?.lifecycle?[game.rawValue]?.joined == true {
+            let joined = game == .sisyphus && stage == .inProgress
+                ? !sisyphusEnrolledDate.isEmpty
+                : challengeDates?.lifecycle?[game.rawValue]?.joined == true
+            if joined {
                 Label("Joined", systemImage: "checkmark.circle.fill").font(.caption.weight(.medium))
             }
         }
