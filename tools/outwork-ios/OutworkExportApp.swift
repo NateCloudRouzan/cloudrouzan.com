@@ -58,19 +58,18 @@ struct OutworkExportApp: App {
                                 Button {
                                     editingChallengeDates = true
                                 } label: {
-                                    Label("Create a Group Challenge", systemImage: "plus")
+                                    Label("Manage Group Challenges", systemImage: "slider.horizontal.3")
                                         .frame(maxWidth: .infinity)
                                 }
                                 .buttonStyle(.borderedProminent)
                             }
-                            ForEach([ChallengeAPI.Stage.proposed, .completed]) { stage in
+                            ForEach([ChallengeAPI.Stage.proposed, .completed, .archived]) { stage in
                                 if !challengeGames(in: stage).isEmpty {
                                     NavigationLink {
                                         ScrollView { challengeGrid(challengeGames(in: stage), stage: stage).padding() }
                                             .navigationTitle(stage.title)
                                     } label: {
-                                        Label(stage == .proposed ? "Upcoming Challenges" : "Completed Challenges",
-                                              systemImage: stage == .proposed ? "calendar" : "clock.arrow.circlepath")
+                                        Label(stage.listTitle, systemImage: stage.listSymbol)
                                     }
                                 }
                             }
@@ -181,6 +180,7 @@ struct OutworkExportApp: App {
 
     private func challengeStage(for game: ChallengeGame) -> ChallengeAPI.Stage {
         if let dates = challengeDates?.dates[game.rawValue] {
+            if dates.archivedOn != nil { return .archived }
             let today = ChallengeAPI.DateRange.key(Date())
             if today < dates.start { return .proposed }
             return today <= dates.end ? .inProgress : .completed
@@ -1208,6 +1208,7 @@ private enum ChallengeAPI {
         let climber: GroupMember?
         let isClimber: Bool?
         let cardioFormat: CardioFormat?
+        let archivedOn: String?
 
         var label: String {
             "Starts " + Self.short(start) + " · Ends " + Self.short(end)
@@ -1230,8 +1231,20 @@ private enum ChallengeAPI {
     }
 
     enum Stage: String, Decodable, Identifiable {
-        case available = "available", proposed = "proposed", inProgress = "in-progress", completed = "completed"
+        case available = "available", proposed = "proposed", inProgress = "in-progress", completed = "completed", archived
         var id: Self { self }
+
+        var listTitle: String {
+            self == .proposed ? "Upcoming Challenges" : title + " Challenges"
+        }
+
+        var listSymbol: String {
+            switch self {
+            case .proposed: "calendar"
+            case .archived: "archivebox"
+            default: "clock.arrow.circlepath"
+            }
+        }
 
         var title: String {
             switch self {
@@ -1239,6 +1252,7 @@ private enum ChallengeAPI {
             case .proposed: "Proposed"
             case .inProgress: "In Progress"
             case .completed: "Completed"
+            case .archived: "Archived"
             }
         }
     }
@@ -1396,6 +1410,15 @@ private struct ChallengeDateEditor: View {
         let cardioFormat: CardioFormat?
     }
 
+    private struct Archive: Encodable {
+        let action = "archive"
+        let challenge: String
+        let start: String
+        let end: String
+        let goal: Int?
+        let cardioFormat: CardioFormat?
+    }
+
     @Environment(\.dismiss) private var dismiss
     @State private var game: ChallengeGame?
     @State private var start = Date()
@@ -1405,6 +1428,7 @@ private struct ChallengeDateEditor: View {
     @State private var balanceByCalories = true
     @State private var cardioFormat = CardioFormat.individual
     @State private var saving = false
+    @State private var confirmingArchive = false
     @State private var error: String?
 
     var body: some View {
@@ -1441,6 +1465,10 @@ private struct ChallengeDateEditor: View {
                     DatePicker("End date", selection: $end, displayedComponents: .date)
                     Text("Dates are inclusive and use Pacific time. Group members can find the event in Challenges and choose to join.")
                         .font(.footnote).foregroundStyle(.secondary)
+                    if let existing = schedule?.dates[game.rawValue], existing.archivedOn == nil {
+                        Button("Archive challenge", role: .destructive) { confirmingArchive = true }
+                            .disabled(saving)
+                    }
                     if let error { Text(error) }
                 } else {
                     ForEach(ChallengeGame.allCases) { option in
@@ -1465,6 +1493,11 @@ private struct ChallengeDateEditor: View {
             }
             .environment(\.timeZone, challengeCalendar.timeZone)
             .navigationTitle(game?.title ?? "Choose a Challenge")
+            .confirmationDialog("Archive this challenge?", isPresented: $confirmingArchive, titleVisibility: .visible) {
+                Button("Archive challenge", role: .destructive) { Task { await archive() } }
+            } message: {
+                Text("This closes signup and scoring for everyone in your group. Existing results are kept.")
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(game == nil ? "Cancel" : "Back") {
@@ -1479,6 +1512,22 @@ private struct ChallengeDateEditor: View {
                     }
                 }
             }
+        }
+    }
+
+    private func archive() async {
+        guard !saving, let game, let dates = schedule?.dates[game.rawValue] else { return }
+        saving = true
+        error = nil
+        defer { saving = false }
+        do {
+            let archive = Archive(challenge: game.rawValue, start: dates.start, end: dates.end,
+                                  goal: dates.goal, cardioFormat: dates.cardioFormat)
+            let _: ChallengeAPI.Saved = try await ChallengeAPI.request("challenge-dates", body: JSONEncoder().encode(archive))
+            await updated()
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 
@@ -2358,7 +2407,9 @@ private struct SisyphusChallenge: View {
                     .font(.footnote)
                 }
             }
-            if enrolledDate.isEmpty {
+            if dates?.archivedOn != nil {
+                Text("This challenge is archived.").foregroundStyle(.secondary)
+            } else if enrolledDate.isEmpty {
                 Button("Join Sisyphus Challenge") { confirming = true }
                     .disabled(!matchesEvent(dateKey(Date())))
             } else {
@@ -2399,7 +2450,7 @@ private struct SisyphusChallenge: View {
             }
         }
         .task {
-            if !enrolledDate.isEmpty { await sync() }
+            if dates?.archivedOn == nil && !enrolledDate.isEmpty { await sync() }
             else if dates?.climber != nil, let token = try? BoardCredential.load(),
                     let data = try? await request(token: token),
                     let result = try? JSONDecoder().decode(Result.self, from: data) {
@@ -2407,7 +2458,7 @@ private struct SisyphusChallenge: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active && !enrolledDate.isEmpty { Task { await sync() } }
+            if phase == .active && dates?.archivedOn == nil && !enrolledDate.isEmpty { Task { await sync() } }
         }
     }
 
