@@ -69,7 +69,7 @@ async function readPayload(request: Request, limit = 4096): Promise<Record<strin
   }
 }
 
-type Member = { id: string; group_id: string; group_name: string; avatar: string | null };
+type Member = { id: string; name: string; group_id: string; group_name: string; avatar: string | null };
 type Score = { metric: string; value: number; achieved: string; source: string };
 
 function scoreFrom(raw: unknown, current: ReturnType<typeof periods>): Score {
@@ -185,10 +185,14 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
 
     const token = request.headers.get("Authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
     if (!token) return reply({ error: "Join a group first." }, 401);
-    const member = await db.prepare(`SELECT m.id, m.group_id, g.name AS group_name, m.avatar
+    const member = await db.prepare(`SELECT m.id, m.name, m.group_id, g.name AS group_name, m.avatar
       FROM outwork_members m JOIN outwork_groups g ON g.id = m.group_id WHERE m.token_hash = ?`)
       .bind(await hash(token)).first<Member>();
     if (!member) return reply({ error: "Group membership is unavailable." }, 401);
+
+    if (route === "profile" && request.method === "GET") {
+      return reply({ name: member.name, group: member.group_name, avatar: member.avatar });
+    }
 
     if (route === "profile" && request.method === "PUT") {
       const payload = await readPayload(request, 17000).catch(() => null);
