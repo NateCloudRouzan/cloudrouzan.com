@@ -417,3 +417,48 @@ test("challenge lifecycle advances at Pacific boundaries and proposed signup fee
   assert.equal(final.yours, 420);
   assert.equal(final.open, false);
 });
+
+test("scheduled Sisyphus uses the chosen group member’s score for everyone", async ({ mock }) => {
+  mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-09T20:00:00Z") });
+  const { endpoint, join, grantOrganizer, otherCode } = fixture();
+  const organizer = await join("Organizer"), climber = await join("Climber"), outsider = await join("Other", otherCode);
+  grantOrganizer(organizer);
+  grantOrganizer(outsider);
+  const config = (token) => endpoint("challenge-dates", { token });
+  const id = (await config(organizer)).body.members.find(({ name }) => name === "Climber").id;
+  const outsideID = (await config(outsider)).body.members[0].id;
+  const schedule = (id) => endpoint("challenge-dates", { method: "PUT", token: organizer,
+    data: { challenge: "sisyphus", start: "2026-12-07", end: "2026-12-11", climber: id } });
+  assert.equal((await schedule(outsideID)).status, 400);
+  assert.equal((await schedule(id)).status, 200);
+  assert.equal((await config(climber)).body.dates.sisyphus.isClimber, true);
+  assert.equal((await config(organizer)).body.dates.sisyphus.isClimber, false);
+  for (const [token, calories] of [[organizer, 500], [climber, 400]]) {
+    assert.equal((await endpoint("sisyphus", { method: "PUT", token,
+      data: { days: [{ date: "2026-12-08", calories }] } })).status, 200);
+  }
+  for (const token of [organizer, climber]) {
+    assert.deepEqual((await endpoint("sisyphus", { token })).body.restarts,
+      [{ date: "2026-12-08", challenger: "Organizer" }]);
+  }
+});
+
+test("Army vs Navy alternates ranked signups when the event starts", async ({ mock }) => {
+  mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-07T20:00:00Z") });
+  const { endpoint, join, grantOrganizer } = fixture();
+  const members = await Promise.all(["A", "B", "C", "D"].map((name) => join(name)));
+  grantOrganizer(members[0]);
+  const start = "2026-12-08", end = "2026-12-10";
+  assert.equal((await endpoint("challenge-dates", { method: "PUT", token: members[0],
+    data: { challenge: "army-navy", start, end, balanceByCalories: true } })).status, 200);
+  for (const [i, averageCalories] of [400, 800, 200, 600].entries()) {
+    assert.equal((await endpoint("challenge-signup", { method: "PUT", token: members[i],
+      data: { challenge: "army-navy", join: true, start, end, averageCalories } })).status, 200);
+  }
+  assert.equal((await endpoint("army-navy", { token: members[0] })).body.team, null);
+  mock.timers.setTime(Date.parse("2026-12-08T08:00:00Z"));
+  const boards = await Promise.all(members.map(async (token) => (await endpoint("army-navy", { token })).body));
+  assert.deepEqual(boards.map(({ team }) => team), ["army", "army", "navy", "navy"]);
+  assert.ok(boards.every(({ canJoin, completed }) => !canJoin && !completed));
+  assert.ok(boards.every((board) => !JSON.stringify(board).includes("averageCalories")));
+});

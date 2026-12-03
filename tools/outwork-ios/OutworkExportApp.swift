@@ -167,7 +167,7 @@ struct OutworkExportApp: App {
         } else {
             NavigationLink {
                 if stage == .proposed, let dates {
-                    ChallengeSignupView(game: game, dates: dates, status: challengeDates?.lifecycle?[game.rawValue]) {
+                    ChallengeSignupView(game: game, dates: dates, exporter: exporter, status: challengeDates?.lifecycle?[game.rawValue]) {
                         await refreshChallengeDates()
                     }
                 } else {
@@ -245,7 +245,7 @@ struct OutworkExportApp: App {
     private var everestLog: some View {
         List {
             Section {
-                Text("You vs everyone. Each weekday, your active workout calories go up against everyone else playing in your private group. If anyone beats your total, your climb restarts.")
+                Text("One climber vs everyone. Each weekday, if a challenger beats the climber’s active workout calories, the climb restarts.")
                     .foregroundStyle(.secondary)
                 SisyphusChallenge(exporter: exporter, dates: challengeDates?.dates["sisyphus"])
                 Text(exporter.status)
@@ -1121,6 +1121,9 @@ private enum ChallengeAPI {
         let start: String
         let end: String
         let goal: Int?
+        let balanceByCalories: Bool?
+        let climber: GroupMember?
+        let isClimber: Bool?
 
         var label: String {
             "Starts " + Self.short(start) + " · Ends " + Self.short(end)
@@ -1162,8 +1165,14 @@ private enum ChallengeAPI {
         let members: Int
     }
 
+    struct GroupMember: Codable, Identifiable {
+        let id: String
+        let name: String
+    }
+
     struct Schedule: Decodable {
         let canEdit: Bool
+        let members: [GroupMember]?
         let dates: [String: DateRange]
         let lifecycle: [String: Lifecycle]?
     }
@@ -1196,6 +1205,7 @@ private enum ChallengeAPI {
 private struct ChallengeSignupView: View {
     let game: ChallengeGame
     let dates: ChallengeAPI.DateRange
+    let exporter: WorkoutExporter
     let status: ChallengeAPI.Lifecycle?
     let updated: () async -> Void
 
@@ -1205,11 +1215,13 @@ private struct ChallengeSignupView: View {
         let start: String
         let end: String
         let goal: Int?
+        let averageCalories: Double?
     }
 
     @State private var working = false
     @State private var latest: ChallengeAPI.Lifecycle?
     @State private var message: String?
+    @State private var shareBaseline = false
 
     var body: some View {
         let current = latest ?? status
@@ -1219,11 +1231,17 @@ private struct ChallengeSignupView: View {
                 Text(dates.label)
                 LabeledContent("Members signed up", value: (current?.members ?? 0).formatted())
                 if let goal = dates.goal { LabeledContent("Group goal", value: "\(goal) lb") }
+                if let climber = dates.climber { LabeledContent("Sisyphus", value: climber.name) }
+                if dates.balanceByCalories == true {
+                    Text("Teams are assigned at the start by alternating members ranked by their last 30 days of workout calories.")
+                        .font(.footnote)
+                }
             }
             Section {
                 if current?.phase == .proposed || current == nil {
                     Button(joined ? "Withdraw signup" : "Join challenge") {
-                        Task { await changeSignup(join: !joined) }
+                        if !joined, dates.balanceByCalories == true { shareBaseline = true }
+                        else { Task { await changeSignup(join: !joined) } }
                     }
                     .disabled(working)
                 } else {
@@ -1237,15 +1255,33 @@ private struct ChallengeSignupView: View {
         .navigationTitle(game.title)
         .refreshable { await refreshStatus() }
         .task { await refreshStatus() }
+        .confirmationDialog("Use your workout history to balance the teams?", isPresented: $shareBaseline, titleVisibility: .visible) {
+            Button("Share average and join") { Task { await changeSignup(join: true, withBaseline: true) } }
+            Button("Join without an average") { Task { await changeSignup(join: true) } }
+        } message: {
+            Text("Outwrk shares only your average daily active workout calories from the last 30 completed Pacific days for team assignment. Members without an average are placed after ranked participants.")
+        }
     }
 
-    private func changeSignup(join: Bool) async {
+    private func changeSignup(join: Bool, withBaseline: Bool = false) async {
         guard !working else { return }
         working = true
         message = nil
         defer { working = false }
         do {
-            let signup = Signup(challenge: game.rawValue, join: join, start: dates.start, end: dates.end, goal: dates.goal)
+            var baseline: Double?
+            if withBaseline {
+                let end = leaderboardCalendar.startOfDay(for: Date())
+                let start = leaderboardCalendar.date(byAdding: .day, value: -30, to: end)!
+                let score = try await exporter.challengeCalories(from: start, until: end)
+                guard score.count > 0, score.missing == 0 else {
+                    message = "No complete calorie history is available. You can still join without an average."
+                    return
+                }
+                baseline = score.total / 30
+            }
+            let signup = Signup(challenge: game.rawValue, join: join, start: dates.start, end: dates.end,
+                                goal: dates.goal, averageCalories: baseline)
             let _: ChallengeAPI.Saved = try await ChallengeAPI.request("challenge-signup", body: JSONEncoder().encode(signup))
             await refreshStatus()
             await updated()
@@ -1269,6 +1305,8 @@ private struct ChallengeDateEditor: View {
         let start: String
         let end: String
         let goal: Int?
+        let climber: String?
+        let balanceByCalories: Bool?
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -1276,6 +1314,8 @@ private struct ChallengeDateEditor: View {
     @State private var start = Date()
     @State private var end = Date()
     @State private var goal = 50
+    @State private var climber: String?
+    @State private var balanceByCalories = true
     @State private var saving = false
     @State private var error: String?
 
@@ -1288,6 +1328,19 @@ private struct ChallengeDateEditor: View {
                         Picker("Group goal", selection: $goal) {
                             ForEach([50, 75, 100], id: \.self) { Text("\($0) lb").tag($0) }
                         }
+                    }
+                    if game == .sisyphus {
+                        Picker("Who is Sisyphus?", selection: $climber) {
+                            Text("Choose a member").tag(String?.none)
+                            ForEach(schedule?.members ?? []) { member in
+                                Text(member.name).tag(Optional(member.id))
+                            }
+                        }
+                    }
+                    if game == .armyNavy {
+                        Toggle("Balance teams by 30-day calories", isOn: $balanceByCalories)
+                        Text("At the start, the ranked list alternates across Army and Navy. Ranked events close signup when play begins.")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                     DatePicker("Start date", selection: $start, displayedComponents: .date)
                     DatePicker("End date", selection: $end, displayedComponents: .date)
@@ -1326,7 +1379,8 @@ private struct ChallengeDateEditor: View {
                 if game != nil {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Save") { Task { await save() } }
-                            .disabled(saving || challengeCalendar.startOfDay(for: end) < challengeCalendar.startOfDay(for: start))
+                            .disabled(saving || challengeCalendar.startOfDay(for: end) < challengeCalendar.startOfDay(for: start)
+                                      || (game == .sisyphus && climber == nil))
                     }
                 }
             }
@@ -1339,6 +1393,8 @@ private struct ChallengeDateEditor: View {
         end = dates.flatMap { ChallengeAPI.DateRange.parse($0.end) }
             ?? challengeCalendar.date(byAdding: .day, value: 6, to: start) ?? start
         goal = dates?.goal ?? 50
+        climber = dates?.climber?.id
+        balanceByCalories = dates.map { $0.balanceByCalories == true } ?? true
     }
 
     private func save() async {
@@ -1347,7 +1403,9 @@ private struct ChallengeDateEditor: View {
         defer { saving = false }
         do {
             let update = Update(challenge: game.rawValue, start: ChallengeAPI.DateRange.key(start),
-                                end: ChallengeAPI.DateRange.key(end), goal: game == .groupWeight ? goal : nil)
+                                end: ChallengeAPI.DateRange.key(end), goal: game == .groupWeight ? goal : nil,
+                                climber: game == .sisyphus ? climber : nil,
+                                balanceByCalories: game == .armyNavy ? balanceByCalories : nil)
             let _: ChallengeAPI.Saved = try await ChallengeAPI.request("challenge-dates", body: JSONEncoder().encode(update))
             await updated()
             dismiss()
@@ -1485,6 +1543,7 @@ private struct ArmyNavyChallenge: View {
         let dates: ChallengeAPI.DateRange?
         let open: Bool
         let canJoin: Bool
+        let completed: Bool?
         let team: Side?
         let yours: Double?
         let teams: [Total]
@@ -1532,7 +1591,7 @@ private struct ArmyNavyChallenge: View {
                    let navy = board.teams.first(where: { $0.id == .navy }), navy.submitted > 0 {
                     let side = army.calories > navy.calories ? Side.army : Side.navy
                     Text(army.calories == navy.calories ? "Tied" :
-                            "\(side.title) \(board.canJoin ? "leads" : "wins")")
+                            "\(side.title) \(board.completed == true ? "wins" : "leads")")
                         .font(.headline)
                 }
                 Section("Your entry") {
@@ -1546,7 +1605,10 @@ private struct ArmyNavyChallenge: View {
                         Button("Join and get a team") { Task { await refresh(.join) } }.disabled(working)
                     }
                     if !board.open && board.canJoin { Text("Calorie sharing opens on the start date.") }
-                    if !board.canJoin { Text("This challenge has ended.") }
+                    if board.completed == true { Text("This challenge has ended.") }
+                    else if board.team == nil && !board.canJoin {
+                        Text("This event’s teams were assigned from the members who signed up before the start.")
+                    }
                 }
             }
             if working { ProgressView() }
@@ -1978,6 +2040,7 @@ private struct SisyphusChallenge: View {
     @State private var confirmingLeave = false
     @State private var syncing = false
     @State private var status: String?
+    @State private var sharedRestarts: [Restart] = []
 
     private struct DailyScore: Encodable {
         let date: String
@@ -1996,7 +2059,10 @@ private struct SisyphusChallenge: View {
         let restarts: [Restart]?
     }
 
+    private var isClimber: Bool { dates?.isClimber ?? true }
+
     private var restartHistory: [Restart] {
+        if dates?.climber != nil { return sharedRestarts }
         var entries = (try? JSONDecoder().decode([Restart].self, from: storedRestarts)) ?? []
         if !lastLoss.isEmpty && !entries.contains(where: { $0.date == lastLoss }) {
             entries.append(Restart(date: lastLoss, challenger: nil))
@@ -2028,10 +2094,11 @@ private struct SisyphusChallenge: View {
     }
 
     private var feet: Double {
-        guard !enrolledDate.isEmpty else { return 0 }
+        guard isClimber, !enrolledDate.isEmpty else { return 0 }
+        let effectiveLoss = dates?.climber == nil ? lastLoss : sharedRestarts.first?.date ?? ""
         return exporter.stairSessions.filter {
             let day = dateKey($0.start)
-            return day >= enrolledDate && matchesEvent(day) && (!matchesEvent(lastLoss) || day > lastLoss)
+            return day >= enrolledDate && matchesEvent(day) && (!matchesEvent(effectiveLoss) || day > effectiveLoss)
                 && Self.isWeekday($0.start)
         }.reduce(0) { $0 + Double($1.consoleFloors ?? 0) * 10 }
     }
@@ -2043,29 +2110,38 @@ private struct SisyphusChallenge: View {
     var body: some View {
         let progress = min(feet / (8848.86 / 0.3048), 1)
         VStack(alignment: .leading, spacing: 12) {
-            SisyphusClimbArtwork(progress: progress, portrait: UIImage(data: portraitData))
-            HStack {
-                PhotosPicker(selection: $portraitSelection, matching: .images) {
-                    Label(portraitData.isEmpty ? "Add your photo" : "Change your photo", systemImage: "person.crop.circle")
+            if let climber = dates?.climber {
+                LabeledContent("Sisyphus", value: isClimber ? "You" : climber.name)
+                if !isClimber {
+                    Text("You’re a challenger. Share your weekday workout calories to compete against the climber.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
-                if !portraitData.isEmpty {
-                    Spacer(minLength: 8)
-                    Button("Remove photo") {
-                        portraitSelection = nil
-                        portraitData = Data()
-                        portraitError = nil
+            }
+            if isClimber {
+                SisyphusClimbArtwork(progress: progress, portrait: UIImage(data: portraitData))
+                HStack {
+                    PhotosPicker(selection: $portraitSelection, matching: .images) {
+                        Label(portraitData.isEmpty ? "Add your photo" : "Change your photo", systemImage: "person.crop.circle")
+                    }
+                    if !portraitData.isEmpty {
+                        Spacer(minLength: 8)
+                        Button("Remove photo") {
+                            portraitSelection = nil
+                            portraitData = Data()
+                            portraitError = nil
+                        }
                     }
                 }
+                .font(.footnote)
+                .buttonStyle(.borderless)
+                if let portraitError {
+                    Text(portraitError).font(.footnote).foregroundStyle(.secondary)
+                }
+                Text("\(feet.formatted(.number.precision(.fractionLength(0)))) ft · \(progress.formatted(.percent.precision(.fractionLength(1)))) of Everest")
+                    .font(.headline)
+                Text("Weekday console floors move the boulder. A higher active workout calorie score from a group challenger sends it back to base the next challenge day. Ties keep your progress.")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
-            .font(.footnote)
-            .buttonStyle(.borderless)
-            if let portraitError {
-                Text(portraitError).font(.footnote).foregroundStyle(.secondary)
-            }
-            Text("\(feet.formatted(.number.precision(.fractionLength(0)))) ft · \(progress.formatted(.percent.precision(.fractionLength(1)))) of Everest")
-                .font(.headline)
-            Text("Weekday console floors move the boulder. A higher active workout calorie score from a group challenger sends it back to base the next challenge day. Ties keep your progress.")
-                .font(.footnote).foregroundStyle(.secondary)
             Text("Monday–Friday · Pacific time · Estimated at 10 ft per floor")
                 .font(.caption).foregroundStyle(.secondary)
             if !Self.isWeekday(Date()) { Text("Weekend pause").font(.subheadline.bold()) }
@@ -2122,7 +2198,14 @@ private struct SisyphusChallenge: View {
                 if !Task.isCancelled { portraitError = "Couldn’t load your photo. Try again." }
             }
         }
-        .task { if !enrolledDate.isEmpty { await sync() } }
+        .task {
+            if !enrolledDate.isEmpty { await sync() }
+            else if dates?.climber != nil, let token = try? BoardCredential.load(),
+                    let data = try? await request(token: token),
+                    let result = try? JSONDecoder().decode(Result.self, from: data) {
+                sharedRestarts = result.restarts ?? []
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active && !enrolledDate.isEmpty { Task { await sync() } }
         }
@@ -2160,17 +2243,13 @@ private struct SisyphusChallenge: View {
             }
             let now = Date()
             await exporter.refreshChallengeStairs(requestAccess: enrolling)
-            if !enrolling && !Self.isWeekday(now) {
-                status = "Scores resume on the next Pacific weekday."
-                return
-            }
             let start = enrolling ? dateKey(now) : enrolledDate
             let midnight = challengeCalendar.startOfDay(for: now)
-            let dates = (0..<14).reversed().compactMap {
+            let scoreDates = (0..<14).reversed().compactMap {
                 challengeCalendar.date(byAdding: .day, value: -$0, to: midnight)
             }.filter { $0 < midnight && Self.isWeekday($0) && dateKey($0) >= start && matchesEvent(dateKey($0)) }
-            let summaries = try await exporter.comparisonDays(from: dates.first ?? midnight, until: now)
-            let days = dates.compactMap { date -> DailyScore? in
+            let summaries = try await exporter.comparisonDays(from: scoreDates.first ?? midnight, until: now)
+            let days = scoreDates.compactMap { date -> DailyScore? in
                 let key = dateKey(date)
                 if let summary = summaries[key] {
                     return summary.activeCalories.map { DailyScore(date: key, calories: $0) }
@@ -2181,13 +2260,17 @@ private struct SisyphusChallenge: View {
             _ = try await request(token: token, body: JSONEncoder().encode(ScoreBatch(days: days)))
             if enrolling { enrolledDate = start }
             let result = try JSONDecoder().decode(Result.self, from: await request(token: token))
-            var entries = Dictionary(uniqueKeysWithValues: restartHistory.map { ($0.date, $0) })
-            for restart in result.restarts ?? [] where restart.date >= start {
-                entries[restart.date] = restart
-            }
-            storedRestarts = try JSONEncoder().encode(entries.values.sorted { $0.date > $1.date })
-            if let loss = result.lastLoss, loss >= start {
-                lastLoss = matchesEvent(lastLoss) ? max(lastLoss, loss) : loss
+            if dates?.climber != nil {
+                sharedRestarts = result.restarts ?? []
+            } else {
+                var entries = Dictionary(uniqueKeysWithValues: restartHistory.map { ($0.date, $0) })
+                for restart in result.restarts ?? [] where restart.date >= start {
+                    entries[restart.date] = restart
+                }
+                storedRestarts = try JSONEncoder().encode(entries.values.sorted { $0.date > $1.date })
+                if let loss = result.lastLoss, loss >= start {
+                    lastLoss = matchesEvent(lastLoss) ? max(lastLoss, loss) : loss
+                }
             }
             status = days.isEmpty ? "No complete weekday calorie totals to share yet." : "Weekday scores synced."
         } catch {
