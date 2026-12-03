@@ -207,6 +207,17 @@ let leaderboardCalendar: Calendar = {
     return calendar
 }()
 
+func recordPeriodLabel(_ date: Date, quarter: Bool = false) -> String {
+    var format = Date.FormatStyle().month(.wide).year()
+    format.timeZone = leaderboardCalendar.timeZone
+    guard quarter, let lastMonth = leaderboardCalendar.date(byAdding: .month, value: 2, to: date) else {
+        return date.formatted(format)
+    }
+    var month = Date.FormatStyle().month(.wide)
+    month.timeZone = leaderboardCalendar.timeZone
+    return date.formatted(month) + "–" + lastMonth.formatted(format)
+}
+
 enum PersonalRecordPeriod: String, CaseIterable, Identifiable {
     case allTime = "All Time"
     case month = "This Month"
@@ -349,7 +360,8 @@ struct RunningRecordsView: View {
                             let result = record.calories.formatted(.number.precision(.fractionLength(0))) + " kcal"
                             NavigationLink {
                                 detail(title: period.rawValue, date: record.start, result: result, source: "Apple Health",
-                                       method: calorieMethod(period)) {
+                                       method: calorieMethod(period),
+                                       dateLabel: period == .month ? recordPeriodLabel(record.start) : nil) {
                                     if period == .hour {
                                         Section("Window start · Pacific time") {
                                             Text(pacificTime(record.start))
@@ -357,7 +369,8 @@ struct RunningRecordsView: View {
                                     }
                                 }
                             } label: {
-                                recordLine(period.rawValue, date: record.start, result: result, pacific: true)
+                                recordLine(period.rawValue, date: record.start, result: result, pacific: true,
+                                           dateLabel: period == .month ? recordPeriodLabel(record.start) : nil)
                             }
                         } else {
                             recordLine(period.rawValue, date: nil, result: nil)
@@ -369,12 +382,14 @@ struct RunningRecordsView: View {
                         ForEach(WeightLossPeriod.allCases) { period in
                             let record = best(in: cached.recentWeightLoss?[period], allTime: cached.weightLoss?[period], date: \.start)
                             let result = record.map { WeightLossRecord.display($0.pounds) }
+                            let dateLabel = period == .week ? nil : record.map { recordPeriodLabel($0.start, quarter: period == .quarter) }
                             NavigationLink {
                                 detail(title: period.title, date: record?.start, result: result, source: "Apple Health",
-                                       method: "First and last weigh-ins within a calendar period in Pacific time. Weeks start Monday.")
+                                       method: "First and last weigh-ins within a calendar period in Pacific time. Weeks start Monday.",
+                                       dateLabel: dateLabel)
                                 { EmptyView() }
                             } label: {
-                                recordLine(period.title, date: record?.start, result: result, pacific: true)
+                                recordLine(period.title, date: record?.start, result: result, pacific: true, dateLabel: dateLabel)
                             }
                         }
                     }
@@ -440,8 +455,8 @@ struct RunningRecordsView: View {
         .pickerStyle(.segmented)
     }
 
-    private func recordLine(_ title: String, date: Date?, result: String?, pacific: Bool = false) -> some View {
-        let formatted = date.map { recordDate($0, pacific: pacific) } ?? "—"
+    private func recordLine(_ title: String, date: Date?, result: String?, pacific: Bool = false, dateLabel: String? = nil) -> some View {
+        let formatted = dateLabel ?? date.map { recordDate($0, pacific: pacific) } ?? "—"
         return HStack(spacing: 8) {
             Text(title).frame(maxWidth: .infinity, alignment: .leading)
             Text(formatted).foregroundStyle(.secondary)
@@ -462,13 +477,14 @@ struct RunningRecordsView: View {
     }
 
     private func detail<Additional: View>(
-        title: String, date: Date?, result: String?, source: String?, method: String?,
+        title: String, date: Date?, result: String?, source: String?, method: String?, dateLabel: String? = nil,
         @ViewBuilder additional: () -> Additional
     ) -> some View {
         List {
             Section("Result") {
                 LabeledContent("Personal best", value: result ?? "No result")
-                if let date { LabeledContent("Date", value: recordDate(date, pacific: CaloriePeriod(rawValue: title) != nil)) }
+                if let dateLabel { LabeledContent("Period", value: dateLabel) }
+                else if let date { LabeledContent("Date", value: recordDate(date, pacific: CaloriePeriod(rawValue: title) != nil)) }
             }
             if let source {
                 Section("Source") {

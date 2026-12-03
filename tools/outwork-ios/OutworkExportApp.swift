@@ -56,16 +56,28 @@ struct OutworkExportApp: App {
                 NavigationStack {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
-                            ForEach(ChallengeAPI.Stage.sections) { stage in
-                                let games = ChallengeGame.allCases.filter { challengeStage(for: $0) == stage }
-                                if !games.isEmpty {
-                                    VStack(alignment: .leading, spacing: 10) {
-                                        Text(stage.title).font(.headline).accessibilityAddTraits(.isHeader)
-                                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
-                                            ForEach(games) { game in
-                                                challengeLink(game, stage: stage)
-                                            }
-                                        }
+                            if challengeGames(in: .inProgress).isEmpty {
+                                ContentUnavailableView("No active challenges", systemImage: "flag.checkered")
+                            } else {
+                                challengeGrid(for: .inProgress)
+                            }
+                            if challengeDates?.canEdit == true {
+                                Button {
+                                    editingChallengeDates = true
+                                } label: {
+                                    Label("Create a Group Challenge", systemImage: "plus")
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
+                            ForEach([ChallengeAPI.Stage.proposed, .completed]) { stage in
+                                if !challengeGames(in: stage).isEmpty {
+                                    NavigationLink {
+                                        ScrollView { challengeGrid(for: stage).padding() }
+                                            .navigationTitle(stage.title)
+                                    } label: {
+                                        Label(stage == .proposed ? "Upcoming Challenges" : "Completed Challenges",
+                                              systemImage: stage == .proposed ? "calendar" : "clock.arrow.circlepath")
                                     }
                                 }
                             }
@@ -123,6 +135,19 @@ struct OutworkExportApp: App {
         if let refreshed: ChallengeAPI.Schedule = try? await ChallengeAPI.request("challenge-dates") {
             challengeDates = refreshed
         }
+    }
+
+    private func challengeGames(in stage: ChallengeAPI.Stage) -> [ChallengeGame] {
+        ChallengeGame.allCases.filter { challengeStage(for: $0) == stage }
+    }
+
+    private func challengeGrid(for stage: ChallengeAPI.Stage) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
+            ForEach(challengeGames(in: stage)) { game in
+                challengeLink(game, stage: stage)
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     private func challengeStage(for game: ChallengeGame) -> ChallengeAPI.Stage {
@@ -1113,7 +1138,6 @@ private enum ChallengeAPI {
 
     enum Stage: String, Decodable, Identifiable {
         case available = "available", proposed = "proposed", inProgress = "in-progress", completed = "completed"
-        static let sections: [Self] = [.inProgress, .proposed, .available, .completed]
         var id: Self { self }
 
         var title: String {
