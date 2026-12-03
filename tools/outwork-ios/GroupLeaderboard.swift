@@ -60,6 +60,8 @@ private enum BoardMetric: Hashable, Identifiable {
 struct OutworkGroupBoard: View {
     static var hasSavedMembership: Bool { (try? BoardCredential.load()) != nil }
 
+    let globalRecords: Bool
+    @Binding var token: String?
     let calorieStandingsRequest: Int
     let syncHealthData: () async -> Void
     let lastHealthSync: Date?
@@ -70,9 +72,8 @@ struct OutworkGroupBoard: View {
     let weightLoss: () -> [WeightLossPeriod: WeightLossRecord]
     let periodCalories: (Date, Date) async throws -> (total: Double, missing: Int, count: Int)
 
-    @State private var globalRecords = false
-    @State private var metric: BoardMetric = .week
-    @State private var token: String?
+    @State private var selectedMetric: BoardMetric?
+    private var metric: BoardMetric { selectedMetric ?? (globalRecords ? .run(.mile) : .week) }
     @State private var code = ""
     @State private var name = ""
     @State private var board: GroupBoard?
@@ -120,13 +121,7 @@ struct OutworkGroupBoard: View {
                             }
                         }
                         .disabled(submitting)
-                        Picker("Who can see the standings", selection: $globalRecords) {
-                            Text("My Group").tag(false)
-                            Text("All Users").tag(true)
-                        }
-                        .pickerStyle(.segmented)
-                        .disabled(submitting)
-                        Picker("Standings", selection: $metric) {
+                        Picker("Standings", selection: Binding(get: { metric }, set: { selectedMetric = $0 })) {
                             if !globalRecords {
                                 Text("This Week").tag(BoardMetric.week)
                                 Text("This Month").tag(BoardMetric.month)
@@ -180,7 +175,7 @@ struct OutworkGroupBoard: View {
                     Link("Privacy & support", destination: URL(string: "https://cloudrouzan.com/OutworkNate/privacy/")!)
                 }
             }
-            .navigationTitle("Leaderboard")
+            .navigationTitle(globalRecords ? "All-Time Leaderboard" : "Group Records")
             .refreshable { await refresh() }
             .sheet(isPresented: $editingPhoto) {
                 BoardPhotoEditor(current: board?.avatar) { photo in
@@ -188,21 +183,17 @@ struct OutworkGroupBoard: View {
                     await refresh()
                 }
             }
-            .task {
-                token = try? BoardCredential.load()
+            .task(id: token) {
+                requestID = UUID()
+                board = nil
+                loading = false
                 if token != nil { await refresh() }
             }
             .onChange(of: lastHealthSync) { _, _ in
                 if token != nil, !submitting { Task { await refresh() } }
             }
-            .onChange(of: calorieStandingsRequest) { _, _ in
-                globalRecords = false
-                metric = .week
-            }
-            .onChange(of: globalRecords) { _, enabled in
-                board = nil
-                if enabled && (metric == .week || metric == .month) { metric = .run(.mile) }
-                Task { await refresh() }
+            .onChange(of: calorieStandingsRequest, initial: true) { _, request in
+                if request > 0 { selectedMetric = .week }
             }
             .onChange(of: metric) { _, _ in
                 board = nil
@@ -297,7 +288,7 @@ struct OutworkGroupBoard: View {
 
     @MainActor
     private func refresh() async {
-        guard token != nil else { return }
+        guard let token else { return }
         let requested = metric
         let scope = globalRecords
         let id = UUID()
@@ -309,10 +300,10 @@ struct OutworkGroupBoard: View {
             var query = [URLQueryItem(name: "metric", value: requested.key)]
             if scope { query.append(URLQueryItem(name: "scope", value: "all-users")) }
             let data = try await send("board", query: query)
-            guard requestID == id, requested == metric, globalRecords == scope else { return }
+            guard requestID == id, requested == metric, token == self.token, !Task.isCancelled else { return }
             board = try JSONDecoder().decode(GroupBoard.self, from: data)
         } catch {
-            if requestID == id { message = error.localizedDescription }
+            if requestID == id, !Task.isCancelled { message = error.localizedDescription }
         }
     }
 
