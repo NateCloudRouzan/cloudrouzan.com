@@ -604,19 +604,51 @@ struct OutwrkMeView<Records: View>: View {
     @State private var inviteError: String?
 
     @State private var profile: Profile?
+    @State private var editingName = false
+    @State private var draftName = ""
+    @State private var savingName = false
+    @State private var nameError: String?
     @State private var editingPhoto = false
     @State private var loading = false
     @State private var error: String?
 
     private struct Profile: Decodable {
-        let name: String
+        var name: String
         let group: String
+        let isDiesel: Bool?
         var avatar: String?
     }
 
     var body: some View {
         NavigationStack {
             List {
+                Section("Profile") {
+                    if let profile {
+                        HStack {
+                            BoardAvatar(photo: profile.avatar, name: profile.name)
+                            VStack(alignment: .leading) {
+                                Text(profile.name).font(.headline)
+                                Text(profile.group).font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }
+                        Button("Edit display name") {
+                            draftName = profile.name
+                            nameError = nil
+                            editingName = true
+                        }
+                        .disabled(savingName)
+                        if let nameError { Text(nameError).font(.footnote).foregroundStyle(.secondary) }
+                        Button("Edit profile photo") { editingPhoto = true }
+                    } else if token == nil {
+                        Button("Join a private group", action: openGroupRecords)
+                    } else if loading {
+                        ProgressView("Loading profile")
+                    }
+                    if let error {
+                        Text(error).foregroundStyle(.secondary)
+                        Button("Retry") { Task { await refresh() } }
+                    }
+                }
                 Section {
                     Button {
                         Task { await sync() }
@@ -632,26 +664,6 @@ struct OutwrkMeView<Records: View>: View {
                     }
                     if let healthMessage { Text(healthMessage).font(.footnote).foregroundStyle(.secondary) }
                 }
-                Section("Profile") {
-                    if let profile {
-                        HStack {
-                            BoardAvatar(photo: profile.avatar, name: profile.name)
-                            VStack(alignment: .leading) {
-                                Text(profile.name).font(.headline)
-                                Text(profile.group).font(.subheadline).foregroundStyle(.secondary)
-                            }
-                        }
-                        Button("Edit profile photo") { editingPhoto = true }
-                    } else if token == nil {
-                        Button("Join a private group", action: openGroupRecords)
-                    } else if loading {
-                        ProgressView("Loading profile")
-                    }
-                    if let error {
-                        Text(error).foregroundStyle(.secondary)
-                        Button("Retry") { Task { await refresh() } }
-                    }
-                }
                 NavigationLink("Personal Records", destination: records)
                 if token != nil {
                     sharingSettings
@@ -659,6 +671,14 @@ struct OutwrkMeView<Records: View>: View {
                 }
             }
             .navigationTitle("Me")
+            .alert("Edit display name", isPresented: $editingName) {
+                TextField("Display name", text: $draftName)
+                Button("Cancel", role: .cancel) {}
+                Button("Save") { Task { await saveDisplayName() } }
+                    .disabled(draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            } message: {
+                Text("This is the name shown next to your results.")
+            }
             .onChange(of: autoGroup) { _, enabled in if enabled { Task { await sync() } } }
             .onChange(of: autoDiesel) { _, enabled in if enabled { Task { await sync() } } }
             .confirmationDialog("Automatically share with all Outwrk users?", isPresented: $pendingAppWide, titleVisibility: .visible) {
@@ -696,7 +716,7 @@ struct OutwrkMeView<Records: View>: View {
     private var sharingSettings: some View {
         Section("Automatically Share on Sync") {
             Toggle("Me vs Diesel", isOn: $autoDiesel)
-                .disabled(profile?.name.lowercased() != "diesel" || !weightEnabled)
+                .disabled(!(profile?.isDiesel ?? (profile?.name.lowercased() == "diesel")) || !weightEnabled)
             Text("Shares Diesel’s seven-day pounds lost with your private group when Apple Health weight is enabled.")
                 .font(.footnote).foregroundStyle(.secondary)
             if autoDiesel, let dieselStatus { Text(dieselStatus).font(.footnote) }
@@ -731,6 +751,24 @@ struct OutwrkMeView<Records: View>: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
             if let inviteError { Text(inviteError).font(.footnote).foregroundStyle(.secondary) }
+        }
+    }
+
+    private struct DisplayName: Codable { let name: String }
+
+    private func saveDisplayName() async {
+        guard let token, !savingName else { return }
+        let name = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name != profile?.name else { return }
+        savingName = true
+        defer { savingName = false }
+        do {
+            let body = try JSONEncoder().encode(DisplayName(name: name))
+            let data = try await sendGroupRequest("profile", token: token, method: "PUT", body: body)
+            guard token == (try BoardCredential.load()) else { return }
+            profile?.name = try JSONDecoder().decode(DisplayName.self, from: data).name
+        } catch {
+            if token == (try? BoardCredential.load()) { nameError = error.localizedDescription }
         }
     }
 
