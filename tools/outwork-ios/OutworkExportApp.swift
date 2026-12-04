@@ -1429,6 +1429,37 @@ private struct ChallengeSignupView: View {
     }
 }
 
+private enum ChallengePickerSection: String, CaseIterable, Identifiable {
+    case oneVsAll = "One vs All"
+    case everyone = "Everyone vs Everyone"
+    case twoTeams = "Two Big Teams"
+    case partners = "Teams of Two"
+    case headToHead = "Head to Head"
+    case sharedGoal = "Shared Goal"
+
+    var id: Self { self }
+
+    var games: [ChallengeGame] {
+        switch self {
+        case .oneVsAll: [.sisyphus]
+        case .everyone: [.steps, .calories]
+        case .twoTeams: [.armyNavy]
+        case .partners: [.weakLink]
+        case .headToHead: [.roundRobin]
+        case .sharedGoal: [.groupWeight]
+        }
+    }
+
+    var cardioFormat: CardioFormat? {
+        switch self {
+        case .everyone: .individual
+        case .twoTeams: .teams
+        case .partners: .partners
+        default: nil
+        }
+    }
+}
+
 private struct ChallengeDateEditor: View {
     let schedule: ChallengeAPI.Schedule?
     let updated: () async -> Void
@@ -1509,23 +1540,16 @@ private struct ChallengeDateEditor: View {
                     }
                     if let error { Text(error) }
                 } else {
-                    ForEach(ChallengeGame.allCases) { option in
-                        Button {
-                            game = option
-                            loadDates(for: option)
-                        } label: {
-                            HStack(alignment: .top, spacing: 12) {
-                                Image(systemName: option.symbol).foregroundStyle(option.color)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(option.title).font(.headline)
-                                    Text(option.description).font(.subheadline).foregroundStyle(.secondary)
-                                    if let dates = schedule?.dates[option.rawValue] {
-                                        Text(dates.label).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
+                    ForEach(ChallengePickerSection.allCases) { section in
+                        Section(section.rawValue) {
+                            ForEach(section.games) { option in
+                                challengeOption(option)
+                            }
+                            if let format = section.cardioFormat,
+                               existingCardioFormat == nil || existingCardioFormat == format {
+                                challengeOption(.cardio, format: format)
                             }
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -1552,6 +1576,32 @@ private struct ChallengeDateEditor: View {
                 }
             }
         }
+    }
+
+    private var existingCardioFormat: CardioFormat? {
+        guard let dates = schedule?.dates[ChallengeGame.cardio.rawValue], dates.archivedOn == nil else { return nil }
+        return dates.cardioFormat ?? .individual
+    }
+
+    private func challengeOption(_ option: ChallengeGame, format: CardioFormat? = nil) -> some View {
+        Button {
+            game = option
+            loadDates(for: option)
+            if let format { cardioFormat = format }
+        } label: {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: option.symbol).foregroundStyle(option.color)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(option.title).font(.headline)
+                    Text(option.description).font(.subheadline).foregroundStyle(.secondary)
+                    if let dates = schedule?.dates[option.rawValue], dates.archivedOn == nil {
+                        Text(dates.label).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     private func archive() async {
