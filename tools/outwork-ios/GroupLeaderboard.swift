@@ -586,6 +586,8 @@ struct OutwrkMeView<Records: View>: View {
     let token: String?
     let records: () -> Records
     let openGroupRecords: () -> Void
+    let unreadActivity: Int
+    let activityRead: (Int) -> Void
     let sync: () async -> Void
     let syncing: Bool
     let lastSync: Date?
@@ -666,6 +668,15 @@ struct OutwrkMeView<Records: View>: View {
                 }
                 NavigationLink("Personal Records", destination: records)
                 if token != nil {
+                    NavigationLink {
+                        OutwrkActivityView(token: token, markRead: activityRead)
+                    } label: {
+                        HStack {
+                            Label("Activity", systemImage: "bell")
+                            Spacer()
+                            if unreadActivity > 0 { Text(unreadActivity.formatted()).foregroundStyle(.secondary) }
+                        }
+                    }
                     sharingSettings
                     inviteSettings
                 }
@@ -814,6 +825,139 @@ struct OutwrkMeView<Records: View>: View {
     }
 }
 
+enum OutwrkActivity {
+    static let cursorKey = "lastReadOutwrkActivity"
+
+    struct Count: Decodable { let unread: Int }
+
+    static func unread(token: String, after: Int) async throws -> Int {
+        let data = try await sendGroupRequest("activity-count", token: token,
+                                            query: [URLQueryItem(name: "after", value: String(after))])
+        return try JSONDecoder().decode(Count.self, from: data).unread
+    }
+}
+
+private struct OutwrkActivityView: View {
+    let token: String?
+    let markRead: (Int) -> Void
+    @State private var feed: Feed?
+    @State private var error: String?
+
+    private struct Feed: Decodable {
+        let records: [RecordNotice]
+        let challenges: [Reminder]
+    }
+
+    private struct RecordNotice: Decodable, Identifiable {
+        let id: Int
+        let name: String
+        let metric: String
+        let value: Double
+        let achieved: String
+        let source: String
+
+        private var board: BoardMetric? {
+            let key = String(metric.dropFirst(global ? "all-users:".count : 0))
+            let metrics = BoardMetric.records + WeightLossPeriod.allCases.map(BoardMetric.weightLoss) + [.week, .month]
+            return metrics.first { $0.key == key }
+        }
+
+        private var global: Bool { metric.hasPrefix("all-users:") }
+
+        var title: String { "\(name) beat your \(board?.title ?? "leaderboard") record" }
+
+        var result: String {
+            let score = board?.display(value) ?? value.formatted()
+            let date = board?.dateLabel(achieved) ?? achieved
+            let scope = global ? "All-Time Leaderboard" : "Group Records"
+            return "\(score) · \(date) · \(scope)"
+        }
+
+        var evidenceSource: String {
+            switch source {
+            case "gps": "GPS estimate"
+            case "screenshot": "Manually entered"
+            case "whole-run": "Whole-run time"
+            default: "Apple Health"
+            }
+        }
+    }
+
+    private struct Reminder: Decodable, Identifiable {
+        let challenge: String
+        let start: String
+        let end: String
+        var id: String { challenge }
+    }
+
+    var body: some View {
+        List {
+            if let feed {
+                Section("Challenge Reminders") {
+                    if feed.challenges.isEmpty { Text("No upcoming or active signups.") }
+                    ForEach(feed.challenges.sorted { ($0.start, $0.challenge) < ($1.start, $1.challenge) }) { reminder in
+                        if let game = ChallengeGame(rawValue: reminder.challenge) {
+                            LabeledContent {
+                                Text(reminderDate(reminder))
+                            } label: {
+                                Label(game.title, systemImage: game.symbol)
+                            }
+                        }
+                    }
+                }
+                Section("Leaderboard Activity") {
+                    if feed.records.isEmpty { Text("No record changes yet.") }
+                    ForEach(feed.records) { record in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(record.title).font(.headline)
+                            Text(record.result)
+                            Text(record.evidenceSource)
+                        }
+                        .font(.footnote)
+                    }
+                }
+            } else if error == nil {
+                ProgressView("Loading activity")
+            }
+            if let error {
+                Text(error)
+                Button("Retry") { Task { await refresh() } }
+            }
+        }
+        .navigationTitle("Activity")
+        .task(id: token) { await refresh() }
+        .refreshable { await refresh() }
+    }
+
+    private func reminderDate(_ reminder: Reminder) -> String {
+        let style = Date.ISO8601FormatStyle(timeZone: leaderboardCalendar.timeZone)
+            .year().month().day().dateSeparator(.dash)
+        let future = Date().formatted(style) < reminder.start
+        let key = future ? reminder.start : reminder.end
+        var display = Date.FormatStyle().month(.abbreviated).day()
+        display.timeZone = leaderboardCalendar.timeZone
+        return (future ? "Starts " : "Ends ") + ((try? style.parse(key))?.formatted(display) ?? key)
+    }
+
+    private func refresh() async {
+        error = nil
+        guard let token else {
+            error = "Join a group to see your activity."
+            feed = nil
+            return
+        }
+        do {
+            let data = try await sendGroupRequest("activity", token: token)
+            guard !Task.isCancelled else { return }
+            let loaded = try JSONDecoder().decode(Feed.self, from: data)
+            feed = loaded
+            if let latest = loaded.records.map(\.id).max() { markRead(latest) }
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+}
+
 private struct JoinGroup: Encodable { let name: String; let code: String }
 private struct JoinedGroup: Decodable { let token: String }
 private struct BoardFailure: Decodable { let error: String }
@@ -906,6 +1050,7 @@ enum BoardCredential {
         for key in [BoardRecordSharing.dieselKey, BoardRecordSharing.appWideKey, BoardRecordSharing.groupKey] {
             UserDefaults.standard.removeObject(forKey: key)
         }
+        UserDefaults.standard.removeObject(forKey: OutwrkActivity.cursorKey)
         SecItemDelete(inviteKey as CFDictionary)
     }
 

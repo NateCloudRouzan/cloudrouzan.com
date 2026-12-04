@@ -27,6 +27,8 @@ struct OutworkExportApp: App {
     @AppStorage(BoardRecordSharing.groupKey) private var autoShareGroup = false
     @State private var syncingAllData = false
     @State private var lastDataSync: Date?
+    @State private var unreadActivity = 0
+    @AppStorage(OutwrkActivity.cursorKey) private var lastReadActivity = 0
     @State private var automaticShareStatus: String?
     #if OUTWRK_ADMIN
     @State private var showingExport = false
@@ -113,12 +115,17 @@ struct OutworkExportApp: App {
                 OutwrkMeView(token: groupToken, records: {
                     RunningRecordsView(cached: healthSync.cached, weightEnabled: healthSync.weightEnabled,
                                        syncMessage: healthSync.message)
-                }, openGroupRecords: { selectedTab = .groupRecords },
-                   sync: { await syncAll(includeExport: true) }, syncing: syncingAllData,
+                }, openGroupRecords: { selectedTab = .groupRecords }, unreadActivity: unreadActivity,
+                   activityRead: { latest in
+                       lastReadActivity = max(lastReadActivity, latest)
+                       unreadActivity = 0
+                       Task { await refreshActivityCount() }
+                   }, sync: { await syncAll(includeExport: true) }, syncing: syncingAllData,
                    lastSync: healthSync.lastSync, healthMessage: healthSync.message,
                    weightEnabled: healthSync.weightEnabled, shareStatus: automaticShareStatus,
                    dieselStatus: comparison.automaticWeightShareStatus)
                     .tabItem { Label("Me", systemImage: "person.crop.circle") }
+                    .badge(unreadActivity)
                     .tag(Tab.me)
             }
             .task {
@@ -127,9 +134,11 @@ struct OutworkExportApp: App {
                 #endif
                 if OutworkGroupBoard.hasSavedMembership || wasAutoRefreshing || healthSync.weightEnabled { await syncAll() }
             }
+            .task(id: groupToken) { await refreshActivityCount() }
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active else { return }
                 Task {
+                    await refreshActivityCount()
                     if (autoShareWeightLoss || autoShareAppWide || autoShareGroup),
                        healthSync.lastSync.map({ Date().timeIntervalSince($0) > 900 }) ?? true {
                         await syncAll()
@@ -290,6 +299,7 @@ struct OutworkExportApp: App {
             lastDataSync = Date()
         }
         await healthSync.refresh(using: exporter, comparison: comparison)
+        await refreshActivityCount()
         #if OUTWRK_ADMIN
         if includeExport { await exporter.refreshIfConfigured() }
         #endif
@@ -317,6 +327,18 @@ struct OutworkExportApp: App {
         }
         if token == (try? BoardCredential.load()) {
             automaticShareStatus = status.isEmpty ? nil : status.joined(separator: "\n")
+        }
+    }
+
+    private func refreshActivityCount() async {
+        guard let token = groupToken else {
+            unreadActivity = 0
+            return
+        }
+        let cursor = lastReadActivity
+        if let count = try? await OutwrkActivity.unread(token: token, after: cursor),
+           token == groupToken, cursor == lastReadActivity, !Task.isCancelled {
+            unreadActivity = count
         }
     }
 
@@ -1184,7 +1206,7 @@ private struct SisyphusClimbArtwork: View {
     }
 }
 
-private enum ChallengeGame: String, CaseIterable, Identifiable {
+enum ChallengeGame: String, CaseIterable, Identifiable {
     case sisyphus, roundRobin = "round-robin", weakLink = "weak-link", armyNavy = "army-navy"
     case groupWeight = "group-weight", calories = "calorie-standings", cardio = "cardio-points", steps = "daily-steps"
     var id: Self { self }
