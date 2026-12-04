@@ -4,16 +4,72 @@ import Security
 import SwiftUI
 import UIKit
 
+enum RecordBoardCategory: String, CaseIterable, Identifiable {
+    case running = "Running", biking = "Biking", calories = "Calories", weight = "Weight"
+
+    var id: Self { self }
+
+    var symbol: String {
+        switch self {
+        case .running: "figure.run"
+        case .biking: "bicycle"
+        case .calories: "flame.fill"
+        case .weight: "scalemass"
+        }
+    }
+}
+
+struct RecordCategoryBar: View {
+    @Binding var selection: RecordBoardCategory
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6),
+                                count: typeSize.isAccessibilitySize ? 2 : 4), spacing: 6) {
+            ForEach(RecordBoardCategory.allCases) { category in
+                Button {
+                    selection = category
+                } label: {
+                    VStack(spacing: 5) {
+                        Image(systemName: category.symbol).font(.title3)
+                            .accessibilityHidden(true)
+                        Text(category.rawValue).font(.caption.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .foregroundStyle(selection == category ? Color.accentColor : Color.primary)
+                    .background(selection == category ? Color.accentColor.opacity(0.12) : .clear,
+                                in: RoundedRectangle(cornerRadius: 10))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selection == category ? .isSelected : [])
+            }
+        }
+    }
+}
+
 private enum BoardMetric: Hashable, Identifiable {
     case run(RecordCategory)
+    case bike(CyclingMetric)
     case calorie(CaloriePeriod)
     case weightLoss(WeightLossPeriod)
     case week
     case month
 
-    static let records = RecordCategory.allCases.map(Self.run) + CaloriePeriod.allCases.map(Self.calorie)
+    static let records = RecordCategory.allCases.map(Self.run) + CyclingMetric.allCases.map(Self.bike)
+        + CaloriePeriod.allCases.map(Self.calorie)
+
+    static func boards(in category: RecordBoardCategory, global: Bool) -> [Self] {
+        switch category {
+        case .running: RecordCategory.allCases.map(Self.run)
+        case .biking: CyclingMetric.allCases.map(Self.bike)
+        case .calories: (global ? [] : [.week, .month]) + CaloriePeriod.allCases.map(Self.calorie)
+        case .weight: WeightLossPeriod.allCases.map(Self.weightLoss)
+        }
+    }
     var title: String {
         switch self {
+        case .bike(let metric): metric.rawValue
         case .calorie(let period): period.title
         case .weightLoss(let period): period.title
         case .week: "Weekly Calories"
@@ -27,6 +83,7 @@ private enum BoardMetric: Hashable, Identifiable {
     var key: String {
         switch self {
         case .run(let category): category.rawValue
+        case .bike(let metric): metric.boardKey
         case .calorie(let period): period.rawValue
         case .weightLoss(let period): period.key
         case .week: "week-calories"
@@ -49,6 +106,8 @@ private enum BoardMetric: Hashable, Identifiable {
         switch self {
         case .run(let category):
             category.display(RunningRecord(seconds: value, date: .distantPast, method: "", meters: value))
+        case .bike(let metric):
+            metric.display(value)
         case .weightLoss:
             WeightLossRecord.display(value)
         default:
@@ -72,7 +131,9 @@ struct OutworkGroupBoard: View {
     let weightLoss: () -> [WeightLossPeriod: WeightLossRecord]
     let periodCalories: (Date, Date) async throws -> (total: Double, missing: Int, count: Int)
 
+    @State private var selectedCategory: RecordBoardCategory?
     @State private var selectedMetric: BoardMetric?
+    private var category: RecordBoardCategory { selectedCategory ?? (globalRecords ? .running : .calories) }
     private var metric: BoardMetric { selectedMetric ?? (globalRecords ? .run(.mile) : .week) }
     @State private var code = ""
     @State private var name = ""
@@ -111,26 +172,34 @@ struct OutworkGroupBoard: View {
                         .listRowInsets(EdgeInsets())
                     }
                     Section {
-                        Picker("Standings", selection: Binding(get: { metric }, set: { selectedMetric = $0 })) {
-                            if !globalRecords {
-                                Text("This Week").tag(BoardMetric.week)
-                                Text("This Month").tag(BoardMetric.month)
-                            }
-                            Section("All-Time Records") {
-                                ForEach(BoardMetric.records) { item in Text(item.title).tag(item) }
-                            }
-                            Section("Weight Lost · All-Time Records") {
-                                ForEach(WeightLossPeriod.allCases) { period in
-                                    Text(period.title).tag(BoardMetric.weightLoss(period))
+                        RecordCategoryBar(selection: Binding(get: { category }, set: selectCategory))
+                            .disabled(submitting)
+                    }
+                    Section(category.rawValue) {
+                        ForEach(BoardMetric.boards(in: category, global: globalRecords)) { board in
+                            Button {
+                                selectedMetric = board
+                            } label: {
+                                HStack {
+                                    Text(board.title)
+                                    Spacer()
+                                    if metric == board {
+                                        Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                                    }
                                 }
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(metric == board ? .isSelected : [])
+                            .disabled(submitting)
                         }
-                        .disabled(submitting)
-                        Button("Share this category") { confirmShare = true }
+                    }
+                    Section {
+                        Button("Share \(metric.title)") { confirmShare = true }
                             .disabled(submitting || healthSyncInProgress)
                         if healthSyncInProgress { ProgressView("Syncing Health Data") }
                     }
-                    Section(board?.group ?? "Top 25") {
+                    Section(metric.title + " · Top 25") {
                         if loading { ProgressView("Loading standings") }
                         if let board {
                             if board.period != "all" { Text("Period starts \(board.period) · Pacific time") }
@@ -177,7 +246,10 @@ struct OutworkGroupBoard: View {
                 if token != nil, !submitting { Task { await refresh() } }
             }
             .onChange(of: calorieStandingsRequest, initial: true) { _, request in
-                if request > 0 { selectedMetric = .week }
+                if request > 0 {
+                    selectCategory(.calories)
+                    selectedMetric = .week
+                }
             }
             .onChange(of: metric) { _, _ in
                 board = nil
@@ -200,6 +272,12 @@ struct OutworkGroupBoard: View {
                 Button("Leave group", role: .destructive) { Task { await leave() } }
             }
         }
+    }
+
+    private func selectCategory(_ next: RecordBoardCategory) {
+        guard next != category else { return }
+        selectedCategory = next
+        selectedMetric = BoardMetric.boards(in: next, global: globalRecords).first
     }
 
     private var bulkShareTitle: String {
@@ -371,6 +449,11 @@ struct OutworkGroupBoard: View {
                     return BoardScore(metric: metric.key, value: category == .farthest ? record.meters ?? 0 : record.seconds,
                                       achieved: date, source: source)
                 }.prefix(25).map { $0 }
+        case .bike(let ride):
+            let results = saved.cyclingHistory?[ride] ?? saved.cycling?[ride].map { [$0] } ?? []
+            return results.map {
+                BoardScore(metric: metric.key, value: $0.value, achieved: boardDate($0.date), source: "health")
+            }
         case .calorie(let period):
             let results = saved.calorieHistory?[period] ?? saved.calories?[period].map { [$0] } ?? []
             return results.map {
@@ -422,6 +505,11 @@ struct OutworkGroupBoard: View {
                 .min(by: { category.ranksBefore($0.0, $1.0) }) else { throw BoardError.message("No qualifying result yet.") }
             return BoardScore(metric: metric.key, value: category == .farthest ? result.0.meters ?? 0 : result.0.seconds,
                               achieved: boardDate(result.0.date), source: result.1)
+        case .bike(let ride):
+            guard let record = history().cycling?[ride] else {
+                throw BoardError.message("Sync Health Data to load your biking records.")
+            }
+            return BoardScore(metric: metric.key, value: record.value, achieved: boardDate(record.date), source: "health")
         case .calorie(let period):
             guard let record = try await calories()[period] else { throw BoardError.message("No calorie result yet.") }
             return BoardScore(metric: metric.key, value: record.calories, achieved: boardDate(record.start), source: "health")

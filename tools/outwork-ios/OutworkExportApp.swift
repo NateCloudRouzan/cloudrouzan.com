@@ -3351,6 +3351,9 @@ private final class HealthSync: ObservableObject {
             } else {
                 next.cycling = refreshed.all
                 next.cyclingByEnvironment = refreshed.byEnvironment
+                next.cyclingHistory = refreshed.history[.all]?.mapValues { entries in
+                    Array(entries.values.sorted { (-$0.value, $0.date) < (-$1.value, $1.date) }.prefix(25))
+                }
                 next.recentCycling = refreshed.history.mapValues { metrics in
                     metrics.mapValues { entries in
                         entries.values.filter { $0.date >= cutoff }.sorted { (-$0.value, $0.date) < (-$1.value, $1.date) }
