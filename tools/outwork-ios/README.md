@@ -31,9 +31,13 @@ node scripts/import-outwork-workouts.mjs "/path/to/outwork-workouts.json" --writ
 
 The second command updates the website’s local daily data file. Anyone who can
 access the deployed site can read the daily values included in a public build.
-Review the first import before committing or deploying it. A macOS LaunchAgent
-can run the second command on a daily schedule once the file path and the live
-export have been verified. The importer does not commit or deploy changes.
+Review the first import before committing or deploying it. The importer only writes
+the local feed. On Nate’s Mac, the Outwork LaunchAgent runs
+`scripts/publish-outwork-workouts.sh` from a dedicated `automation/outwork-workouts`
+checkout. It checks for new summaries at 7 a.m. Pacific and retries every 15 minutes
+until the day’s feed is current. The publisher opens a pull request containing only
+the public summary and merges it after the Cloudflare preview passes. Logs are in
+`~/Library/Logs/OutworkImport.log` and `~/Library/Logs/OutworkImport-error.log`.
 
 The export lists the distinct HealthKit workout types for each day.
 Days use Pacific time. Calories and duration are workout totals. Daily heart
