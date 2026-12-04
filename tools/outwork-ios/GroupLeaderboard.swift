@@ -162,7 +162,7 @@ struct OutworkGroupBoard: View {
                 } else {
                     Section {
                         Button { confirmBulkShare = true } label: {
-                            Label(bulkShareTitle, systemImage: "arrow.clockwise")
+                            Label(bulkShareTitle, systemImage: "square.and.arrow.up")
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
@@ -223,9 +223,9 @@ struct OutworkGroupBoard: View {
                      ? "All signed-in Outwrk users can see your display name, result, date, and source."
                      : "Group members can see your display name, result, date, and source.")
             }
-            .confirmationDialog(globalRecords ? "Sync and share all eligible records with all users?" : "Sync and share all eligible results with your group?",
+            .confirmationDialog(globalRecords ? "Share all eligible records with all users?" : "Share all eligible results with your group?",
                                 isPresented: $confirmBulkShare, titleVisibility: .visible) {
-                Button("Sync & Share") { Task { await shareAll() } }
+                Button("Share All Results") { Task { await shareAll() } }
             } message: {
                 Text("Shares up to 25 dates per category, including qualifying pounds-lost records if enabled. Individual weigh-ins and evidence photos stay on your iPhone.")
             }
@@ -281,8 +281,7 @@ struct OutworkGroupBoard: View {
     }
 
     private var bulkShareTitle: String {
-        if healthSyncInProgress { return "Syncing Health Data…" }
-        return sharingAll ? "Sharing Results…" : "Sync & Share All Results"
+        return sharingAll ? "Sharing Results…" : "Share All Results"
     }
 
     private func resultDetail(_ row: BoardRow, category: BoardMetric) -> some View {
@@ -397,14 +396,13 @@ struct OutworkGroupBoard: View {
             submitting = false
         }
         message = nil
-        await syncHealthData()
         guard !Task.isCancelled else { return }
         do {
             let count = try await BoardRecordSharing.publish(token: token, global: globalRecords,
                 saved: history(), weight: weightLoss(), periodCalories: periodCalories)
             await refresh()
             if message == nil {
-                message = count == 0 ? "No eligible results to share." : "Shared \(count) results."
+                message = count == 0 ? "No eligible results to share. Use Sync All Data in Me to refresh your records." : "Shared \(count) results."
             }
         } catch { message = error.localizedDescription }
     }
@@ -442,7 +440,7 @@ struct OutworkGroupBoard: View {
                               achieved: BoardRecordSharing.boardDate(result.0.date), source: result.1)
         case .bike(let ride):
             guard let record = history().cycling?[ride] else {
-                throw BoardError.message("Sync Health Data to load your biking records.")
+                throw BoardError.message("Use Sync All Data in Me to load your biking records.")
             }
             return BoardScore(metric: metric.key, value: record.value, achieved: BoardRecordSharing.boardDate(record.date), source: "health")
         case .calorie(let period):
@@ -589,6 +587,9 @@ struct OutwrkMeView<Records: View>: View {
     let records: () -> Records
     let openGroupRecords: () -> Void
     let sync: () async -> Void
+    let syncing: Bool
+    let lastSync: Date?
+    let healthMessage: String?
     let weightEnabled: Bool
     let shareStatus: String?
     let dieselStatus: String?
@@ -616,6 +617,21 @@ struct OutwrkMeView<Records: View>: View {
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    Button {
+                        Task { await sync() }
+                    } label: {
+                        Label(syncing ? "Syncing All Data…" : "Sync All Data", systemImage: "arrow.clockwise")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(syncing)
+                    if let lastSync {
+                        Text("Health data updated \(lastSync.formatted(date: .abbreviated, time: .shortened)).")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if let healthMessage { Text(healthMessage).font(.footnote).foregroundStyle(.secondary) }
+                }
                 Section("Profile") {
                     if let profile {
                         HStack {

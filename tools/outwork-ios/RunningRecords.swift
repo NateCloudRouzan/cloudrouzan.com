@@ -451,7 +451,7 @@ struct RunningRecordsView: View {
                 if period != .allTime {
                     Text("Record dates use Pacific time. Weekly, monthly, and quarterly results are dated by the start of the period.")
                 }
-                Text("Use Sync Health Data in Me vs Diesel to update these records.")
+                Text("Use Sync All Data in Me to update these records.")
                 Text("Results use elapsed time and stay on this iPhone.")
             }
         }
