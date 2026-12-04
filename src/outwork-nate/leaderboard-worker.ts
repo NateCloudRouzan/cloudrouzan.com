@@ -884,6 +884,33 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       return reply({ lastLoss: result?.lastLoss ?? null, restarts: JSON.parse(result?.entries ?? "[]") });
     }
 
+    if (route === "activity-count" && request.method === "GET") {
+      const after = Number(url.searchParams.get("after"));
+      if (!Number.isSafeInteger(after) || after < 0) return reply({ error: "Invalid activity marker." }, 400);
+      const result = await db.prepare("SELECT count(*) AS unread FROM outwork_record_activity WHERE recipient_id = ? AND id > ?")
+        .bind(member.id, after).first<{ unread: number }>();
+      return reply({ unread: result?.unread ?? 0 });
+    }
+
+    if (route === "activity" && request.method === "GET") {
+      const activity = await db.prepare(`SELECT json_group_array(json_object(
+        'id', id, 'name', name, 'metric', metric, 'value', value, 'achieved', achieved, 'source', source,
+        'created', created)) AS items
+        FROM (SELECT a.id, actor.name, a.metric, a.value, a.achieved, a.source, a.created
+          FROM outwork_record_activity a JOIN outwork_members actor ON actor.id = a.actor_id
+          WHERE a.recipient_id = ? ORDER BY a.created DESC, a.id DESC LIMIT 50)`)
+        .bind(member.id).first<{ items: string }>();
+      const reminders = await Promise.all([...challenges].map(async challenge => {
+        const dates = await challengeDates(db, member.group_id, challenge);
+        if (!dates || dates.archivedOn || dates.end < current.today) return null;
+        const key = challengeKey(dates);
+        const signup = await db.prepare(`SELECT 1 FROM outwork_scores WHERE member_id = ? AND metric = ? AND period = ?`)
+          .bind(member.id, "challenge-signup:" + challenge, key).first();
+        return signup ? { challenge, start: dates.start, end: dates.end } : null;
+      }));
+      return reply({ records: JSON.parse(activity?.items ?? "[]"), challenges: reminders.filter(Boolean) });
+    }
+
     if (route === "scores" && request.method === "PUT") {
       const payload = await readPayload(request, 8192).catch(() => null);
       const history = payload?.history === true;
@@ -907,7 +934,29 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
         return reply({ error: "Only all-time records can be shared across groups." }, 400);
       }
       const updated = new Date().toISOString();
-      await db.batch(scores.map(({ metric, value, achieved, source }) => {
+      const best = new Map<string, Score>();
+      for (const score of scores) {
+        const previous = best.get(score.metric);
+        const better = previous && (fastest.has(score.metric) ? score.value < previous.value : score.value > previous.value);
+        if (!previous || better || (score.value === previous.value && score.achieved < previous.achieved)) best.set(score.metric, score);
+      }
+      const notices = [...best.values()].map(({ metric, value, achieved, source }) => {
+        const direction = fastest.has(metric) ? "ASC" : "DESC";
+        const comparison = fastest.has(metric) ? ">" : "<";
+        const key = global ? "all-users:" + metric : metric;
+        const period = periodFor(metric, current);
+        const dateFilter = periodic.has(metric) ? "s.period = ?" : "(s.period = ? OR s.period = s.achieved)";
+        return db.prepare(`INSERT OR IGNORE INTO outwork_record_activity
+          (recipient_id, actor_id, metric, period, value, achieved, source, created)
+          SELECT DISTINCT leader.member_id, ?, ?, ?, ?, ?, ?, ? FROM (
+            SELECT s.member_id, s.value, dense_rank() OVER (ORDER BY s.value ${direction}) AS rank
+            FROM outwork_scores s JOIN outwork_members m ON m.id = s.member_id
+            WHERE s.metric = ? AND ${dateFilter} AND (? = 1 OR m.group_id = ?)
+          ) leader WHERE leader.rank = 1 AND leader.member_id != ? AND leader.value ${comparison} ?`)
+          .bind(member.id, key, period, value, achieved, source, updated, key, period, global ? 1 : 0,
+            member.group_id, member.id, value);
+      });
+      const writes = scores.map(({ metric, value, achieved, source }) => {
         const comparison = fastest.has(metric) ? "<" : ">";
         const update = periodic.has(metric) ? "1" : `excluded.value ${comparison} outwork_scores.value
           OR (excluded.value = outwork_scores.value AND excluded.achieved < outwork_scores.achieved)`;
@@ -915,7 +964,8 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
           VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (member_id, metric, period) DO UPDATE SET
           value = excluded.value, achieved = excluded.achieved, source = excluded.source, updated = excluded.updated
           WHERE ${update}`).bind(member.id, global ? "all-users:" + metric : metric, history ? achieved : periodFor(metric, current), value, achieved, source, updated);
-      }));
+      });
+      await db.batch([...notices, ...writes]);
       return reply({ saved: scores.length });
     }
 

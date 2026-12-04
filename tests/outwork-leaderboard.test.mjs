@@ -11,6 +11,7 @@ function fixture() {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec(migration);
   sqlite.exec(readFileSync(new URL("../migrations/0003_outwork_profile_photos.sql", import.meta.url), "utf8"));
+  sqlite.exec(readFileSync(new URL("../migrations/0004_outwork_activity.sql", import.meta.url), "utf8"));
   const insertGroup = sqlite.prepare("INSERT INTO outwork_groups VALUES (?, ?, ?)");
   const code = "1".repeat(32);
   const otherCode = "2".repeat(32);
@@ -623,4 +624,25 @@ test("renaming a profile keeps scores, checks unique names, and preserves Diesel
   assert.equal((await endpoint(date, { token: teammate, method: "PUT", data: { pounds: 2 } })).status, 403);
   assert.equal((await endpoint(date, { token: diesel, method: "PUT", data: { pounds: 2 } })).status, 200);
   assert.deepEqual((await endpoint(date, { token: teammate })).body, { pounds: 2 });
+});
+
+test("activity reports a strictly beaten record only to its previous leader", async () => {
+  const { endpoint, join, share, otherCode } = fixture();
+  const leader = await join("Leader");
+  const challenger = await join("Challenger");
+  const outsider = await join("Outside", otherCode);
+  await share(leader, "Mile", 420);
+  await share(challenger, "Mile", 420);
+  assert.deepEqual((await endpoint("activity", { token: leader })).body.records, []);
+  await share(outsider, "Mile", 380);
+  await share(challenger, "Mile", 390, "2024-06-02");
+  await share(challenger, "Mile", 390, "2024-06-02");
+  const records = (await endpoint("activity", { token: leader })).body.records;
+  assert.equal(records.length, 1);
+  assert.deepEqual((await endpoint("activity-count", { token: leader })).body, { unread: 1 });
+  assert.deepEqual((await endpoint("activity-count?after=" + records[0].id, { token: leader })).body, { unread: 0 });
+  assert.deepEqual([records[0].name, records[0].metric, records[0].value, records[0].achieved],
+    ["Challenger", "Mile", 390, "2024-06-02"]);
+  assert.deepEqual((await endpoint("activity", { token: challenger })).body.records, []);
+  assert.deepEqual((await endpoint("activity", { token: outsider })).body.records, []);
 });
