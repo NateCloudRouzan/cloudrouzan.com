@@ -581,3 +581,18 @@ test("Daily Steps ranks goal days, caps available points, and accepts a final sy
   assert.equal((await board(owner)).body.open, false);
   assert.deepEqual((await board(owner)).body.rows.map(({ points }) => points), [2, 0]);
 });
+
+test("biking records rank higher results first and support private and all-user boards", async () => {
+  const { endpoint, join, share } = fixture();
+  const rider = await join("Rider");
+  const teammate = await join("Teammate");
+  await share(rider, "Farthest Ride", 12000);
+  await share(teammate, "Farthest Ride", 9000);
+  const path = "board?metric=Farthest%20Ride";
+  assert.deepEqual((await endpoint(path, { token: rider })).body.rows.map(row => row.value), [12000, 9000]);
+  const published = await endpoint("scores", { token: teammate, method: "PUT", data: {
+    scope: "all-users", history: true, scores: [{ metric: "Farthest Ride", value: 9000, achieved: "2024-06-01", source: "health" }],
+  } });
+  assert.equal(published.status, 200);
+  assert.deepEqual((await endpoint(path + "&scope=all-users", { token: rider })).body.rows.map(row => row.value), [9000]);
+});

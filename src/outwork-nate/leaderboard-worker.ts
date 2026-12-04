@@ -15,6 +15,7 @@ const periodic = new Set(["week-calories", "month-calories"]);
 const weightLoss = new Set(["weight-loss-week", "weight-loss-month", "weight-loss-quarter"]);
 const metrics = new Set([
   ...fastest, ...periodic, ...weightLoss, "Farthest Run", "Longest Run",
+  "Farthest Ride", "Longest Ride", "Most Calories on a Ride",
   "Most in an hour", "Most in a day", "Most in a week", "Most in a month",
 ]);
 const sources = new Set(["health", "gps", "screenshot", "whole-run"]);
