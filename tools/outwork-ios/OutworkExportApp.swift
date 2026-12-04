@@ -1600,6 +1600,47 @@ private struct ChallengeDateEditor: View {
     }
 }
 
+private enum ChallengeMedal: Int {
+    case gold = 1, silver, bronze
+
+    static func place<Score: Comparable>(for score: Score?, among scores: [Score]) -> Self? {
+        guard let score else { return nil }
+        return Self(rawValue: scores.count { $0 > score } + 1)
+    }
+
+    var icon: String {
+        switch self {
+        case .gold: "🥇"
+        case .silver: "🥈"
+        case .bronze: "🥉"
+        }
+    }
+
+    var accessibilityLabel: String {
+        switch self {
+        case .gold: "First place"
+        case .silver: "Second place"
+        case .bronze: "Third place"
+        }
+    }
+}
+
+private struct ChallengeStandingName: View {
+    let name: String
+    let medal: ChallengeMedal?
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if let medal {
+                Text(medal.icon).font(.footnote)
+            }
+            Text(name)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(medal.map { "\($0.accessibilityLabel), \(name)" } ?? name)
+    }
+}
+
 private struct DailyStepsChallenge: View {
     let exporter: WorkoutExporter
 
@@ -1650,8 +1691,13 @@ private struct DailyStepsChallenge: View {
                 }
                 Section("Standings") {
                     if board.rows.isEmpty { Text("No entries yet.") }
+                    let scores = board.rows.compactMap(\.points)
                     ForEach(board.rows) { row in
-                        LabeledContent(row.name, value: row.points.map { $0.formatted() + " pts" } ?? "Waiting for sync")
+                        LabeledContent {
+                            Text(row.points.map { $0.formatted() + " pts" } ?? "Waiting for sync")
+                        } label: {
+                            ChallengeStandingName(name: row.name, medal: .place(for: row.points, among: scores))
+                        }
                     }
                     if !board.open, let top = board.rows.first?.points {
                         let winners = board.rows.filter { $0.points == top }.map(\.name)
@@ -1750,12 +1796,18 @@ private struct CardioPointsChallenge: View {
                     }
                     Section("Standings") {
                         if board.rows.isEmpty { Text("No entries yet.") }
+                        let scores = board.rows.filter { $0.submitted > 0 }.map(\.points)
                         ForEach(board.rows) { row in
                             VStack(alignment: .leading, spacing: 4) {
-                                LabeledContent(row.name + (row.id == board.team ? " (You)" : ""),
-                                               value: row.submitted > 0
-                                               ? row.points.formatted(.number.precision(.fractionLength(0...2))) + " pts"
-                                               : "Waiting for sync")
+                                LabeledContent {
+                                    Text(row.submitted > 0
+                                         ? row.points.formatted(.number.precision(.fractionLength(0...2))) + " pts"
+                                         : "Waiting for sync")
+                                } label: {
+                                    let medal: ChallengeMedal? = dates.cardioFormat == .individual && row.submitted > 0
+                                        ? .place(for: row.points, among: scores) : nil
+                                    ChallengeStandingName(name: row.name + (row.id == board.team ? " (You)" : ""), medal: medal)
+                                }
                                 if row.members > 1 {
                                     Text("\(row.submitted) of \(row.members) members synced")
                                         .font(.caption).foregroundStyle(.secondary)
@@ -2075,8 +2127,13 @@ private struct CalorieEventView: View {
                 }
                 Section("Top 25") {
                     if board.rows.isEmpty { Text("No results shared yet.") }
+                    let scores = board.rows.map(\.value)
                     ForEach(board.rows) { row in
-                        LabeledContent(row.name, value: row.value.formatted(.number.precision(.fractionLength(0...2))) + " kcal")
+                        LabeledContent {
+                            Text(row.value.formatted(.number.precision(.fractionLength(0...2))) + " kcal")
+                        } label: {
+                            ChallengeStandingName(name: row.name, medal: .place(for: row.value, among: scores))
+                        }
                     }
                 }
             }
