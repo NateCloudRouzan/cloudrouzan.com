@@ -25,7 +25,8 @@ struct OutworkExportApp: App {
     @AppStorage(BoardRecordSharing.dieselKey) private var autoShareWeightLoss = false
     @AppStorage(BoardRecordSharing.appWideKey) private var autoShareAppWide = false
     @AppStorage(BoardRecordSharing.groupKey) private var autoShareGroup = false
-    @State private var sharingAutomatically = false
+    @State private var syncingAllData = false
+    @State private var lastDataSync: Date?
     @State private var automaticShareStatus: String?
     #if OUTWRK_ADMIN
     @State private var showingExport = false
@@ -112,7 +113,9 @@ struct OutworkExportApp: App {
                 OutwrkMeView(token: groupToken, records: {
                     RunningRecordsView(cached: healthSync.cached, weightEnabled: healthSync.weightEnabled,
                                        syncMessage: healthSync.message)
-                }, openGroupRecords: { selectedTab = .groupRecords }, sync: { await syncAll() },
+                }, openGroupRecords: { selectedTab = .groupRecords },
+                   sync: { await syncAll(includeExport: true) }, syncing: syncingAllData,
+                   lastSync: healthSync.lastSync, healthMessage: healthSync.message,
                    weightEnabled: healthSync.weightEnabled, shareStatus: automaticShareStatus,
                    dieselStatus: comparison.automaticWeightShareStatus)
                     .tabItem { Label("Me", systemImage: "person.crop.circle") }
@@ -143,7 +146,7 @@ struct OutworkExportApp: App {
         OutworkGroupBoard(
             globalRecords: global, token: $groupToken,
             calorieStandingsRequest: global ? 0 : calorieStandingsRequest,
-            syncHealthData: { await syncAll(automaticallyShare: false) }, lastHealthSync: healthSync.lastSync, healthSyncInProgress: healthSync.running,
+            syncHealthData: { await syncAll(automaticallyShare: false) }, lastHealthSync: lastDataSync, healthSyncInProgress: syncingAllData,
             running: {
                 if let cached = healthSync.cached.running { return cached }
                 return try await exporter.runningRecords()
@@ -279,12 +282,18 @@ struct OutworkExportApp: App {
         return component == .day ? start : start + " – " + lastDay.formatted(format)
     }
 
-    private func syncAll(automaticallyShare: Bool = true) async {
-        guard !healthSync.running else { return }
+    private func syncAll(automaticallyShare: Bool = true, includeExport: Bool = false) async {
+        guard !syncingAllData else { return }
+        syncingAllData = true
+        defer {
+            syncingAllData = false
+            lastDataSync = Date()
+        }
         await healthSync.refresh(using: exporter, comparison: comparison)
-        guard automaticallyShare, let token = try? BoardCredential.load(), !sharingAutomatically else { return }
-        sharingAutomatically = true
-        defer { sharingAutomatically = false }
+        #if OUTWRK_ADMIN
+        if includeExport { await exporter.refreshIfConfigured() }
+        #endif
+        guard automaticallyShare, let token = try? BoardCredential.load() else { return }
         if autoShareWeightLoss, healthSync.weightEnabled {
             await comparison.shareLatestWeightLoss(using: exporter)
         }
@@ -2851,14 +2860,6 @@ private struct CalorieChallenge: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 18) {
-                    Button {
-                        Task { await sync() }
-                    } label: {
-                        Label(healthSync.running ? "Syncing Health Data…" : "Sync Health Data", systemImage: "arrow.clockwise")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(healthSync.running)
                     fightCard
                     Toggle("Use Apple Health weight for comparisons", isOn: $healthSync.weightEnabled)
                         .onChange(of: healthSync.weightEnabled) { _, enabled in
