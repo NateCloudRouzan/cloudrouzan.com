@@ -87,7 +87,7 @@ function scoreFrom(raw: unknown, current: ReturnType<typeof periods>): Score {
   return { metric, value: Math.round(value * 100) / 100, achieved, source };
 }
 
-const challenges = new Set(["sisyphus", "weak-link", "round-robin", "calorie-standings", "army-navy", "group-weight", "cardio-points"]);
+const challenges = new Set(["sisyphus", "weak-link", "round-robin", "calorie-standings", "army-navy", "group-weight", "cardio-points", "daily-steps"]);
 type ChallengeDates = {
   start: string; end: string; goal?: number; balanceByCalories?: boolean;
   climber?: { id: string; name: string }; isClimber?: boolean; cardioFormat?: string; archivedOn?: string;
@@ -146,7 +146,7 @@ async function challengeDates(db: LeaderboardDatabase, group: string, challenge:
     .bind(group, "challenge-dates:" + challenge).first<{ start: string; end: string; goal: number }>();
   if (!row) return null;
   const dates: ChallengeDates = { start: row.start, end: row.end };
-  if (challenge === "group-weight") dates.goal = row.goal;
+  if (challenge === "group-weight" || challenge === "daily-steps") dates.goal = row.goal;
   if (challenge === "cardio-points") dates.cardioFormat = cardioFormats[row.goal - 1] ?? "individual";
   if (challenge === "army-navy" && row.goal === 2) dates.balanceByCalories = true;
   const archive = await db.prepare(`SELECT s.achieved AS day FROM outwork_scores s
@@ -254,6 +254,11 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
             (challenge === "group-weight" && (typeof goal !== "number" || !weightGoals.has(goal)))) {
           return reply({ error: "Enter a valid start and end date." }, 400);
         }
+        if (challenge === "daily-steps" &&
+            (typeof goal !== "number" || !Number.isSafeInteger(goal) || goal < 1 || goal > 100_000 ||
+             end > addDays(start, 365))) {
+          return reply({ error: "Enter a step goal from 1 to 100,000 and a challenge of at most 366 days." }, 400);
+        }
         const formatIndex = typeof cardioFormat === "string" ? cardioFormats.indexOf(cardioFormat) : -1;
         if (challenge === "cardio-points" && formatIndex < 0) {
           return reply({ error: "Choose individuals, two teams, or partners." }, 400);
@@ -269,6 +274,10 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
         const previous = await challengeDates(db, member.group_id, challenge);
         if (previous?.archivedOn && previous.start === start && previous.end === end) {
           return reply({ error: "Choose new dates for a new challenge." }, 409);
+        }
+        if (challenge === "daily-steps" && start <= current.today &&
+            (previous?.start !== start || previous.end !== end || previous.goal !== goal)) {
+          return reply({ error: "Choose a future start date so members can sign up for Daily Steps." }, 400);
         }
         if (challenge === "cardio-points" &&
             (previous?.start !== start || previous.end !== end || previous.cardioFormat !== cardioFormat) &&
@@ -287,7 +296,7 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
         const writes = [db.prepare(`INSERT INTO outwork_scores (member_id, metric, period, value, achieved, source, updated)
           VALUES (?, ?, 'schedule', ?, ?, ?, ?) ON CONFLICT (member_id, metric, period) DO UPDATE SET
           value = excluded.value, achieved = excluded.achieved, source = excluded.source, updated = excluded.updated`)
-          .bind(member.id, "challenge-dates:" + challenge, challenge === "group-weight" && typeof goal === "number" ? goal :
+          .bind(member.id, "challenge-dates:" + challenge, (challenge === "group-weight" || challenge === "daily-steps") && typeof goal === "number" ? goal :
             challenge === "cardio-points" ? formatIndex + 1 :
             challenge === "army-navy" && balanceByCalories === true ? 2 : 1, start, end, updated)];
         if (challenge === "sisyphus" && typeof climber === "string") {
@@ -355,6 +364,40 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
           .bind(member.id, eventKey, metric, challenge).run();
       }
       return reply({ saved: true });
+    }
+
+    if (route === "daily-steps" && (request.method === "GET" || request.method === "PUT")) {
+      const dates = await challengeDates(db, member.group_id, "daily-steps");
+      if (!dates?.goal) return reply({ dates: null, open: false, joined: false, rows: [] });
+      const key = challengeKey(dates);
+      const open = !dates.archivedOn && current.today >= dates.start && current.today <= addDays(dates.end, 1);
+      const entry = await db.prepare(`SELECT 1 AS joined FROM outwork_scores
+        WHERE member_id = ? AND metric = 'challenge-signup:daily-steps' AND period = ?`)
+        .bind(member.id, key).first();
+      if (request.method === "PUT") {
+        const payload = await readPayload(request).catch(() => null);
+        const points = payload?.points;
+        const lastDay = current.today < dates.end ? current.today : dates.end;
+        const availableDays = (Date.parse(lastDay) - Date.parse(dates.start)) / 86_400_000 + 1;
+        if (!open || !entry || payload?.start !== dates.start || payload?.end !== dates.end ||
+            payload?.goal !== dates.goal || typeof points !== "number" || !Number.isSafeInteger(points) ||
+            points < 0 || points > availableDays) {
+          return reply({ error: "An active signup and a valid Daily Steps score are required." }, 400);
+        }
+        await db.prepare(`INSERT INTO outwork_scores (member_id, metric, period, value, achieved, source, updated)
+          VALUES (?, 'daily-steps-score', ?, ?, ?, 'health', ?) ON CONFLICT (member_id, metric, period) DO UPDATE SET
+          value = excluded.value, achieved = excluded.achieved, updated = excluded.updated`)
+          .bind(member.id, key, points + 1, current.today, new Date().toISOString()).run();
+        return reply({ saved: true });
+      }
+      const board = await db.prepare(`SELECT json_group_array(json_object('id', id, 'name', name, 'points', points)) AS rows
+        FROM (SELECT m.id, m.name, score.value - 1 AS points
+          FROM outwork_members m JOIN outwork_scores entry ON entry.member_id = m.id
+          LEFT JOIN outwork_scores score ON score.member_id = m.id AND score.period = entry.period AND score.metric = 'daily-steps-score'
+          WHERE m.group_id = ? AND entry.metric = 'challenge-signup:daily-steps' AND entry.period = ?
+          ORDER BY points IS NULL, points DESC, m.name COLLATE NOCASE, m.id)`)
+        .bind(member.group_id, key).first<{ rows: string }>();
+      return reply({ dates, open, joined: !!entry, rows: JSON.parse(board?.rows ?? "[]") });
     }
 
     if (route === "cardio-points" && (request.method === "GET" || request.method === "PUT")) {
