@@ -35,7 +35,7 @@ Review the first import before committing or deploying it. The importer only wri
 the local feed. On Nate’s Mac, the Outwork LaunchAgent runs
 `scripts/publish-outwork-workouts.sh` from a dedicated `automation/outwork-workouts`
 checkout. It checks for new summaries at 7 a.m. Pacific and retries every 15 minutes
-until the day’s feed is current. The publisher opens a pull request containing only
+until a new snapshot publishes. The publisher opens a pull request containing only
 the public summary and merges it after the Cloudflare preview passes. Logs are in
 `~/Library/Logs/OutworkImport.log` and `~/Library/Logs/OutworkImport-error.log`.
 

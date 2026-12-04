@@ -39,8 +39,12 @@ fi
 
 git fetch origin main
 git merge --ff-only origin/main
-# A rejected import must leave the dedicated checkout ready for the next retry.
-trap 'git restore --staged --worktree -- "$feed"' EXIT
+# Leave even a failed import or commit ready for the next scheduled retry.
+cleanup() {
+  git restore --staged --worktree -- "$feed"
+  if [ "$(git branch --show-current)" != "$branch" ]; then git switch "$branch"; fi
+}
+trap cleanup EXIT
 node scripts/import-outwork-workouts.mjs "$1" --write
 git show "HEAD:$feed" | node --input-type=module -e '
   import { readFileSync } from "node:fs";
@@ -52,8 +56,7 @@ git show "HEAD:$feed" | node --input-type=module -e '
 ' "$feed"
 
 if git diff --quiet -- "$feed"; then
-  printf '%s\n' "$today" > "$stamp"
-  echo "Diesel's published summaries are current."
+  # iCloud may deliver a newer export later in the morning.
   exit 0
 fi
 
