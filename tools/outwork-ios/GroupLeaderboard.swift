@@ -134,7 +134,6 @@ struct OutworkGroupBoard: View {
     @State private var selectedCategory: RecordBoardCategory?
     @State private var selectedMetric: BoardMetric?
     private var category: RecordBoardCategory { selectedCategory ?? (globalRecords ? .running : .calories) }
-    private var metric: BoardMetric { selectedMetric ?? (globalRecords ? .run(.mile) : .week) }
     @State private var code = ""
     @State private var name = ""
     @State private var board: GroupBoard?
@@ -176,54 +175,17 @@ struct OutworkGroupBoard: View {
                             .disabled(submitting)
                     }
                     Section(category.rawValue) {
-                        ForEach(BoardMetric.boards(in: category, global: globalRecords)) { board in
-                            Button {
-                                selectedMetric = board
-                            } label: {
-                                HStack {
-                                    Text(board.title)
-                                    Spacer()
-                                    if metric == board {
-                                        Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
-                                    }
+                        ForEach(BoardMetric.boards(in: category, global: globalRecords)) { metric in
+                            DisclosureGroup(metric.title, isExpanded: Binding(
+                                get: { selectedMetric == metric },
+                                set: { expanded in
+                                    if expanded { showBoard(metric) }
+                                    else if selectedMetric == metric { showBoard(nil) }
                                 }
-                                .contentShape(Rectangle())
+                            )) {
+                                standings(for: metric)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(metric == board ? .isSelected : [])
                             .disabled(submitting)
-                        }
-                    }
-                    Section {
-                        Button("Share \(metric.title)") { confirmShare = true }
-                            .disabled(submitting || healthSyncInProgress)
-                        if healthSyncInProgress { ProgressView("Syncing Health Data") }
-                    }
-                    Section(metric.title + " · Top 25") {
-                        if loading { ProgressView("Loading standings") }
-                        if let board {
-                            if board.period != "all" { Text("Period starts \(board.period) · Pacific time") }
-                            if board.rows.isEmpty { Text("No scores shared yet.") }
-                            ForEach(board.rows) { row in
-                                if row.rank > 25 { Text("Your rank").font(.caption).foregroundStyle(.secondary) }
-                                let category = metric
-                                NavigationLink {
-                                    resultDetail(row, category: category)
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        BoardAvatar(photo: row.avatar, name: row.name)
-                                        Text("#\(row.rank) \(row.mine == 1 ? "You" : row.name)")
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                        Text(category.dateLabel(row.achieved)).foregroundStyle(.secondary)
-                                        Text(category.display(row.value)).monospacedDigit()
-                                            .layoutPriority(1)
-                                    }
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.75)
-                                    .accessibilityElement(children: .ignore)
-                                    .accessibilityLabel("Rank \(row.rank), \(row.mine == 1 ? "You" : row.name), \(category.dateLabel(row.achieved)), \(category.display(row.value))")
-                                }
-                            }
                         }
                     }
                     Button("Leave group", role: .destructive) { confirmLeave = true }
@@ -248,12 +210,11 @@ struct OutworkGroupBoard: View {
             .onChange(of: calorieStandingsRequest, initial: true) { _, request in
                 if request > 0 {
                     selectCategory(.calories)
-                    selectedMetric = .week
+                    showBoard(.week)
                 }
             }
-            .onChange(of: metric) { _, _ in
-                board = nil
-                Task { await refresh() }
+            .onChange(of: selectedMetric) { _, expanded in
+                if expanded != nil { Task { await refresh() } }
             }
             .confirmationDialog(globalRecords ? "Share this result with all Outwrk users?" : "Share this result with your group?", isPresented: $confirmShare, titleVisibility: .visible) {
                 Button("Share result") { Task { await share() } }
@@ -277,7 +238,46 @@ struct OutworkGroupBoard: View {
     private func selectCategory(_ next: RecordBoardCategory) {
         guard next != category else { return }
         selectedCategory = next
-        selectedMetric = BoardMetric.boards(in: next, global: globalRecords).first
+        showBoard(nil)
+    }
+
+    private func showBoard(_ metric: BoardMetric?) {
+        guard selectedMetric != metric else { return }
+        requestID = UUID()
+        board = nil
+        loading = false
+        message = nil
+        selectedMetric = metric
+    }
+
+    @ViewBuilder
+    private func standings(for metric: BoardMetric) -> some View {
+        if loading { ProgressView("Loading standings") }
+        if let board {
+            if board.period != "all" { Text("Period starts \(board.period) · Pacific time") }
+            if board.rows.isEmpty { Text("No scores shared yet.") }
+            ForEach(board.rows) { row in
+                if row.rank > 25 { Text("Your rank").font(.caption).foregroundStyle(.secondary) }
+                NavigationLink {
+                    resultDetail(row, category: metric)
+                } label: {
+                    HStack(spacing: 8) {
+                        BoardAvatar(photo: row.avatar, name: row.name)
+                        Text("#\(row.rank) \(row.mine == 1 ? "You" : row.name)")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(metric.dateLabel(row.achieved)).foregroundStyle(.secondary)
+                        Text(metric.display(row.value)).monospacedDigit()
+                            .layoutPriority(1)
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Rank \(row.rank), \(row.mine == 1 ? "You" : row.name), \(metric.dateLabel(row.achieved)), \(metric.display(row.value))")
+                }
+            }
+        }
+        Button("Share \(metric.title)") { confirmShare = true }
+            .disabled(healthSyncInProgress)
     }
 
     private var bulkShareTitle: String {
@@ -350,8 +350,7 @@ struct OutworkGroupBoard: View {
 
     @MainActor
     private func refresh() async {
-        guard let token else { return }
-        let requested = metric
+        guard let token, let requested = selectedMetric else { return }
         let scope = globalRecords
         let id = UUID()
         requestID = id
@@ -362,7 +361,7 @@ struct OutworkGroupBoard: View {
             var query = [URLQueryItem(name: "metric", value: requested.key)]
             if scope { query.append(URLQueryItem(name: "scope", value: "all-users")) }
             let data = try await send("board", query: query)
-            guard requestID == id, requested == metric, token == self.token, !Task.isCancelled else { return }
+            guard requestID == id, requested == selectedMetric, token == self.token, !Task.isCancelled else { return }
             board = try JSONDecoder().decode(GroupBoard.self, from: data)
         } catch {
             if requestID == id, !Task.isCancelled { message = error.localizedDescription }
@@ -371,8 +370,7 @@ struct OutworkGroupBoard: View {
 
     @MainActor
     private func share() async {
-        guard !submitting else { return }
-        let selected = metric
+        guard !submitting, let selected = selectedMetric else { return }
         let scope = globalRecords ? "all-users" : nil
         submitting = true
         defer { submitting = false }
