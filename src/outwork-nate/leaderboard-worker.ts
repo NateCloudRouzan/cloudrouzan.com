@@ -201,6 +201,15 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       .bind(await hash(token)).first<Member>();
     if (!member) return reply({ error: "Group membership is unavailable." }, 401);
 
+    if (route === "invite-code" && request.method === "PUT") {
+      const payload = await readPayload(request).catch(() => null);
+      const code = typeof payload?.code === "string" ? payload.code.trim().toLowerCase() : "";
+      if (!code || code.length > 64) return reply({ valid: false });
+      const match = await db.prepare("SELECT 1 AS valid FROM outwork_groups WHERE id = ? AND invite_hash = ?")
+        .bind(member.group_id, await hash(code)).first();
+      return reply({ valid: !!match });
+    }
+
     if (route === "profile" && request.method === "GET") {
       return reply({ name: member.name, group: member.group_name, avatar: member.avatar });
     }

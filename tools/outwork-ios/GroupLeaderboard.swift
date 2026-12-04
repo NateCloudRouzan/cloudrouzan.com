@@ -324,7 +324,7 @@ struct OutworkGroupBoard: View {
     private func matchingEvidence(for row: BoardRow, category: BoardMetric) -> ManualRunRecord? {
         guard row.mine == 1, row.source == "screenshot", case .run(let distance) = category,
               let entry = try? ManualRunRecord.load()[distance.title],
-              boardDate(entry.record.date) == row.achieved else { return nil }
+              BoardRecordSharing.boardDate(entry.record.date) == row.achieved else { return nil }
         let value = distance == .farthest ? entry.record.meters ?? 0 : entry.record.seconds
         return (value * 100).rounded() / 100 == row.value ? entry : nil
     }
@@ -340,6 +340,7 @@ struct OutworkGroupBoard: View {
             let data = try await send("join", method: "POST", body: JSONEncoder().encode(payload))
             let joined = try JSONDecoder().decode(JoinedGroup.self, from: data)
             try BoardCredential.save(joined.token)
+            try? BoardCredential.saveInvite(payload.code.lowercased())
             token = joined.token
             code = ""
             async let sync: Void = syncHealthData()
@@ -384,12 +385,11 @@ struct OutworkGroupBoard: View {
 
     @MainActor
     private func shareAll() async {
-        guard !submitting else { return }
+        guard !submitting, let token else { return }
         guard !healthSyncInProgress else {
             message = "Health data is syncing. Try again when it finishes."
             return
         }
-        let scope = globalRecords ? "all-users" : nil
         submitting = true
         sharingAll = true
         defer {
@@ -399,38 +399,123 @@ struct OutworkGroupBoard: View {
         message = nil
         await syncHealthData()
         guard !Task.isCancelled else { return }
-        let saved = history()
-        let manual = (try? ManualRunRecord.load()) ?? [:]
-        let weight = weightLoss()
-        let categories = BoardMetric.records + WeightLossPeriod.allCases.map(BoardMetric.weightLoss)
-        var pending: [ScorePayload] = []
-        for category in categories {
-            let scores = historyScores(for: category, saved: saved, manual: manual, weight: weight)
-            if !scores.isEmpty { pending.append(ScorePayload(scores: scores, scope: scope, history: true)) }
+        do {
+            let count = try await BoardRecordSharing.publish(token: token, global: globalRecords,
+                saved: history(), weight: weightLoss(), periodCalories: periodCalories)
+            await refresh()
+            if message == nil {
+                message = count == 0 ? "No eligible results to share." : "Shared \(count) results."
+            }
+        } catch { message = error.localizedDescription }
+    }
+
+    @MainActor
+    private func leave() async {
+        submitting = true
+        defer { submitting = false }
+        do {
+            _ = try await send("membership", method: "DELETE")
+            try BoardCredential.remove()
+            token = nil
+            requestID = UUID()
+            board = nil
+            loading = false
+            message = nil
+        } catch { message = error.localizedDescription }
+    }
+
+    @MainActor
+    private func score(for metric: BoardMetric) async throws -> BoardScore {
+        switch metric {
+        case .run(let category):
+            let manual = try ManualRunRecord.load()[category.title]?.record
+            let health: RunningRecord?
+            do { health = try await running()[category] }
+            catch {
+                if manual == nil { throw error }
+                health = nil
+            }
+            let candidates = [(manual, "screenshot"), (health, health.map(BoardRecordSharing.source(for:)) ?? "health")]
+            guard let result = candidates.compactMap({ item in item.0.map { ($0, item.1) } })
+                .min(by: { category.ranksBefore($0.0, $1.0) }) else { throw BoardError.message("No qualifying result yet.") }
+            return BoardScore(metric: metric.key, value: category == .farthest ? result.0.meters ?? 0 : result.0.seconds,
+                              achieved: BoardRecordSharing.boardDate(result.0.date), source: result.1)
+        case .bike(let ride):
+            guard let record = history().cycling?[ride] else {
+                throw BoardError.message("Sync Health Data to load your biking records.")
+            }
+            return BoardScore(metric: metric.key, value: record.value, achieved: BoardRecordSharing.boardDate(record.date), source: "health")
+        case .calorie(let period):
+            guard let record = try await calories()[period] else { throw BoardError.message("No calorie result yet.") }
+            return BoardScore(metric: metric.key, value: record.calories, achieved: BoardRecordSharing.boardDate(record.start), source: "health")
+        case .weightLoss(let period):
+            guard let record = weightLoss()[period] else {
+                throw BoardError.message("Enable Apple Health weight in Me vs Diesel and sync at least two weigh-ins in the period.")
+            }
+            return BoardScore(metric: metric.key, value: record.pounds, achieved: BoardRecordSharing.boardDate(record.start), source: "health")
+        case .week, .month:
+            return try await BoardRecordSharing.periodScore(metric, calories: periodCalories)
         }
-        if scope == nil {
+    }
+
+    private func send(_ path: String, method: String = "GET", query: [URLQueryItem] = [], body: Data? = nil) async throws -> Data {
+        try await sendGroupRequest(path, token: token, method: method, query: query, body: body)
+    }
+}
+
+enum BoardRecordSharing {
+    static let appWideKey = "autoShareAppWideRecords"
+    static let groupKey = "autoShareGroupRecords"
+    static let dieselKey = "autoShareDieselWeightLoss"
+
+    @MainActor
+    static func publish(token: String, global: Bool, saved: CachedHealthRecords,
+                        weight: [WeightLossPeriod: WeightLossRecord],
+                        periodCalories: (Date, Date) async throws -> (total: Double, missing: Int, count: Int),
+                        isEnabled: () -> Bool = { true }) async throws -> Int {
+        let scope = global ? "all-users" : nil
+        let manual = (try? ManualRunRecord.load()) ?? [:]
+        let categories = BoardMetric.records + WeightLossPeriod.allCases.map(BoardMetric.weightLoss)
+        var pending = categories.compactMap { category -> ScorePayload? in
+            let scores = historyScores(for: category, saved: saved, manual: manual, weight: weight)
+            return scores.isEmpty ? nil : ScorePayload(scores: scores, scope: scope, history: true)
+        }
+        if !global {
             var totals: [BoardScore] = []
-            for category in [BoardMetric.week, .month] {
-                if let total = try? await score(for: category) { totals.append(total) }
+            for metric in [BoardMetric.week, .month] {
+                if let score = try? await periodScore(metric, calories: periodCalories) { totals.append(score) }
             }
             if !totals.isEmpty { pending.append(ScorePayload(scores: totals, scope: nil, history: nil)) }
         }
-        guard !pending.isEmpty else {
-            message = "No eligible results to share. Check Outwrk’s Apple Health permissions if you expected results."
-            return
-        }
         var shared = 0
-        do {
-            for batch in pending {
-                _ = try await send("scores", method: "PUT", body: JSONEncoder().encode(batch))
+        for batch in pending {
+            guard !Task.isCancelled, isEnabled(), token == (try BoardCredential.load()) else { break }
+            do {
+                _ = try await sendGroupRequest("scores", token: token, method: "PUT", body: JSONEncoder().encode(batch))
                 shared += batch.scores.count
+            } catch {
+                if shared == 0 { throw error }
+                throw BoardError.message("Shared \(shared) results before an error. \(error.localizedDescription)")
             }
-            await refresh()
-            if message == nil { message = "Shared \(shared) results." }
-        } catch { message = "Shared \(shared) results before an error. \(error.localizedDescription)" }
+        }
+        return shared
     }
 
-    private func historyScores(
+    fileprivate static func periodScore(_ metric: BoardMetric,
+        calories: (Date, Date) async throws -> (total: Double, missing: Int, count: Int)) async throws -> BoardScore {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        calendar.firstWeekday = 2
+        let now = Date()
+        guard let interval = calendar.dateInterval(of: metric == .week ? .weekOfYear : .month, for: now) else {
+            throw BoardError.message("Couldn’t determine the current period.")
+        }
+        let score = try await calories(interval.start, now)
+        guard score.total > 0 else { throw BoardError.message("No active workout calories this period.") }
+        return BoardScore(metric: metric.key, value: score.total, achieved: BoardRecordSharing.boardDate(interval.start), source: "health")
+    }
+
+    private static func historyScores(
         for metric: BoardMetric, saved: CachedHealthRecords, manual: [String: ManualRunRecord],
         weight: [WeightLossPeriod: WeightLossRecord]
     ) -> [BoardScore] {
@@ -467,70 +552,12 @@ struct OutworkGroupBoard: View {
         }
     }
 
-    private func source(for record: RunningRecord) -> String {
+    static func source(for record: RunningRecord) -> String {
         if record.method.hasPrefix("GPS") { return "gps" }
         return record.method.hasPrefix("Full time") ? "whole-run" : "health"
     }
 
-    @MainActor
-    private func leave() async {
-        submitting = true
-        defer { submitting = false }
-        do {
-            _ = try await send("membership", method: "DELETE")
-            try BoardCredential.remove()
-            token = nil
-            requestID = UUID()
-            board = nil
-            loading = false
-            message = nil
-        } catch { message = error.localizedDescription }
-    }
-
-    @MainActor
-    private func score(for metric: BoardMetric) async throws -> BoardScore {
-        switch metric {
-        case .run(let category):
-            let manual = try ManualRunRecord.load()[category.title]?.record
-            let health: RunningRecord?
-            do { health = try await running()[category] }
-            catch {
-                if manual == nil { throw error }
-                health = nil
-            }
-            let candidates = [(manual, "screenshot"), (health, health.map(source(for:)) ?? "health")]
-            guard let result = candidates.compactMap({ item in item.0.map { ($0, item.1) } })
-                .min(by: { category.ranksBefore($0.0, $1.0) }) else { throw BoardError.message("No qualifying result yet.") }
-            return BoardScore(metric: metric.key, value: category == .farthest ? result.0.meters ?? 0 : result.0.seconds,
-                              achieved: boardDate(result.0.date), source: result.1)
-        case .bike(let ride):
-            guard let record = history().cycling?[ride] else {
-                throw BoardError.message("Sync Health Data to load your biking records.")
-            }
-            return BoardScore(metric: metric.key, value: record.value, achieved: boardDate(record.date), source: "health")
-        case .calorie(let period):
-            guard let record = try await calories()[period] else { throw BoardError.message("No calorie result yet.") }
-            return BoardScore(metric: metric.key, value: record.calories, achieved: boardDate(record.start), source: "health")
-        case .weightLoss(let period):
-            guard let record = weightLoss()[period] else {
-                throw BoardError.message("Enable Apple Health weight in Me vs Diesel and sync at least two weigh-ins in the period.")
-            }
-            return BoardScore(metric: metric.key, value: record.pounds, achieved: boardDate(record.start), source: "health")
-        case .week, .month:
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
-            calendar.firstWeekday = 2
-            let now = Date()
-            guard let interval = calendar.dateInterval(of: metric == .week ? .weekOfYear : .month, for: now) else {
-                throw BoardError.message("Couldn’t determine the current period.")
-            }
-            let score = try await periodCalories(interval.start, now)
-            guard score.total > 0 else { throw BoardError.message("No active workout calories this period.") }
-            return BoardScore(metric: metric.key, value: score.total, achieved: boardDate(interval.start), source: "health")
-        }
-    }
-
-    private func boardDate(_ date: Date) -> String {
+    static func boardDate(_ date: Date) -> String {
         let format = DateFormatter()
         format.locale = Locale(identifier: "en_US_POSIX")
         format.calendar = Calendar(identifier: .gregorian)
@@ -539,9 +566,6 @@ struct OutworkGroupBoard: View {
         return format.string(from: date)
     }
 
-    private func send(_ path: String, method: String = "GET", query: [URLQueryItem] = [], body: Data? = nil) async throws -> Data {
-        try await sendGroupRequest(path, token: token, method: method, query: query, body: body)
-    }
 }
 
 private func sendGroupRequest(_ path: String, token: String?, method: String = "GET", query: [URLQueryItem] = [], body: Data? = nil) async throws -> Data {
@@ -564,6 +588,19 @@ struct OutwrkMeView<Records: View>: View {
     let token: String?
     let records: () -> Records
     let openGroupRecords: () -> Void
+    let sync: () async -> Void
+    let weightEnabled: Bool
+    let shareStatus: String?
+    let dieselStatus: String?
+
+    @AppStorage(BoardRecordSharing.appWideKey) private var autoAppWide = false
+    @AppStorage(BoardRecordSharing.groupKey) private var autoGroup = false
+    @AppStorage(BoardRecordSharing.dieselKey) private var autoDiesel = false
+    @State private var pendingAppWide = false
+    @State private var inviteCode: String?
+    @State private var enteredCode = ""
+    @State private var savingCode = false
+    @State private var inviteError: String?
 
     @State private var profile: Profile?
     @State private var editingPhoto = false
@@ -600,11 +637,34 @@ struct OutwrkMeView<Records: View>: View {
                     }
                 }
                 NavigationLink("Personal Records", destination: records)
+                if token != nil {
+                    sharingSettings
+                    inviteSettings
+                }
             }
             .navigationTitle("Me")
+            .onChange(of: autoGroup) { _, enabled in if enabled { Task { await sync() } } }
+            .onChange(of: autoDiesel) { _, enabled in if enabled { Task { await sync() } } }
+            .confirmationDialog("Automatically share with all Outwrk users?", isPresented: $pendingAppWide, titleVisibility: .visible) {
+                Button("Turn on automatic sharing") {
+                    autoAppWide = true
+                    Task { await sync() }
+                }
+            } message: {
+                Text("Signed-in users can see your display name, eligible records, their dates, and their sources. Your profile photo and evidence stay out of the app-wide board.")
+            }
             .task(id: token) {
                 profile = nil
+                inviteCode = nil
+                enteredCode = ""
                 await refresh()
+                if let token, let saved = try? BoardCredential.loadInvite() {
+                    do {
+                        if try await checkInvite(saved, token: token), !Task.isCancelled { inviteCode = saved }
+                    } catch {
+                        if !Task.isCancelled { inviteError = "Couldn’t verify the saved invite code." }
+                    }
+                }
             }
             .refreshable { await refresh() }
             .sheet(isPresented: $editingPhoto) {
@@ -615,6 +675,74 @@ struct OutwrkMeView<Records: View>: View {
                 }
             }
         }
+    }
+
+    private var sharingSettings: some View {
+        Section("Automatically Share on Sync") {
+            Toggle("Me vs Diesel", isOn: $autoDiesel)
+                .disabled(profile?.name.lowercased() != "diesel" || !weightEnabled)
+            Text("Shares Diesel’s seven-day pounds lost with your private group when Apple Health weight is enabled.")
+                .font(.footnote).foregroundStyle(.secondary)
+            if autoDiesel, let dieselStatus { Text(dieselStatus).font(.footnote) }
+            Toggle("Group Records", isOn: $autoGroup)
+            Text("Shares eligible records and weekly and monthly calorie totals with your group.")
+                .font(.footnote).foregroundStyle(.secondary)
+            Toggle("All-Time Leaderboard", isOn: Binding(get: { autoAppWide }, set: { enabled in
+                if enabled { pendingAppWide = true } else { autoAppWide = false }
+            }))
+            Text("Shares eligible all-time records with signed-in Outwrk users.")
+                .font(.footnote).foregroundStyle(.secondary)
+            if let shareStatus { Text(shareStatus).font(.footnote) }
+        }
+    }
+
+    private var inviteSettings: some View {
+        Section("Group Invite") {
+            if let saved = inviteCode {
+                LabeledContent("Invite code", value: saved)
+                    .textSelection(.enabled)
+                ShareLink("Share invite", item: "Join my private group in Outwrk. Enter invite code \(saved) under Group Records.")
+                Button("Update saved invite code") {
+                    inviteCode = nil
+                }
+            } else {
+                SecureField("Current invite code", text: $enteredCode)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("Save invite code") { Task { await saveInvite() } }
+                    .disabled(savingCode || enteredCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Text("Enter your group’s current code once to show it here and share it.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if let inviteError { Text(inviteError).font(.footnote).foregroundStyle(.secondary) }
+        }
+    }
+
+    private struct Invite: Codable { let code: String }
+    private struct InviteCheck: Decodable { let valid: Bool }
+
+    private func checkInvite(_ code: String, token: String) async throws -> Bool {
+        let body = try JSONEncoder().encode(Invite(code: code))
+        let data = try await sendGroupRequest("invite-code", token: token, method: "PUT", body: body)
+        return try JSONDecoder().decode(InviteCheck.self, from: data).valid
+    }
+
+    private func saveInvite() async {
+        guard let token, !savingCode else { return }
+        savingCode = true
+        inviteError = nil
+        defer { savingCode = false }
+        let code = enteredCode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        do {
+            guard try await checkInvite(code, token: token) else {
+                inviteError = "That code doesn’t match your current group."
+                return
+            }
+            guard token == (try BoardCredential.load()) else { return }
+            try BoardCredential.saveInvite(code)
+            inviteCode = code
+            enteredCode = ""
+        } catch { inviteError = error.localizedDescription }
     }
 
     private func refresh() async {
@@ -687,7 +815,15 @@ enum BoardCredential {
         kSecAttrAccount as String: "membership",
     ]
 
-    static func load() throws -> String? {
+    private static var inviteKey: [String: Any] {
+        key.merging([kSecAttrAccount as String: "invite-code"]) { _, new in new }
+    }
+
+    static func load() throws -> String? { try read(key) }
+    static func loadInvite() throws -> String? { try read(inviteKey) }
+    static func saveInvite(_ code: String) throws { try write(code, for: inviteKey) }
+
+    private static func read(_ key: [String: Any]) throws -> String? {
         var result: CFTypeRef?
         let status = SecItemCopyMatching(key.merging([kSecReturnData as String: true]) { _, new in new } as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
@@ -696,8 +832,12 @@ enum BoardCredential {
     }
 
     static func save(_ token: String) throws {
-        UserDefaults.standard.removeObject(forKey: "autoShareDieselWeightLoss")
-        let values = [kSecValueData as String: Data(token.utf8)]
+        clearSharing()
+        try write(token, for: key)
+    }
+
+    private static func write(_ value: String, for key: [String: Any]) throws {
+        let values = [kSecValueData as String: Data(value.utf8)]
         let update = SecItemUpdate(key as CFDictionary, values as CFDictionary)
         if update == errSecSuccess { return }
         let entry = key.merging(values) { _, new in new }.merging([
@@ -708,8 +848,15 @@ enum BoardCredential {
         }
     }
 
+    private static func clearSharing() {
+        for key in [BoardRecordSharing.dieselKey, BoardRecordSharing.appWideKey, BoardRecordSharing.groupKey] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+        SecItemDelete(inviteKey as CFDictionary)
+    }
+
     static func remove() throws {
-        UserDefaults.standard.removeObject(forKey: "autoShareDieselWeightLoss")
+        clearSharing()
         let status = SecItemDelete(key as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw BoardError.message("Couldn’t clear your local membership.")
