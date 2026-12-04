@@ -166,6 +166,13 @@ async function challengeDates(db: LeaderboardDatabase, group: string, challenge:
   return dates;
 }
 
+async function dieselMember(db: LeaderboardDatabase, group: string) {
+  return db.prepare(`SELECT m.id FROM outwork_members m
+    LEFT JOIN outwork_scores role ON role.member_id = m.id AND role.metric = 'diesel-profile' AND role.period = 'all'
+    WHERE m.group_id = ? AND (role.member_id IS NOT NULL OR m.name = 'Diesel' COLLATE NOCASE)
+    ORDER BY role.member_id IS NULL LIMIT 1`).bind(group).first<{ id: string }>();
+}
+
 export async function outworkLeaderboard(request: Request, url: URL, db?: LeaderboardDatabase): Promise<Response> {
   if (url.hostname !== "cloudrouzan.com" && url.hostname !== "localhost" && url.hostname !== "127.0.0.1") {
     return reply({ error: "Not found" }, 404);
@@ -185,6 +192,9 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       const group = await db.prepare("SELECT id, name FROM outwork_groups WHERE invite_hash = ?")
         .bind(await hash(code)).first<{ id: string; name: string }>();
       if (!group) return reply({ error: "Invite code was not recognized." }, 403);
+      if (name.toLowerCase() === "diesel" && await dieselMember(db, group.id)) {
+        return reply({ error: "That display name is taken." }, 409);
+      }
       const id = crypto.randomUUID();
       const token = hex(crypto.getRandomValues(new Uint8Array(32)));
       const result = await db.prepare(`INSERT OR IGNORE INTO outwork_members (id, group_id, name, token_hash)
@@ -211,11 +221,36 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
     }
 
     if (route === "profile" && request.method === "GET") {
-      return reply({ name: member.name, group: member.group_name, avatar: member.avatar });
+      const diesel = await dieselMember(db, member.group_id);
+      return reply({ name: member.name, group: member.group_name, avatar: member.avatar, isDiesel: diesel?.id === member.id });
     }
 
     if (route === "profile" && request.method === "PUT") {
       const payload = await readPayload(request, 17000).catch(() => null);
+      if (payload && Object.keys(payload).length === 1 && "name" in payload) {
+        const name = typeof payload.name === "string" ? payload.name.trim() : "";
+        if (!name || name.length > 32 || /[\p{Cc}\p{Cf}]/u.test(name)) {
+          return reply({ error: "Enter a display name of 1 to 32 characters." }, 400);
+        }
+        const diesel = await dieselMember(db, member.group_id);
+        if (name.toLowerCase() === "diesel" && diesel && diesel.id !== member.id) {
+          return reply({ error: "That display name is taken." }, 409);
+        }
+        const rename = db.prepare("UPDATE OR IGNORE outwork_members SET name = ? WHERE id = ?")
+          .bind(name, member.id);
+        if (diesel?.id === member.id) {
+          await db.batch([
+            db.prepare(`INSERT OR IGNORE INTO outwork_scores (member_id, metric, period, value, achieved, source, updated)
+              VALUES (?, 'diesel-profile', 'all', 1, 'owner', 'health', ?)`).bind(member.id, new Date().toISOString()),
+            rename,
+          ]);
+        } else {
+          await rename.run();
+        }
+        const updated = await db.prepare("SELECT name FROM outwork_members WHERE id = ?")
+          .bind(member.id).first<{ name: string }>();
+        return updated?.name === name ? reply({ name }) : reply({ error: "That display name is taken." }, 409);
+      }
       const avatar = payload?.avatar;
       if (avatar !== null) {
         if (typeof avatar !== "string" || avatar.length > 16000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(avatar)) {
@@ -772,8 +807,7 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
           new Date(date).toISOString().slice(0, 10) !== date || date < "1900-01-01" || date > current.today) {
         return reply({ error: "Invalid week ending date." }, 400);
       }
-      const diesel = await db.prepare("SELECT id FROM outwork_members WHERE group_id = ? AND name = ? COLLATE NOCASE")
-        .bind(member.group_id, "Diesel").first<{ id: string }>();
+      const diesel = await dieselMember(db, member.group_id);
       if (request.method === "PUT") {
         if (diesel?.id !== member.id) return reply({ error: "Only Diesel can share this comparison." }, 403);
         const payload = await readPayload(request).catch(() => null);

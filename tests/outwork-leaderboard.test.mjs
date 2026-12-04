@@ -113,7 +113,7 @@ test("profile photos can be uploaded and removed by their authenticated owner", 
   const other = await join("Teammate");
   assert.equal((await endpoint("profile")).status, 401);
   assert.deepEqual(await endpoint("profile", { token: runner }),
-    { status: 200, body: { name: "Runner", group: "Run Club", avatar: null } });
+    { status: 200, body: { name: "Runner", group: "Run Club", avatar: null, isDiesel: false } });
   await share(runner, "Mile", 420);
   assert.equal((await endpoint("profile", { method: "PUT", data: { avatar: null } })).status, 401);
   assert.equal((await endpoint("profile", { method: "PUT", token: runner, data: { avatar: "broken" } })).status, 400);
@@ -122,7 +122,7 @@ test("profile photos can be uploaded and removed by their authenticated owner", 
   assert.equal((await endpoint("board?metric=Mile", { token: other })).body.rows[0].avatar, jpeg);
   assert.equal((await endpoint("profile", { token: runner })).body.avatar, jpeg);
   assert.deepEqual((await endpoint("profile", { token: other })).body,
-    { name: "Teammate", group: "Run Club", avatar: null });
+    { name: "Teammate", group: "Run Club", avatar: null, isDiesel: false });
   assert.equal((await endpoint("profile", { method: "PUT", token: runner, data: { avatar: null } })).status, 200);
   assert.equal((await endpoint("board?metric=Mile", { token: other })).body.rows[0].avatar, null);
 });
@@ -604,4 +604,23 @@ test("invite checks validate only the signed-in member's current group code", as
   assert.deepEqual(await check("1".repeat(32)), { status: 200, body: { valid: true } });
   assert.deepEqual(await check(otherCode), { status: 200, body: { valid: false } });
   assert.equal((await check("1".repeat(32), null)).status, 401);
+});
+
+test("renaming a profile keeps scores, checks unique names, and preserves Diesel's comparison role", async () => {
+  const { endpoint, join, share } = fixture();
+  const diesel = await join("Diesel");
+  const teammate = await join("Teammate");
+  const rename = (token, name) => endpoint("profile", { method: "PUT", token, data: { name } });
+  await share(diesel, "Mile", 420);
+  assert.equal((await rename(diesel, "TEAMMATE")).status, 409);
+  assert.equal((await rename(diesel, "   ")).status, 400);
+  assert.deepEqual(await rename(diesel, "  Nate  "), { status: 200, body: { name: "Nate" } });
+  assert.equal((await rename(teammate, "Diesel")).status, 409);
+  assert.deepEqual((await endpoint("profile", { token: diesel })).body,
+    { name: "Nate", group: "Run Club", avatar: null, isDiesel: true });
+  assert.equal((await endpoint("board?metric=Mile", { token: teammate })).body.rows[0].name, "Nate");
+  const date = "diesel-weight-loss?date=2024-06-01";
+  assert.equal((await endpoint(date, { token: teammate, method: "PUT", data: { pounds: 2 } })).status, 403);
+  assert.equal((await endpoint(date, { token: diesel, method: "PUT", data: { pounds: 2 } })).status, 200);
+  assert.deepEqual((await endpoint(date, { token: teammate })).body, { pounds: 2 });
 });
