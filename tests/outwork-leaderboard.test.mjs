@@ -546,3 +546,38 @@ test("only the group organizer can archive an event, preserving its scores and c
   assert.equal((await schedule(owner, { ...dates, start: "2026-12-10", end: "2026-12-12" })).status, 200);
   assert.equal((await endpoint("challenge-dates", { token: member })).body.dates["calorie-standings"].archivedOn, undefined);
 });
+
+test("Daily Steps ranks goal days, caps available points, and accepts a final sync the next day", async ({ mock }) => {
+  mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-06T20:00:00Z") });
+  const { endpoint, join, grantOrganizer, otherCode } = fixture();
+  const owner = await join("Organizer");
+  const runner = await join("Runner");
+  const outsider = await join("Other Group", otherCode);
+  grantOrganizer(owner);
+  const event = { start: "2026-12-07", end: "2026-12-08", goal: 8000 };
+  const settings = { challenge: "daily-steps", ...event };
+  const schedule = (data) => endpoint("challenge-dates", { method: "PUT", token: owner, data });
+  const signup = (token) => endpoint("challenge-signup", { method: "PUT", token, data: { ...settings, join: true } });
+  const score = (token, points) => endpoint("daily-steps", { method: "PUT", token, data: { ...event, points } });
+  const board = (token) => endpoint("daily-steps", { token });
+  assert.equal((await schedule({ ...settings, goal: 0 })).status, 400);
+  assert.equal((await schedule(settings)).status, 200);
+  assert.equal((await signup(owner)).status, 200);
+  assert.equal((await signup(runner)).status, 200);
+  assert.equal((await score(runner, 1)).status, 400);
+  mock.timers.setTime(Date.parse("2026-12-07T20:00:00Z"));
+  assert.equal((await score(runner, 2)).status, 400);
+  assert.equal((await score(runner, 0.5)).status, 400);
+  assert.equal((await score(runner, 1)).status, 200);
+  assert.equal((await score(runner, 1)).status, 200);
+  assert.equal((await score(owner, 0)).status, 200);
+  assert.deepEqual((await board(runner)).body.rows.map(({ points }) => points), [1, 0]);
+  assert.deepEqual((await board(outsider)).body.rows, []);
+  mock.timers.setTime(Date.parse("2026-12-09T20:00:00Z"));
+  assert.equal((await score(runner, 3)).status, 400);
+  assert.equal((await score(runner, 2)).status, 200);
+  mock.timers.setTime(Date.parse("2026-12-10T20:00:00Z"));
+  assert.equal((await score(runner, 1)).status, 400);
+  assert.equal((await board(owner)).body.open, false);
+  assert.deepEqual((await board(owner)).body.rows.map(({ points }) => points), [2, 0]);
+});

@@ -222,6 +222,7 @@ struct OutworkExportApp: App {
         case .armyNavy: ArmyNavyChallenge(exporter: exporter)
         case .groupWeight: GroupWeightChallenge(exporter: exporter)
         case .cardio: CardioPointsChallenge(exporter: exporter)
+        case .steps: DailyStepsChallenge(exporter: exporter)
         case .calories: CalorieEventView(exporter: exporter)
         }
     }
@@ -254,7 +255,7 @@ struct OutworkExportApp: App {
         case .sisyphus: "Weekdays"
         case .weakLink: challengeWindow(.day)
         case .roundRobin: challengeWindow(.weekOfYear)
-        case .armyNavy, .groupWeight, .cardio: "Dates to be set"
+        case .armyNavy, .groupWeight, .cardio, .steps: "Dates to be set"
         case .calories: "Weekly & monthly"
         }
     }
@@ -600,6 +601,30 @@ private final class WorkoutExporter: ObservableObject {
         }
         guard !points.isEmpty else { return nil }
         return (points.reduce(0, +) * 100).rounded() / 100
+    }
+
+    func dailyStepPoints(from start: Date, until end: Date, goal: Int) async throws -> Int? {
+        guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
+        let steps = HKQuantityType(.stepCount)
+        try await store.requestAuthorization(toShare: [], read: [steps])
+        let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
+        let interval = DateComponents(calendar: challengeCalendar, timeZone: challengeCalendar.timeZone, day: 1)
+        return try await withCheckedThrowingContinuation { continuation in
+            let query = HKStatisticsCollectionQuery(quantityType: steps, quantitySamplePredicate: predicate,
+                options: .cumulativeSum, anchorDate: start, intervalComponents: interval)
+            query.initialResultsHandler = { _, collection, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                    return
+                }
+                var totals: [Double] = []
+                collection?.enumerateStatistics(from: start, to: end.addingTimeInterval(-0.001)) { stats, _ in
+                    if let total = stats.sumQuantity()?.doubleValue(for: .count()) { totals.append(total) }
+                }
+                continuation.resume(returning: totals.isEmpty ? nil : totals.count { $0 >= Double(goal) })
+            }
+            store.execute(query)
+        }
     }
 
     func challengeCalories(from start: Date, until end: Date) async throws -> WorkoutCalories {
@@ -1122,7 +1147,7 @@ private struct SisyphusClimbArtwork: View {
 
 private enum ChallengeGame: String, CaseIterable, Identifiable {
     case sisyphus, roundRobin = "round-robin", weakLink = "weak-link", armyNavy = "army-navy"
-    case groupWeight = "group-weight", calories = "calorie-standings", cardio = "cardio-points"
+    case groupWeight = "group-weight", calories = "calorie-standings", cardio = "cardio-points", steps = "daily-steps"
     var id: Self { self }
 
     var title: String {
@@ -1134,6 +1159,7 @@ private enum ChallengeGame: String, CaseIterable, Identifiable {
         case .armyNavy: "Army vs Navy"
         case .groupWeight: "Group Weight Goal"
         case .cardio: "Cardio Points"
+        case .steps: "Daily Steps"
         }
     }
 
@@ -1146,6 +1172,7 @@ private enum ChallengeGame: String, CaseIterable, Identifiable {
         case .armyNavy: "Team vs Team"
         case .groupWeight: "Shared Goal"
         case .cardio: "Individual, teams, or partners"
+        case .steps: "Everyone vs Everyone"
         }
     }
 
@@ -1158,6 +1185,7 @@ private enum ChallengeGame: String, CaseIterable, Identifiable {
         case .groupWeight: "Work toward a shared pounds-lost goal. Members choose whether to contribute."
         case .cardio: "Earn points for distance or workout time. Compete individually, on two teams, or in pairs."
         case .calories: "Compete for the highest active workout calorie total during the event."
+        case .steps: "Hit the daily step goal to earn one point. The most points at the end wins."
         }
     }
 
@@ -1170,6 +1198,7 @@ private enum ChallengeGame: String, CaseIterable, Identifiable {
         case .armyNavy: "flag.2.crossed.fill"
         case .groupWeight: "target"
         case .cardio: "figure.run.circle.fill"
+        case .steps: "figure.walk.circle.fill"
         }
     }
 
@@ -1182,6 +1211,7 @@ private enum ChallengeGame: String, CaseIterable, Identifiable {
         case .armyNavy: .red
         case .groupWeight: .teal
         case .cardio: .indigo
+        case .steps: .mint
         }
     }
 }
@@ -1330,7 +1360,10 @@ private struct ChallengeSignupView: View {
                 Text(dates.label)
                 LabeledContent("Members signed up", value: (current?.members ?? 0).formatted())
                 if let format = dates.cardioFormat { LabeledContent("Format", value: format.title) }
-                if let goal = dates.goal { LabeledContent("Group goal", value: "\(goal) lb") }
+                if let goal = dates.goal {
+                    if game == .steps { LabeledContent("Daily step goal", value: goal.formatted() + " steps") }
+                    else { LabeledContent("Group goal", value: "\(goal) lb") }
+                }
                 if let climber = dates.climber { LabeledContent("Sisyphus", value: climber.name) }
                 if dates.balanceByCalories == true {
                     Text("Teams are assigned at the start by alternating members ranked by their last 30 days of workout calories.")
@@ -1424,6 +1457,7 @@ private struct ChallengeDateEditor: View {
     @State private var start = Date()
     @State private var end = Date()
     @State private var goal = 50
+    @State private var stepGoal = 10_000
     @State private var climber: String?
     @State private var balanceByCalories = true
     @State private var cardioFormat = CardioFormat.individual
@@ -1440,6 +1474,10 @@ private struct ChallengeDateEditor: View {
                         Picker("Group goal", selection: $goal) {
                             ForEach([50, 75, 100], id: \.self) { Text("\($0) lb").tag($0) }
                         }
+                    }
+                    if game == .steps {
+                        TextField("Steps per day", value: $stepGoal, format: .number)
+                            .keyboardType(.numberPad)
                     }
                     if game == .sisyphus {
                         Picker("Who is Sisyphus?", selection: $climber) {
@@ -1508,7 +1546,8 @@ private struct ChallengeDateEditor: View {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Save") { Task { await save() } }
                             .disabled(saving || challengeCalendar.startOfDay(for: end) < challengeCalendar.startOfDay(for: start)
-                                      || (game == .sisyphus && climber == nil))
+                                      || (game == .sisyphus && climber == nil)
+                                      || (game == .steps && !(1...100_000).contains(stepGoal)))
                     }
                 }
             }
@@ -1533,11 +1572,12 @@ private struct ChallengeDateEditor: View {
 
     private func loadDates(for game: ChallengeGame) {
         let dates = schedule?.dates[game.rawValue]
-        let defaultStart = game == .cardio ? leaderboardCalendar.date(byAdding: .day, value: 1, to: Date()) ?? Date() : Date()
+        let defaultStart = (game == .cardio || game == .steps) ? leaderboardCalendar.date(byAdding: .day, value: 1, to: Date()) ?? Date() : Date()
         start = dates.flatMap { ChallengeAPI.DateRange.parse($0.start) } ?? defaultStart
         end = dates.flatMap { ChallengeAPI.DateRange.parse($0.end) }
             ?? challengeCalendar.date(byAdding: .day, value: 6, to: start) ?? start
-        goal = dates?.goal ?? 50
+        goal = game == .groupWeight ? dates?.goal ?? 50 : 50
+        stepGoal = game == .steps ? dates?.goal ?? 10_000 : 10_000
         climber = dates?.climber?.id
         balanceByCalories = dates.map { $0.balanceByCalories == true } ?? true
         cardioFormat = dates?.cardioFormat ?? .individual
@@ -1549,7 +1589,7 @@ private struct ChallengeDateEditor: View {
         defer { saving = false }
         do {
             let update = Update(challenge: game.rawValue, start: ChallengeAPI.DateRange.key(start),
-                                end: ChallengeAPI.DateRange.key(end), goal: game == .groupWeight ? goal : nil,
+                                end: ChallengeAPI.DateRange.key(end), goal: game == .steps ? stepGoal : (game == .groupWeight ? goal : nil),
                                 climber: game == .sisyphus ? climber : nil,
                                 balanceByCalories: game == .armyNavy ? balanceByCalories : nil,
                                 cardioFormat: game == .cardio ? cardioFormat : nil)
@@ -1557,6 +1597,104 @@ private struct ChallengeDateEditor: View {
             await updated()
             dismiss()
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+private struct DailyStepsChallenge: View {
+    let exporter: WorkoutExporter
+
+    private struct Standing: Decodable, Identifiable {
+        let id: String
+        let name: String
+        let points: Int?
+    }
+
+    private struct Board: Decodable {
+        let dates: ChallengeAPI.DateRange?
+        let open: Bool
+        let joined: Bool
+        let rows: [Standing]
+    }
+
+    private struct Score: Encodable {
+        let start: String
+        let end: String
+        let goal: Int
+        let points: Int
+    }
+
+    @State private var board: Board?
+    @State private var working = false
+    @State private var confirmingShare = false
+    @State private var message: String?
+
+    var body: some View {
+        List {
+            if let board, let dates = board.dates, let goal = dates.goal {
+                Section {
+                    Text(dates.label)
+                    LabeledContent("Daily step goal", value: goal.formatted() + " steps")
+                    Text("Earn one point each Pacific day you hit the goal. The most points wins. Ties share first place.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    if dates.archivedOn != nil {
+                        Text("This challenge is archived.")
+                    } else if board.open && board.joined {
+                        Button("Sync and share points") { confirmingShare = true }.disabled(working)
+                        Text("You can still sync through the day after the event ends.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else if board.open {
+                        Text("You didn’t sign up before the start.")
+                    } else {
+                        Text("Scoring is closed.")
+                    }
+                }
+                Section("Standings") {
+                    if board.rows.isEmpty { Text("No entries yet.") }
+                    ForEach(board.rows) { row in
+                        LabeledContent(row.name, value: row.points.map { $0.formatted() + " pts" } ?? "Waiting for sync")
+                    }
+                    if !board.open, let top = board.rows.first?.points {
+                        let winners = board.rows.filter { $0.points == top }.map(\.name)
+                        LabeledContent(winners.count == 1 ? "Winner" : "Tied for first",
+                                       value: winners.formatted(.list(type: .and)))
+                    }
+                }
+            } else if board != nil {
+                Text("Ask your group organizer to create a Daily Steps challenge.")
+            }
+            if working { ProgressView() }
+            if let message { Text(message).foregroundStyle(.secondary) }
+        }
+        .navigationTitle("Daily Steps")
+        .task { await refresh() }
+        .refreshable { await refresh() }
+        .confirmationDialog("Share your Daily Steps points?", isPresented: $confirmingShare, titleVisibility: .visible) {
+            Button("Sync & Share") { Task { await refresh(sharing: true) } }
+        } message: {
+            Text("Your group sees your points. Your step counts stay on your iPhone.")
+        }
+    }
+
+    private func refresh(sharing: Bool = false) async {
+        guard !working else { return }
+        working = true
+        message = nil
+        defer { working = false }
+        do {
+            if sharing, let dates = board?.dates, let goal = dates.goal,
+               let start = ChallengeAPI.DateRange.parse(dates.start), let last = ChallengeAPI.DateRange.parse(dates.end),
+               let end = challengeCalendar.date(byAdding: .day, value: 1, to: last) {
+                guard let points = try await exporter.dailyStepPoints(from: start, until: min(Date(), end), goal: goal) else {
+                    message = "No step data available. Check that Outwrk can read Steps in Apple Health."
+                    return
+                }
+                let score = Score(start: dates.start, end: dates.end, goal: goal, points: points)
+                let _: ChallengeAPI.Saved = try await ChallengeAPI.request("daily-steps", body: JSONEncoder().encode(score))
+            }
+            board = try await ChallengeAPI.request("daily-steps")
+        } catch {
+            message = error.localizedDescription
+        }
     }
 }
 
