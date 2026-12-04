@@ -596,3 +596,12 @@ test("biking records rank higher results first and support private and all-user 
   assert.equal(published.status, 200);
   assert.deepEqual((await endpoint(path + "&scope=all-users", { token: rider })).body.rows.map(row => row.value), [9000]);
 });
+
+test("invite checks validate only the signed-in member's current group code", async () => {
+  const { endpoint, join, otherCode } = fixture();
+  const token = await join("Inviter");
+  const check = (code, auth = token) => endpoint("invite-code", { method: "PUT", token: auth, data: { code } });
+  assert.deepEqual(await check("1".repeat(32)), { status: 200, body: { valid: true } });
+  assert.deepEqual(await check(otherCode), { status: 200, body: { valid: false } });
+  assert.equal((await check("1".repeat(32), null)).status, 401);
+});
