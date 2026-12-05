@@ -225,12 +225,12 @@ let leaderboardCalendar: Calendar = {
 }()
 
 func recordPeriodLabel(_ date: Date, quarter: Bool = false) -> String {
-    var format = Date.FormatStyle().month(.wide).year()
+    var format = Date.FormatStyle().month(.abbreviated).year()
     format.timeZone = leaderboardCalendar.timeZone
     guard quarter, let lastMonth = leaderboardCalendar.date(byAdding: .month, value: 2, to: date) else {
         return date.formatted(format)
     }
-    var month = Date.FormatStyle().month(.wide)
+    var month = Date.FormatStyle().month(.abbreviated)
     month.timeZone = leaderboardCalendar.timeZone
     return date.formatted(month) + "–" + lastMonth.formatted(format)
 }

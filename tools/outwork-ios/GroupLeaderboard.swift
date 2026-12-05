@@ -277,6 +277,7 @@ struct OutworkGroupBoard: View {
                                               medal: ChallengeMedal(rawValue: row.rank))
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Text(metric.dateLabel(row.achieved)).foregroundStyle(.secondary)
+                            .layoutPriority(1)
                         Text(metric.display(row.value)).monospacedDigit()
                             .layoutPriority(1)
                     }
