@@ -1711,7 +1711,7 @@ private struct ChallengeDateEditor: View {
     }
 }
 
-private enum ChallengeMedal: Int {
+enum ChallengeMedal: Int {
     case gold = 1, silver, bronze
 
     static func place<Score: Comparable>(for score: Score?, among scores: [Score]) -> Self? {
@@ -1736,7 +1736,7 @@ private enum ChallengeMedal: Int {
     }
 }
 
-private struct ChallengeStandingName: View {
+struct ChallengeStandingName: View {
     let name: String
     let medal: ChallengeMedal?
 
