@@ -59,11 +59,11 @@ private enum BoardMetric: Hashable, Identifiable {
     static let records = RecordCategory.allCases.map(Self.run) + CyclingMetric.allCases.map(Self.bike)
         + CaloriePeriod.allCases.map(Self.calorie)
 
-    static func boards(in category: RecordBoardCategory, global: Bool) -> [Self] {
+    static func records(in category: RecordBoardCategory) -> [Self] {
         switch category {
         case .running: RecordCategory.allCases.map(Self.run)
         case .biking: CyclingMetric.allCases.map(Self.bike)
-        case .calories: (global ? [] : [.week, .month]) + CaloriePeriod.allCases.map(Self.calorie)
+        case .calories: CaloriePeriod.allCases.map(Self.calorie)
         case .weight: WeightLossPeriod.allCases.map(Self.weightLoss)
         }
     }
@@ -72,8 +72,8 @@ private enum BoardMetric: Hashable, Identifiable {
         case .bike(let metric): metric.rawValue
         case .calorie(let period): period.title
         case .weightLoss(let period): period.title
-        case .week: "Weekly Calories"
-        case .month: "Monthly Calories"
+        case .week: "Calories This Week"
+        case .month: "Calories This Month"
         default: key
         }
     }
@@ -174,18 +174,15 @@ struct OutworkGroupBoard: View {
                         RecordCategoryBar(selection: Binding(get: { category }, set: selectCategory))
                             .disabled(submitting)
                     }
-                    Section(category.rawValue) {
-                        ForEach(BoardMetric.boards(in: category, global: globalRecords)) { metric in
-                            DisclosureGroup(metric.title, isExpanded: Binding(
-                                get: { selectedMetric == metric },
-                                set: { expanded in
-                                    if expanded { showBoard(metric) }
-                                    else if selectedMetric == metric { showBoard(nil) }
-                                }
-                            )) {
-                                standings(for: metric)
-                            }
-                            .disabled(submitting)
+                    if category == .calories && !globalRecords {
+                        Section("Current Period Standings") {
+                            boardDisclosure(.week)
+                            boardDisclosure(.month)
+                        }
+                    }
+                    Section(category == .calories ? "All-Time Calorie Records" : category.rawValue) {
+                        ForEach(BoardMetric.records(in: category)) { metric in
+                            boardDisclosure(metric)
                         }
                     }
                     Button("Leave group", role: .destructive) { confirmLeave = true }
@@ -250,6 +247,19 @@ struct OutworkGroupBoard: View {
         selectedMetric = metric
     }
 
+    private func boardDisclosure(_ metric: BoardMetric) -> some View {
+        DisclosureGroup(metric.title, isExpanded: Binding(
+            get: { selectedMetric == metric },
+            set: { expanded in
+                if expanded { showBoard(metric) }
+                else if selectedMetric == metric { showBoard(nil) }
+            }
+        )) {
+            standings(for: metric)
+        }
+        .disabled(submitting)
+    }
+
     @ViewBuilder
     private func standings(for metric: BoardMetric) -> some View {
         if loading { ProgressView("Loading standings") }
@@ -262,8 +272,9 @@ struct OutworkGroupBoard: View {
                     resultDetail(row, category: metric)
                 } label: {
                     HStack(spacing: 8) {
-                        BoardAvatar(photo: row.avatar, name: row.name)
-                        Text("#\(row.rank) \(row.mine == 1 ? "You" : row.name)")
+                        BoardAvatar(photo: row.mine == 1 ? (board.avatar ?? row.avatar) : row.avatar, name: row.name)
+                        ChallengeStandingName(name: "#\(row.rank) \(row.mine == 1 ? "You" : row.name)",
+                                              medal: ChallengeMedal(rawValue: row.rank))
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Text(metric.dateLabel(row.achieved)).foregroundStyle(.secondary)
                         Text(metric.display(row.value)).monospacedDigit()
