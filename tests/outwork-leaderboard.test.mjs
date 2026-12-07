@@ -664,3 +664,20 @@ test("group record ranges filter before ranking and include exactly 365 Pacific 
   assert.equal((await endpoint("board?metric=week-calories&range=year", { token })).status, 400);
   assert.equal((await endpoint("board?metric=Mile&scope=all-users&range=year", { token })).status, 400);
 });
+
+test("group insights require a group organizer and reveal no workout values or other groups", async () => {
+  const { endpoint, join, share, grantOrganizer, otherCode } = fixture();
+  const owner = await join("Organizer");
+  const teammate = await join("Teammate");
+  const other = await join("Outsider", otherCode);
+  grantOrganizer(owner);
+  grantOrganizer(other);
+  await share(teammate, "Mile", 420);
+  assert.equal((await endpoint("group-insights", { token: teammate })).status, 403);
+  const { body } = await endpoint("group-insights", { token: owner });
+  assert.deepEqual(body.members.map(row => row.name), ["Organizer", "Teammate"]);
+  assert.equal(body.members[0].lastShared, null);
+  assert.match(body.members[1].lastShared, /^\d{4}-\d{2}-\d{2}T/);
+  assert.deepEqual(Object.keys(body.members[1]).sort(), ["id", "lastShared", "name", "signups"]);
+  assert.deepEqual((await endpoint("group-insights", { token: other })).body.members.map(row => row.name), ["Outsider"]);
+});

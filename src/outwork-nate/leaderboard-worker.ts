@@ -271,6 +271,24 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
     }
 
     const current = periods();
+    if (route === "group-insights" && request.method === "GET") {
+      const organizer = await db.prepare(`SELECT 1 AS allowed FROM outwork_scores
+        WHERE member_id = ? AND metric = 'challenge-schedule-owner' AND period = 'all'`)
+        .bind(member.id).first();
+      if (!organizer) return reply({ error: "Only your group organizer can view insights." }, 403);
+      const privateMetrics = [...metrics];
+      const rows = await db.prepare(`SELECT json_group_array(json_object(
+        'id', id, 'name', name, 'lastShared', lastShared, 'signups', signups)) AS members
+        FROM (SELECT m.id, m.name, max(CASE WHEN s.metric IN (${privateMetrics.map(() => "?").join(",")})
+          THEN s.updated END) AS lastShared,
+          count(CASE WHEN s.metric LIKE 'challenge-signup:%' THEN 1 END) AS signups
+          FROM outwork_members m LEFT JOIN outwork_scores s ON s.member_id = m.id
+          WHERE m.group_id = ?
+          GROUP BY m.id, m.name ORDER BY m.name COLLATE NOCASE, m.id)`)
+        .bind(...privateMetrics, member.group_id).first<{ members: string }>();
+      return reply({ group: member.group_name, members: JSON.parse(rows?.members ?? "[]") });
+    }
+
     if (route === "challenge-dates" && (request.method === "GET" || request.method === "PUT")) {
       const owner = await db.prepare(`SELECT 1 AS allowed FROM outwork_scores
         WHERE member_id = ? AND metric = 'challenge-schedule-owner' AND period = 'all'`)
