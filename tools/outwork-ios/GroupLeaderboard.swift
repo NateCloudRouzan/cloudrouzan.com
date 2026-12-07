@@ -1229,23 +1229,14 @@ enum BoardCredential {
         key.merging([kSecAttrAccount as String: "invite-code"]) { _, new in new }
     }
 
-    private static var insightsKey: [String: Any]? {
-        guard let group = Bundle.main.object(forInfoDictionaryKey: "OutwrkInsightsKeychainGroup") as? String else {
-            return nil
-        }
-        return key.merging([kSecAttrAccessGroup as String: group,
-                            kSecAttrAccount as String: "insights-membership"]) { _, new in new }
-    }
+    // Matches the shared entitlement in both Outwrk targets on the release team.
+    private static let insightsKey = key.merging([
+        kSecAttrAccessGroup as String: "AU5DRK6LYG.com.cloudrouzan.outwrk.insights",
+        kSecAttrAccount as String: "insights-membership",
+    ]) { _, new in new }
 
-    static func loadForInsights() throws -> String? {
-        guard let insightsKey else { return nil }
-        return try read(insightsKey)
-    }
-
-    static func shareForInsights(_ token: String) throws {
-        guard let insightsKey else { return }
-        try write(token, for: insightsKey)
-    }
+    static func loadForInsights() throws -> String? { try read(insightsKey) }
+    static func shareForInsights(_ token: String) throws { try write(token, for: insightsKey) }
 
     static func load() throws -> String? { try read(key) }
     static func loadInvite() throws -> String? { try read(inviteKey) }
@@ -1287,7 +1278,7 @@ enum BoardCredential {
     static func remove() throws {
         clearSharing()
         #if !OUTWRK_ADMIN
-        if let insightsKey { SecItemDelete(insightsKey as CFDictionary) }
+        SecItemDelete(insightsKey as CFDictionary)
         #endif
         let status = SecItemDelete(key as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
