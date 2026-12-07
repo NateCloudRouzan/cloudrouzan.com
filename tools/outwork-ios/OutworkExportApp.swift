@@ -139,7 +139,12 @@ struct OutworkExportApp: App {
                 #endif
                 if OutworkGroupBoard.hasSavedMembership || wasAutoRefreshing || healthSync.weightEnabled { await syncAll() }
             }
-            .task(id: groupToken) { await refreshActivityCount() }
+            .task(id: groupToken) {
+                #if !OUTWRK_ADMIN
+                if let groupToken { try? BoardCredential.shareForInsights(groupToken) }
+                #endif
+                await refreshActivityCount()
+            }
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active else { return }
                 Task {

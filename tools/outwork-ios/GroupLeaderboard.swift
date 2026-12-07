@@ -1024,6 +1024,7 @@ private struct OutwrkActivityView: View {
 #if OUTWRK_ADMIN
 struct OutwrkAdminInsights: View {
     let token: String?
+    @State private var insightsToken: String?
     @State private var groups: [Group]?
     @State private var error: String?
 
@@ -1041,7 +1042,7 @@ struct OutwrkAdminInsights: View {
                     if let groups {
                         ForEach(groups) { group in
                             NavigationLink(group.name) {
-                                OutwrkGroupInsights(token: token, groupID: group.id)
+                                OutwrkGroupInsights(token: insightsToken, groupID: group.id)
                             }
                         }
                     } else if let error {
@@ -1049,6 +1050,12 @@ struct OutwrkAdminInsights: View {
                     } else {
                         ProgressView("Loading groups")
                     }
+                }
+                Section("Beta Testers") {
+                    Text("Outwrk creates a profile when a tester joins a group.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Link("All testers in App Store Connect",
+                         destination: URL(string: "https://appstoreconnect.apple.com/teams/39d8cad0-b960-4a2b-b0ee-7879808d91b2/apps/6841725010/testflight/testers")!)
                 }
                 Section("TestFlight") {
                     Link("Installs, sessions, crashes, and feedback",
@@ -1066,16 +1073,23 @@ struct OutwrkAdminInsights: View {
 
     private func refresh() async {
         error = nil
-        guard let token else {
-            error = "Join your private group to view insights."
+        let shared = try? BoardCredential.loadForInsights()
+        let candidates = [shared, token].compactMap { $0 }
+        guard !candidates.isEmpty else {
+            error = "Open Outwrk on this iPhone to use your existing group membership, then pull down to refresh."
             return
         }
-        do {
-            let data = try await sendGroupRequest("groups-insights", token: token)
-            guard !Task.isCancelled, token == (try BoardCredential.load()) else { return }
-            groups = try JSONDecoder().decode(Directory.self, from: data).groups
-        } catch {
-            if !Task.isCancelled { self.error = error.localizedDescription }
+        for candidate in candidates {
+            do {
+                let data = try await sendGroupRequest("groups-insights", token: candidate)
+                guard !Task.isCancelled else { return }
+                groups = try JSONDecoder().decode(Directory.self, from: data).groups
+                insightsToken = candidate
+                error = nil
+                return
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
         }
     }
 }
@@ -1147,7 +1161,7 @@ private struct OutwrkGroupInsights: View {
                 let text = try field.decode(String.self)
                 return try Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(text)
             }
-            guard !Task.isCancelled, token == (try BoardCredential.load()) else { return }
+            guard !Task.isCancelled else { return }
             report = try decoder.decode(Report.self, from: data)
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
@@ -1215,6 +1229,24 @@ enum BoardCredential {
         key.merging([kSecAttrAccount as String: "invite-code"]) { _, new in new }
     }
 
+    private static var insightsKey: [String: Any]? {
+        guard let group = Bundle.main.object(forInfoDictionaryKey: "OutwrkInsightsKeychainGroup") as? String else {
+            return nil
+        }
+        return key.merging([kSecAttrAccessGroup as String: group,
+                            kSecAttrAccount as String: "insights-membership"]) { _, new in new }
+    }
+
+    static func loadForInsights() throws -> String? {
+        guard let insightsKey else { return nil }
+        return try read(insightsKey)
+    }
+
+    static func shareForInsights(_ token: String) throws {
+        guard let insightsKey else { return }
+        try write(token, for: insightsKey)
+    }
+
     static func load() throws -> String? { try read(key) }
     static func loadInvite() throws -> String? { try read(inviteKey) }
     static func saveInvite(_ code: String) throws { try write(code, for: inviteKey) }
@@ -1254,6 +1286,9 @@ enum BoardCredential {
 
     static func remove() throws {
         clearSharing()
+        #if !OUTWRK_ADMIN
+        if let insightsKey { SecItemDelete(insightsKey as CFDictionary) }
+        #endif
         let status = SecItemDelete(key as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw BoardError.message("Couldn’t clear your local membership.")
