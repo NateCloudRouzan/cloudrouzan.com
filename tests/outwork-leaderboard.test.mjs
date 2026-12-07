@@ -646,3 +646,21 @@ test("activity reports a strictly beaten record only to its previous leader", as
   assert.deepEqual((await endpoint("activity", { token: challenger })).body.records, []);
   assert.deepEqual((await endpoint("activity", { token: outsider })).body.records, []);
 });
+
+test("group record ranges filter before ranking and include exactly 365 Pacific dates", async ({ mock }) => {
+  mock.timers.enable({ apis: ["Date"], now: new Date("2026-03-01T07:30:00Z") });
+  const { endpoint, join, otherCode } = fixture();
+  const token = await join("Runner");
+  const outsider = await join("Outsider", otherCode);
+  const publish = (token, entries) => endpoint("scores", { token, method: "PUT", data: {
+    history: true, scores: entries.map(([achieved, value]) => ({ metric: "Mile", achieved, value, source: "health" })),
+  } });
+  assert.equal((await publish(token, [["2025-02-28", 300], ["2025-03-01", 320], ["2026-02-28", 340]])).status, 200);
+  assert.equal((await publish(outsider, [["2026-02-28", 240]])).status, 200);
+  const results = async (range) => (await endpoint("board?metric=Mile" + range, { token })).body.rows.map(row => row.value);
+  assert.deepEqual(await results(""), [300, 320, 340]);
+  assert.deepEqual(await results("&range=year"), [340]);
+  assert.deepEqual(await results("&range=past-year"), [320, 340]);
+  assert.equal((await endpoint("board?metric=week-calories&range=year", { token })).status, 400);
+  assert.equal((await endpoint("board?metric=Mile&scope=all-users&range=year", { token })).status, 400);
+});

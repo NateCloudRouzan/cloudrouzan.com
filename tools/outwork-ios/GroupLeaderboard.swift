@@ -133,6 +133,22 @@ struct OutworkGroupBoard: View {
 
     @State private var selectedCategory: RecordBoardCategory?
     @State private var selectedMetric: BoardMetric?
+    @State private var recordRange = RecordRange.allTime
+
+    private enum RecordRange: String, CaseIterable {
+        case allTime = "All Time"
+        case year = "This Year"
+        case pastYear = "Past 365 Days"
+
+        var queryValue: String? {
+            switch self {
+            case .allTime: nil
+            case .year: "year"
+            case .pastYear: "past-year"
+            }
+        }
+    }
+
     private var category: RecordBoardCategory { selectedCategory ?? (globalRecords ? .running : .calories) }
     @State private var code = ""
     @State private var name = ""
@@ -180,7 +196,19 @@ struct OutworkGroupBoard: View {
                             boardDisclosure(.month)
                         }
                     }
-                    Section(category == .calories ? "All-Time Calorie Records" : category.rawValue) {
+                    if !globalRecords {
+                        Section {
+                            Picker("Record period", selection: $recordRange) {
+                                ForEach(RecordRange.allCases, id: \.self) { range in
+                                    Text(range.rawValue).tag(range)
+                                }
+                            }
+                            .disabled(submitting)
+                        }
+                    }
+                    Section(category == .calories
+                            ? (recordRange == .allTime ? "All-Time Calorie Records" : "Calorie Records")
+                            : category.rawValue) {
                         ForEach(BoardMetric.records(in: category)) { metric in
                             boardDisclosure(metric)
                         }
@@ -209,6 +237,12 @@ struct OutworkGroupBoard: View {
                     selectCategory(.calories)
                     showBoard(.week)
                 }
+            }
+            .onChange(of: recordRange) {
+                guard let metric = selectedMetric, metric != .week, metric != .month else { return }
+                requestID = UUID()
+                board = nil
+                Task { await refresh() }
             }
             .onChange(of: selectedMetric) { _, expanded in
                 if expanded != nil { Task { await refresh() } }
@@ -364,6 +398,7 @@ struct OutworkGroupBoard: View {
     private func refresh() async {
         guard let token, let requested = selectedMetric else { return }
         let scope = globalRecords
+        let range = scope || requested == .week || requested == .month ? nil : recordRange.queryValue
         let id = UUID()
         requestID = id
         loading = true
@@ -372,6 +407,7 @@ struct OutworkGroupBoard: View {
         do {
             var query = [URLQueryItem(name: "metric", value: requested.key)]
             if scope { query.append(URLQueryItem(name: "scope", value: "all-users")) }
+            if let range { query.append(URLQueryItem(name: "range", value: range)) }
             let data = try await send("board", query: query)
             guard requestID == id, requested == selectedMetric, token == self.token, !Task.isCancelled else { return }
             board = try JSONDecoder().decode(GroupBoard.self, from: data)

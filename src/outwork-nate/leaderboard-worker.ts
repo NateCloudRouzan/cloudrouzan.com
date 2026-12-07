@@ -977,6 +977,12 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       if ((scope !== null && !global) || (global && periodic.has(metric))) {
         return reply({ error: "Only all-time records are available across groups." }, 400);
       }
+      const range = url.searchParams.get("range");
+      if (range !== null && (global || periodic.has(metric) || (range !== "year" && range !== "past-year"))) {
+        return reply({ error: "Unknown record range." }, 400);
+      }
+      const cutoff = range === "year" ? current.today.slice(0, 4) + "-01-01"
+        : range === "past-year" ? addDays(current.today, -364) : null;
       const groupScope = global ? "" : "m.group_id = ? AND ";
       const filters = global ? ["all-users:" + metric] : [member.group_id, metric];
       const direction = fastest.has(metric) ? "ASC" : "DESC";
@@ -987,7 +993,7 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
           PARTITION BY m.id, s.achieved ORDER BY s.value ${direction}, s.updated DESC
         ) AS day_rank, m.id, m.name, ${global ? "NULL" : "m.avatar"} AS avatar, s.value, s.achieved, s.source, s.updated
         FROM outwork_scores s JOIN outwork_members m ON m.id = s.member_id
-        WHERE ${groupScope}s.metric = ? AND ${dateCondition}
+        WHERE ${groupScope}s.metric = ? AND ${dateCondition}${cutoff ? " AND s.achieved BETWEEN ? AND ?" : ""}
       ), standings AS (
         SELECT row_number() OVER (ORDER BY value ${direction}, achieved, id) AS rank, *
         FROM candidates WHERE day_rank = 1
@@ -995,7 +1001,7 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       SELECT json_group_array(json_object('rank', rank, 'name', name, 'value', value,
         'avatar', avatar, 'achieved', achieved, 'source', source, 'updated', updated, 'mine', id = ?)) AS rows
       FROM (SELECT * FROM standings WHERE rank <= 25 OR rank = (SELECT min(rank) FROM standings WHERE id = ?) ORDER BY rank)`)
-        .bind(...filters, period, member.id, member.id).first<{ rows: string }>();
+        .bind(...filters, period, ...(cutoff ? [cutoff, current.today] : []), member.id, member.id).first<{ rows: string }>();
       return reply({ group: global ? "All Outwrk Users" : member.group_name, period, avatar: member.avatar, rows: JSON.parse(board?.rows ?? "[]") });
     }
 
