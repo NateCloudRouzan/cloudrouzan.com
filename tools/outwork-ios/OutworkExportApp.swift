@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 
 @main
 struct OutworkExportApp: App {
-    private enum Tab { case comparison, leaderboard, groupRecords, challenges, me }
+    private enum Tab { case comparison, leaderboard, groupRecords, challenges, me, insights }
 
     @State private var selectedTab = Tab.comparison
     @State private var calorieStandingsRequest = 0
@@ -127,6 +127,11 @@ struct OutworkExportApp: App {
                     .tabItem { Label("Me", systemImage: "person.crop.circle") }
                     .badge(unreadActivity)
                     .tag(Tab.me)
+                #if OUTWRK_ADMIN
+                OutwrkAdminInsights(token: groupToken)
+                    .tabItem { Label("Insights", systemImage: "chart.bar.xaxis") }
+                    .tag(Tab.insights)
+                #endif
             }
             .task {
                 #if OUTWRK_ADMIN

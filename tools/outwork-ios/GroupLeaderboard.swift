@@ -1006,6 +1006,91 @@ private struct OutwrkActivityView: View {
     }
 }
 
+#if OUTWRK_ADMIN
+struct OutwrkAdminInsights: View {
+    let token: String?
+    @State private var report: Report?
+    @State private var error: String?
+
+    private struct Report: Decodable {
+        let group: String
+        let members: [Member]
+    }
+
+    private struct Member: Decodable, Identifiable {
+        let id: String
+        let name: String
+        let lastShared: Date?
+        let signups: Int
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let report {
+                    Section(report.group) {
+                        LabeledContent("Group members", value: report.members.count.formatted())
+                        LabeledContent("Shared a result in the last 7 days",
+                                       value: report.members.count { member in
+                                           member.lastShared.map { $0 >= Date().addingTimeInterval(-7 * 86_400) } ?? false
+                                       }.formatted())
+                        LabeledContent("Members who joined a challenge",
+                                       value: report.members.count { $0.signups > 0 }.formatted())
+                    }
+                    Section("Member Activity") {
+                        ForEach(report.members) { member in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(member.name).font(.headline)
+                                Text(member.lastShared.map {
+                                    "Last shared " + $0.formatted(date: .abbreviated, time: .omitted)
+                                } ?? "No shared results yet")
+                                Text("\(member.signups) challenge signups")
+                            }
+                            .foregroundStyle(.primary)
+                            .font(.subheadline)
+                        }
+                    }
+                } else if token != nil, error == nil {
+                    ProgressView("Loading group activity")
+                }
+                if let error { Text(error) }
+                Section("TestFlight") {
+                    Link("Installs, sessions, crashes, and feedback",
+                         destination: URL(string: "https://appstoreconnect.apple.com/apps/6841725010/testflight/ios")!)
+                }
+            }
+            .navigationTitle("Insights")
+            .task(id: token) {
+                report = nil
+                await refresh()
+            }
+            .refreshable { await refresh() }
+        }
+    }
+
+    private func refresh() async {
+        error = nil
+        guard let token else {
+            error = "Join your private group to view its activity."
+            return
+        }
+        do {
+            let data = try await sendGroupRequest("group-insights", token: token)
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .custom { value in
+                let field = try value.singleValueContainer()
+                let text = try field.decode(String.self)
+                return try Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(text)
+            }
+            guard !Task.isCancelled, token == (try BoardCredential.load()) else { return }
+            report = try decoder.decode(Report.self, from: data)
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+}
+#endif
+
 private struct JoinGroup: Encodable { let name: String; let code: String }
 private struct JoinedGroup: Decodable { let token: String }
 private struct BoardFailure: Decodable { let error: String }
