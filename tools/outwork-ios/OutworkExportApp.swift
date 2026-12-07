@@ -758,7 +758,7 @@ private final class WorkoutExporter: ObservableObject {
     func currentPeriodCalories(until now: Date) async throws -> [Date: WorkoutCalories] {
         var calendar = challengeCalendar
         calendar.firstWeekday = 2
-        let starts = Set([.weekOfYear, Calendar.Component.month].compactMap {
+        let starts = Set([.weekOfYear, Calendar.Component.month, .year].compactMap {
             calendar.dateInterval(of: $0, for: now)?.start
         })
         guard let first = starts.min() else { return [:] }

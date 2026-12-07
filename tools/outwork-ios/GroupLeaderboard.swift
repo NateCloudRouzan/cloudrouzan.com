@@ -55,6 +55,7 @@ private enum BoardMetric: Hashable, Identifiable {
     case weightLoss(WeightLossPeriod)
     case week
     case month
+    case year
 
     static let records = RecordCategory.allCases.map(Self.run) + CyclingMetric.allCases.map(Self.bike)
         + CaloriePeriod.allCases.map(Self.calorie)
@@ -67,6 +68,17 @@ private enum BoardMetric: Hashable, Identifiable {
         case .weight: WeightLossPeriod.allCases.map(Self.weightLoss)
         }
     }
+    static let currentPeriods: [Self] = [.week, .month, .year]
+
+    var calendarPeriod: Calendar.Component? {
+        switch self {
+        case .week: .weekOfYear
+        case .month: .month
+        case .year: .year
+        default: nil
+        }
+    }
+
     var title: String {
         switch self {
         case .bike(let metric): metric.rawValue
@@ -74,6 +86,7 @@ private enum BoardMetric: Hashable, Identifiable {
         case .weightLoss(let period): period.title
         case .week: "Calories This Week"
         case .month: "Calories This Month"
+        case .year: "Calories This Year"
         default: key
         }
     }
@@ -88,6 +101,7 @@ private enum BoardMetric: Hashable, Identifiable {
         case .weightLoss(let period): period.key
         case .week: "week-calories"
         case .month: "month-calories"
+        case .year: "year-calories"
         }
     }
 
@@ -192,8 +206,9 @@ struct OutworkGroupBoard: View {
                     }
                     if category == .calories && !globalRecords {
                         Section("Current Period Standings") {
-                            boardDisclosure(.week)
-                            boardDisclosure(.month)
+                            ForEach(BoardMetric.currentPeriods) { metric in
+                                boardDisclosure(metric)
+                            }
                         }
                     }
                     if !globalRecords {
@@ -239,7 +254,7 @@ struct OutworkGroupBoard: View {
                 }
             }
             .onChange(of: recordRange) {
-                guard let metric = selectedMetric, metric != .week, metric != .month else { return }
+                guard let metric = selectedMetric, metric.calendarPeriod == nil else { return }
                 requestID = UUID()
                 board = nil
                 Task { await refresh() }
@@ -337,7 +352,7 @@ struct OutworkGroupBoard: View {
                 LabeledContent("Athlete", value: row.mine == 1 ? "You" : row.name)
                 LabeledContent("Rank", value: row.rank.formatted())
                 LabeledContent("Score", value: category.display(row.value))
-                LabeledContent(category == .week || category == .month ? "Period started" : "Record date",
+                LabeledContent(category.calendarPeriod != nil ? "Period started" : "Record date",
                                value: category.dateLabel(row.achieved))
                 LabeledContent("Last updated", value: String(row.updated.prefix(10)))
             }
@@ -398,7 +413,7 @@ struct OutworkGroupBoard: View {
     private func refresh() async {
         guard let token, let requested = selectedMetric else { return }
         let scope = globalRecords
-        let range = scope || requested == .week || requested == .month ? nil : recordRange.queryValue
+        let range = scope || requested.calendarPeriod != nil ? nil : recordRange.queryValue
         let id = UUID()
         requestID = id
         loading = true
@@ -499,7 +514,7 @@ struct OutworkGroupBoard: View {
                 throw BoardError.message("Enable Apple Health weight in Me vs Diesel and sync at least two weigh-ins in the period.")
             }
             return BoardScore(metric: metric.key, value: record.pounds, achieved: BoardRecordSharing.boardDate(record.start), source: "health")
-        case .week, .month:
+        case .week, .month, .year:
             return try await BoardRecordSharing.periodScore(metric, calories: periodCalories)
         }
     }
@@ -528,7 +543,7 @@ enum BoardRecordSharing {
         }
         if !global {
             var totals: [BoardScore] = []
-            for metric in [BoardMetric.week, .month] {
+            for metric in BoardMetric.currentPeriods {
                 if let score = try? await periodScore(metric, calories: periodCalories) { totals.append(score) }
             }
             if !totals.isEmpty { pending.append(ScorePayload(scores: totals, scope: nil, history: nil)) }
@@ -553,7 +568,7 @@ enum BoardRecordSharing {
         calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
         calendar.firstWeekday = 2
         let now = Date()
-        guard let interval = calendar.dateInterval(of: metric == .week ? .weekOfYear : .month, for: now) else {
+        guard let period = metric.calendarPeriod, let interval = calendar.dateInterval(of: period, for: now) else {
             throw BoardError.message("Couldn’t determine the current period.")
         }
         let score = try await calories(interval.start, now)
@@ -593,7 +608,7 @@ enum BoardRecordSharing {
             return (saved.weightLossHistory?[period] ?? [best]).map {
                 BoardScore(metric: metric.key, value: $0.pounds, achieved: boardDate($0.start), source: "health")
             }
-        case .week, .month:
+        case .week, .month, .year:
             return []
         }
     }
@@ -906,7 +921,7 @@ private struct OutwrkActivityView: View {
 
         private var board: BoardMetric? {
             let key = String(metric.dropFirst(global ? "all-users:".count : 0))
-            let metrics = BoardMetric.records + WeightLossPeriod.allCases.map(BoardMetric.weightLoss) + [.week, .month]
+            let metrics = BoardMetric.records + WeightLossPeriod.allCases.map(BoardMetric.weightLoss) + BoardMetric.currentPeriods
             return metrics.first { $0.key == key }
         }
 
@@ -1009,6 +1024,65 @@ private struct OutwrkActivityView: View {
 #if OUTWRK_ADMIN
 struct OutwrkAdminInsights: View {
     let token: String?
+    @State private var groups: [Group]?
+    @State private var error: String?
+
+    private struct Group: Decodable, Identifiable {
+        let id: String
+        let name: String
+    }
+
+    private struct Directory: Decodable { let groups: [Group] }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Groups") {
+                    if let groups {
+                        ForEach(groups) { group in
+                            NavigationLink(group.name) {
+                                OutwrkGroupInsights(token: token, groupID: group.id)
+                            }
+                        }
+                    } else if let error {
+                        Text(error)
+                    } else {
+                        ProgressView("Loading groups")
+                    }
+                }
+                Section("TestFlight") {
+                    Link("Installs, sessions, crashes, and feedback",
+                         destination: URL(string: "https://appstoreconnect.apple.com/apps/6841725010/testflight/ios")!)
+                }
+            }
+            .navigationTitle("Insights")
+            .task(id: token) {
+                groups = nil
+                await refresh()
+            }
+            .refreshable { await refresh() }
+        }
+    }
+
+    private func refresh() async {
+        error = nil
+        guard let token else {
+            error = "Join your private group to view insights."
+            return
+        }
+        do {
+            let data = try await sendGroupRequest("groups-insights", token: token)
+            guard !Task.isCancelled, token == (try BoardCredential.load()) else { return }
+            groups = try JSONDecoder().decode(Directory.self, from: data).groups
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+}
+
+private struct OutwrkGroupInsights: View {
+    let token: String?
+    let groupID: String
     @State private var report: Report?
     @State private var error: String?
 
@@ -1025,8 +1099,7 @@ struct OutwrkAdminInsights: View {
     }
 
     var body: some View {
-        NavigationStack {
-            List {
+        List {
                 if let report {
                     Section(report.group) {
                         LabeledContent("Group members", value: report.members.count.formatted())
@@ -1054,18 +1127,10 @@ struct OutwrkAdminInsights: View {
                     ProgressView("Loading group activity")
                 }
                 if let error { Text(error) }
-                Section("TestFlight") {
-                    Link("Installs, sessions, crashes, and feedback",
-                         destination: URL(string: "https://appstoreconnect.apple.com/apps/6841725010/testflight/ios")!)
-                }
-            }
-            .navigationTitle("Insights")
-            .task(id: token) {
-                report = nil
-                await refresh()
-            }
-            .refreshable { await refresh() }
         }
+        .navigationTitle(report?.group ?? "Group Insights")
+        .task { await refresh() }
+        .refreshable { await refresh() }
     }
 
     private func refresh() async {
@@ -1075,7 +1140,7 @@ struct OutwrkAdminInsights: View {
             return
         }
         do {
-            let data = try await sendGroupRequest("group-insights", token: token)
+            let data = try await sendGroupRequest("group-insights", token: token, query: [URLQueryItem(name: "group", value: groupID)])
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .custom { value in
                 let field = try value.singleValueContainer()

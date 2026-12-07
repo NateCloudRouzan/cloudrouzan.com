@@ -11,7 +11,7 @@ export type LeaderboardDatabase = {
 
 export const leaderboardPrefix = "/api/outwork/";
 const fastest = new Set(["1K", "Mile", "5K", "10K", "Half Marathon", "Marathon"]);
-const periodic = new Set(["week-calories", "month-calories"]);
+const periodic = new Set(["week-calories", "month-calories", "year-calories"]);
 const weightLoss = new Set(["weight-loss-week", "weight-loss-month", "weight-loss-quarter"]);
 const metrics = new Set([
   ...fastest, ...periodic, ...weightLoss, "Farthest Run", "Longest Run",
@@ -36,12 +36,13 @@ function periods(now = new Date()) {
   const today = pacific.format(now);
   const date = new Date(today + "T00:00:00Z");
   date.setUTCDate(date.getUTCDate() - (date.getUTCDay() + 6) % 7);
-  return { today, week: date.toISOString().slice(0, 10), month: today.slice(0, 7) + "-01" };
+  return { today, week: date.toISOString().slice(0, 10), month: today.slice(0, 7) + "-01", year: today.slice(0, 4) + "-01-01" };
 }
 
 function periodFor(metric: string, current: ReturnType<typeof periods>) {
   if (metric === "week-calories") return current.week;
   if (metric === "month-calories") return current.month;
+  if (metric === "year-calories") return current.year;
   return "all";
 }
 
@@ -271,11 +272,27 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
     }
 
     const current = periods();
-    if (route === "group-insights" && request.method === "GET") {
-      const organizer = await db.prepare(`SELECT 1 AS allowed FROM outwork_scores
-        WHERE member_id = ? AND metric = 'challenge-schedule-owner' AND period = 'all'`)
-        .bind(member.id).first();
-      if (!organizer) return reply({ error: "Only your group organizer can view insights." }, 403);
+    if ((route === "groups-insights" || route === "group-insights") && request.method === "GET") {
+      const access = await db.prepare(`SELECT coalesce(max(metric = 'platform-insights-admin'), 0) AS admin,
+          coalesce(max(metric = 'challenge-schedule-owner'), 0) AS organizer
+        FROM outwork_scores WHERE member_id = ? AND period = 'all'
+          AND metric IN ('platform-insights-admin', 'challenge-schedule-owner')`)
+        .bind(member.id).first<{ admin: number; organizer: number }>();
+      if (route === "groups-insights") {
+        if (!access?.admin) {
+          if (!access?.organizer) return reply({ error: "Only group organizers can view insights." }, 403);
+          return reply({ groups: [{ id: member.group_id, name: member.group_name }] });
+        }
+        const groups = await db.prepare(`SELECT json_group_array(json_object('id', id, 'name', name)) AS items
+          FROM (SELECT id, name FROM outwork_groups ORDER BY name COLLATE NOCASE, id)`).bind().first<{ items: string }>();
+        return reply({ groups: JSON.parse(groups?.items ?? "[]") });
+      }
+      const groupId = url.searchParams.get("group") ?? member.group_id;
+      if (!access?.admin && (!access?.organizer || groupId !== member.group_id)) {
+        return reply({ error: "Only your group organizer can view insights." }, 403);
+      }
+      const group = await db.prepare("SELECT name FROM outwork_groups WHERE id = ?").bind(groupId).first<{ name: string }>();
+      if (!group) return reply({ error: "Group not found." }, 404);
       const privateMetrics = [...metrics];
       const rows = await db.prepare(`SELECT json_group_array(json_object(
         'id', id, 'name', name, 'lastShared', lastShared, 'signups', signups)) AS members
@@ -285,8 +302,8 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
           FROM outwork_members m LEFT JOIN outwork_scores s ON s.member_id = m.id
           WHERE m.group_id = ?
           GROUP BY m.id, m.name ORDER BY m.name COLLATE NOCASE, m.id)`)
-        .bind(...privateMetrics, member.group_id).first<{ members: string }>();
-      return reply({ group: member.group_name, members: JSON.parse(rows?.members ?? "[]") });
+        .bind(...privateMetrics, groupId).first<{ members: string }>();
+      return reply({ group: group.name, members: JSON.parse(rows?.members ?? "[]") });
     }
 
     if (route === "challenge-dates" && (request.method === "GET" || request.method === "PUT")) {
