@@ -2,8 +2,8 @@ name: Refresh movie release catalog
 
 on:
   schedule:
-    - cron: "23 8 * * *"
-      timezone: America/Los_Angeles
+    # GitHub schedules this in UTC.
+    - cron: "23 16 * * *"
   workflow_dispatch:
 
 permissions:

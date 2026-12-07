@@ -1,7 +1,8 @@
 # Daily Watchlist refresh
 
-[Refresh movie release catalog](../.github/workflows/watchlist-refresh.yml) runs at
-8:23 a.m. Pacific and can also be run from the Actions tab. It checks the Universal
+[Refresh movie release catalog](../.github/workflows/watchlist-refresh.yml) is scheduled for
+16:23 UTC daily (8:23 a.m. PST or 9:23 a.m. PDT) and can also be run from the
+Actions tab. It checks the Universal
 Pictures U.S. calendar and, when configured, JustWatch's U.S. upcoming movie feed.
 It writes a source-linked snapshot, runs the Vite build and TypeScript check,
 and opens or updates a pull request when the snapshot changes. Merging the pull
