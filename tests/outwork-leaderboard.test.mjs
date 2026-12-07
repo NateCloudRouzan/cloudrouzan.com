@@ -64,7 +64,14 @@ function fixture() {
       FROM outwork_members WHERE token_hash = ?`).run(tokenHash);
   }
 
-  return { endpoint, join, share, otherCode, grantOrganizer };
+  function grantInsightsAdmin(token) {
+    const tokenHash = createHash("sha256").update(token).digest("hex");
+    sqlite.prepare(`INSERT INTO outwork_scores
+      SELECT id, 'platform-insights-admin', 'all', 1, 'admin', 'health', 'test'
+      FROM outwork_members WHERE token_hash = ?`).run(tokenHash);
+  }
+
+  return { endpoint, join, share, otherCode, grantOrganizer, grantInsightsAdmin };
 }
 
 test("invite-only standings return the top twenty-five plus the viewer and keep groups isolated", async () => {
@@ -680,4 +687,29 @@ test("group insights require a group organizer and reveal no workout values or o
   assert.match(body.members[1].lastShared, /^\d{4}-\d{2}-\d{2}T/);
   assert.deepEqual(Object.keys(body.members[1]).sort(), ["id", "lastShared", "name", "signups"]);
   assert.deepEqual((await endpoint("group-insights", { token: other })).body.members.map(row => row.name), ["Outsider"]);
+});
+
+test("the platform administrator can inspect any group while organizers only see their own", async () => {
+  const { endpoint, join, otherCode, grantOrganizer, grantInsightsAdmin } = fixture();
+  const admin = await join("Admin");
+  const organizer = await join("Organizer", otherCode);
+  grantOrganizer(organizer);
+  grantInsightsAdmin(admin);
+  assert.deepEqual((await endpoint("groups-insights", { token: organizer })).body.groups.map(group => group.id), ["group-b"]);
+  assert.equal((await endpoint("group-insights?group=group-a", { token: organizer })).status, 403);
+  assert.deepEqual((await endpoint("groups-insights", { token: admin })).body.groups.map(group => group.id), ["group-b", "group-a"]);
+  assert.deepEqual((await endpoint("group-insights?group=group-b", { token: admin })).body.members.map(member => member.name), ["Organizer"]);
+});
+
+test("year-to-date calories use the current Pacific year and stay in the group", async ({ mock }) => {
+  mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-01T07:59:59Z") });
+  const { endpoint, join, share } = fixture();
+  const token = await join("Runner");
+  await share(token, "year-calories", 350, "2025-01-01");
+  mock.timers.setTime(Date.parse("2026-01-01T08:00:00Z"));
+  const path = "board?metric=year-calories";
+  assert.deepEqual((await endpoint(path, { token })).body.rows, []);
+  await share(token, "year-calories", 90, "2026-01-01");
+  assert.deepEqual((await endpoint(path, { token })).body.rows.map(row => row.value), [90]);
+  assert.equal((await endpoint(path + "&scope=all-users", { token })).status, 400);
 });
