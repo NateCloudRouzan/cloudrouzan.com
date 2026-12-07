@@ -1021,6 +1021,64 @@ private struct OutwrkActivityView: View {
     }
 }
 
+#if !OUTWRK_ADMIN
+struct OutwrkParticipationPrompt: View {
+    let token: String?
+    let refreshID: Date?
+    let join: () -> Void
+    let sharing: () -> Void
+
+    @AppStorage("dismissedOutwrkJoinPrompt") private var dismissedJoin = false
+    @AppStorage("dismissedOutwrkSharingPrompt") private var dismissedSharing = false
+    @AppStorage(BoardRecordSharing.groupKey) private var autoGroup = false
+    @State private var hasShared: Bool?
+
+    private struct Participation: Decodable { let shared: Bool }
+    private struct RefreshKey: Equatable {
+        let token: String?
+        let date: Date?
+    }
+
+    var body: some View {
+        Group {
+            if token == nil && !dismissedJoin {
+                prompt("Join a group", detail: "Use an invite code to compare records and join challenges.",
+                       actionTitle: "Enter invite code", action: join) { dismissedJoin = true }
+            } else if token != nil && hasShared == false && !autoGroup && !dismissedSharing {
+                prompt("Share results with your group", detail: "Sync Apple Health and choose which results to share.",
+                       actionTitle: "Open sharing settings", action: sharing) { dismissedSharing = true }
+            }
+        }
+        .task(id: RefreshKey(token: token, date: refreshID)) {
+            guard let token else { hasShared = nil; return }
+            do {
+                let data = try await sendGroupRequest("group-participation", token: token)
+                guard !Task.isCancelled else { return }
+                hasShared = try JSONDecoder().decode(Participation.self, from: data).shared
+            } catch {
+                if !Task.isCancelled { hasShared = nil }
+            }
+        }
+    }
+
+    private func prompt(_ title: String, detail: String, actionTitle: String, action: @escaping () -> Void,
+                        dismiss: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).font(.headline)
+                Spacer()
+                Button(action: dismiss) { Image(systemName: "xmark.circle") }
+                    .accessibilityLabel("Dismiss reminder")
+            }
+            Text(detail).font(.subheadline).foregroundStyle(.secondary)
+            Button(actionTitle, action: action).buttonStyle(.bordered)
+        }
+        .padding()
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+}
+#endif
+
 #if OUTWRK_ADMIN
 struct OutwrkAdminInsights: View {
     let token: String?

@@ -713,3 +713,15 @@ test("year-to-date calories use the current Pacific year and stay in the group",
   assert.deepEqual((await endpoint(path, { token })).body.rows.map(row => row.value), [90]);
   assert.equal((await endpoint(path + "&scope=all-users", { token })).status, 400);
 });
+
+test("group participation only reports the signed-in member's private leaderboard sharing", async () => {
+  const { endpoint, join, share } = fixture();
+  const member = await join("Runner");
+  const teammate = await join("Teammate");
+  assert.equal((await endpoint("group-participation")).status, 401);
+  await share(teammate, "Mile", 420);
+  const read = () => endpoint("group-participation", { token: member });
+  assert.deepEqual((await read()).body, { shared: false });
+  await share(member, "Mile", 450);
+  assert.deepEqual((await read()).body, { shared: true });
+});
