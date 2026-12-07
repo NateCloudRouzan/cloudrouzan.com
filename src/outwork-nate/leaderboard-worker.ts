@@ -221,6 +221,14 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       return reply({ valid: !!match });
     }
 
+    if (route === "group-participation" && request.method === "GET") {
+      const privateMetrics = [...metrics];
+      const result = await db.prepare(`SELECT 1 AS shared FROM outwork_scores
+        WHERE member_id = ? AND metric IN (${privateMetrics.map(() => "?").join(",")}) LIMIT 1`)
+        .bind(member.id, ...privateMetrics).first();
+      return reply({ shared: !!result });
+    }
+
     if (route === "profile" && request.method === "GET") {
       const diesel = await dieselMember(db, member.group_id);
       return reply({ name: member.name, group: member.group_name, avatar: member.avatar, isDiesel: diesel?.id === member.id });

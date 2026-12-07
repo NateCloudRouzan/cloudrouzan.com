@@ -37,7 +37,11 @@ struct OutworkExportApp: App {
     var body: some Scene {
         WindowGroup {
             TabView(selection: $selectedTab) {
-                CalorieChallenge(exporter: exporter, model: comparison, healthSync: healthSync, sync: { await syncAll() })
+                CalorieChallenge(exporter: exporter, model: comparison, healthSync: healthSync,
+                                 groupToken: groupToken, refreshID: lastDataSync,
+                                 openGroupRecords: { selectedTab = .groupRecords },
+                                 openSharingSettings: { selectedTab = .me },
+                                 sync: { await syncAll() })
                     .tabItem { Label("Me vs Diesel", systemImage: "flame") }
                     .tag(Tab.comparison)
                 recordsBoard(global: true)
@@ -139,7 +143,12 @@ struct OutworkExportApp: App {
                 #endif
                 if OutworkGroupBoard.hasSavedMembership || wasAutoRefreshing || healthSync.weightEnabled { await syncAll() }
             }
-            .task(id: groupToken) { await refreshActivityCount() }
+            .task(id: groupToken) {
+                #if !OUTWRK_ADMIN
+                if let groupToken { try? BoardCredential.shareForInsights(groupToken) }
+                #endif
+                await refreshActivityCount()
+            }
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active else { return }
                 Task {
@@ -2878,6 +2887,10 @@ private struct CalorieChallenge: View {
     @ObservedObject var exporter: WorkoutExporter
     @ObservedObject var model: ChallengeScores
     @ObservedObject var healthSync: HealthSync
+    let groupToken: String?
+    let refreshID: Date?
+    let openGroupRecords: () -> Void
+    let openSharingSettings: () -> Void
     let sync: () async -> Void
 
     private let yourColor = Color(red: 0.80, green: 1, blue: 0.12)
@@ -2887,6 +2900,10 @@ private struct CalorieChallenge: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 18) {
+                    #if !OUTWRK_ADMIN
+                    OutwrkParticipationPrompt(token: groupToken, refreshID: refreshID,
+                                              join: openGroupRecords, sharing: openSharingSettings)
+                    #endif
                     fightCard
                     Toggle("Use Apple Health weight for comparisons", isOn: $healthSync.weightEnabled)
                         .onChange(of: healthSync.weightEnabled) { _, enabled in
