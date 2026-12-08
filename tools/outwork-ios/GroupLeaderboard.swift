@@ -287,6 +287,17 @@ struct OutworkGroupBoard: View {
                                 }
                             }
                         }
+                        if case .activity(let activity) = workoutCategory,
+                           activity == .stairmaster || activity == .indoorRowing {
+                            Section {
+                                NavigationLink {
+                                    RunningRecordsView(cached: history(), weightEnabled: false, syncMessage: nil,
+                                                       workoutLogOnly: activity)
+                                } label: {
+                                    Label("My Workout Log", systemImage: "list.bullet.clipboard")
+                                }
+                            }
+                        }
                     } else if category == .calories {
                         Section(recordRange == .allTime ? "All-Time Calorie Records" : "Calorie Records") {
                             ForEach(CaloriePeriod.allCases) { period in
