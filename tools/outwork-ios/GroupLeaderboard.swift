@@ -7,6 +7,8 @@ import UIKit
 enum RecordBoardCategory: String, CaseIterable, Identifiable {
     case running = "Running", biking = "Biking", calories = "Calories", weight = "Weight"
 
+    case workouts = "Workouts"
+
     var id: Self { self }
 
     var symbol: String {
@@ -15,6 +17,7 @@ enum RecordBoardCategory: String, CaseIterable, Identifiable {
         case .biking: "bicycle"
         case .calories: "flame.fill"
         case .weight: "scalemass"
+        case .workouts: "figure.strengthtraining.traditional"
         }
     }
 }
@@ -25,7 +28,7 @@ struct RecordCategoryBar: View {
 
     var body: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6),
-                                count: typeSize.isAccessibilitySize ? 2 : 4), spacing: 6) {
+                                count: typeSize.isAccessibilitySize ? 2 : RecordBoardCategory.allCases.count), spacing: 6) {
             ForEach(RecordBoardCategory.allCases) { category in
                 Button {
                     selection = category
@@ -51,6 +54,7 @@ struct RecordCategoryBar: View {
 private enum BoardMetric: Hashable, Identifiable {
     case run(RecordCategory)
     case bike(CyclingMetric)
+    case workout(WorkoutPerformanceKey)
     case calorie(CaloriePeriod)
     case weightLoss(WeightLossPeriod)
     case week
@@ -58,7 +62,13 @@ private enum BoardMetric: Hashable, Identifiable {
     case year
 
     static let records = RecordCategory.allCases.map(Self.run) + CyclingMetric.allCases.map(Self.bike)
-        + CaloriePeriod.allCases.map(Self.calorie)
+        + CaloriePeriod.allCases.map(Self.calorie) + workoutRecords
+
+    static func workouts(for activity: WorkoutRecordActivity) -> [Self] {
+        WorkoutRecordMetric.allCases.map { .workout(WorkoutPerformanceKey(activity: activity, metric: $0)) }
+    }
+
+    private static let workoutRecords = WorkoutRecordActivity.allCases.flatMap { workouts(for: $0) }
 
     static func records(in category: RecordBoardCategory) -> [Self] {
         switch category {
@@ -66,6 +76,7 @@ private enum BoardMetric: Hashable, Identifiable {
         case .biking: CyclingMetric.allCases.map(Self.bike)
         case .calories: CaloriePeriod.allCases.map(Self.calorie)
         case .weight: WeightLossPeriod.allCases.map(Self.weightLoss)
+        case .workouts: workoutRecords
         }
     }
     static let currentPeriods: [Self] = [.week, .month, .year]
@@ -82,6 +93,7 @@ private enum BoardMetric: Hashable, Identifiable {
     var title: String {
         switch self {
         case .bike(let metric): metric.rawValue
+        case .workout(let key): "\(key.activity.title) · \(key.metric.title)"
         case .calorie(let period): period.title
         case .weightLoss(let period): period.title
         case .week: "Calories This Week"
@@ -97,6 +109,7 @@ private enum BoardMetric: Hashable, Identifiable {
         switch self {
         case .run(let category): category.rawValue
         case .bike(let metric): metric.boardKey
+        case .workout(let key): key.boardKey
         case .calorie(let period): period.rawValue
         case .weightLoss(let period): period.key
         case .week: "week-calories"
@@ -122,6 +135,8 @@ private enum BoardMetric: Hashable, Identifiable {
             category.display(RunningRecord(seconds: value, date: .distantPast, method: "", meters: value))
         case .bike(let metric):
             metric.display(value)
+        case .workout(let key):
+            key.metric.display(value)
         case .weightLoss:
             WeightLossRecord.display(value)
         default:
@@ -221,11 +236,22 @@ struct OutworkGroupBoard: View {
                             .disabled(submitting)
                         }
                     }
-                    Section(category == .calories
-                            ? (recordRange == .allTime ? "All-Time Calorie Records" : "Calorie Records")
-                            : category.rawValue) {
-                        ForEach(BoardMetric.records(in: category)) { metric in
-                            boardDisclosure(metric)
+                    if category == .workouts {
+                        ForEach(WorkoutRecordActivity.allCases) { activity in
+                            Section(activity.title) {
+                                ForEach(WorkoutRecordMetric.allCases) { metric in
+                                    boardDisclosure(.workout(WorkoutPerformanceKey(activity: activity, metric: metric)),
+                                                    title: metric.title)
+                                }
+                            }
+                        }
+                    } else {
+                        Section(category == .calories
+                                ? (recordRange == .allTime ? "All-Time Calorie Records" : "Calorie Records")
+                                : category.rawValue) {
+                            ForEach(BoardMetric.records(in: category)) { metric in
+                                boardDisclosure(metric)
+                            }
                         }
                     }
                     Button("Leave group", role: .destructive) { confirmLeave = true }
@@ -296,8 +322,8 @@ struct OutworkGroupBoard: View {
         selectedMetric = metric
     }
 
-    private func boardDisclosure(_ metric: BoardMetric) -> some View {
-        DisclosureGroup(metric.title, isExpanded: Binding(
+    private func boardDisclosure(_ metric: BoardMetric, title: String? = nil) -> some View {
+        DisclosureGroup(title ?? metric.title, isExpanded: Binding(
             get: { selectedMetric == metric },
             set: { expanded in
                 if expanded { showBoard(metric) }
@@ -358,6 +384,9 @@ struct OutworkGroupBoard: View {
             }
             Section("Source") {
                 Text(localEvidence?.sourceName ?? row.sourceLabel)
+                if case .workout(let key) = category {
+                    Text(key.metric.method).font(.footnote).foregroundStyle(.secondary)
+                }
                 if row.source == "screenshot" {
                     Text("Entered manually with a screenshot.").font(.footnote).foregroundStyle(.secondary)
                 }
@@ -506,6 +535,11 @@ struct OutworkGroupBoard: View {
                 throw BoardError.message("Use Sync All Data in Me to load your biking records.")
             }
             return BoardScore(metric: metric.key, value: record.value, achieved: BoardRecordSharing.boardDate(record.date), source: "health")
+        case .workout(let key):
+            guard let record = history().workoutHistory?[key]?.first else {
+                throw BoardError.message("Sync All Data to check for qualifying workouts.")
+            }
+            return BoardRecordSharing.workoutScore(record, key: key)
         case .calorie(let period):
             guard let record = try await calories()[period] else { throw BoardError.message("No calorie result yet.") }
             return BoardScore(metric: metric.key, value: record.calories, achieved: BoardRecordSharing.boardDate(record.start), source: "health")
@@ -598,6 +632,8 @@ enum BoardRecordSharing {
             return results.map {
                 BoardScore(metric: metric.key, value: $0.value, achieved: boardDate($0.date), source: "health")
             }
+        case .workout(let key):
+            return (saved.workoutHistory?[key] ?? []).map { workoutScore($0, key: key) }
         case .calorie(let period):
             let results = saved.calorieHistory?[period] ?? saved.calories?[period].map { [$0] } ?? []
             return results.map {
@@ -611,6 +647,11 @@ enum BoardRecordSharing {
         case .week, .month, .year:
             return []
         }
+    }
+
+    fileprivate static func workoutScore(_ record: WorkoutPerformance, key: WorkoutPerformanceKey) -> BoardScore {
+        BoardScore(metric: key.boardKey, value: record.value, achieved: boardDate(record.date), source: "health",
+                   workoutDuration: key.metric == .heartRate ? record.duration : nil)
     }
 
     static func source(for record: RunningRecord) -> String {
@@ -1241,6 +1282,7 @@ private struct BoardScore: Encodable {
     let value: Double
     let achieved: String
     let source: String
+    var workoutDuration: Double? = nil
 }
 private struct GroupBoard: Decodable {
     let group: String

@@ -121,6 +121,67 @@ enum CyclingMetric: String, CaseIterable, Codable, Identifiable {
     }
 }
 
+enum WorkoutRecordActivity: String, CaseIterable, Codable, Identifiable {
+    case stairmaster, elliptical, basketball, tennis, hiit, indoorRowing = "indoor-rowing", yoga
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .stairmaster: "StairMaster"
+        case .elliptical: "Elliptical"
+        case .basketball: "Basketball"
+        case .tennis: "Tennis"
+        case .hiit: "HIIT"
+        case .indoorRowing: "Indoor Rowing"
+        case .yoga: "Yoga"
+        }
+    }
+}
+
+enum WorkoutRecordMetric: String, CaseIterable, Codable, Identifiable {
+    case duration, calories, heartRate = "heart-rate"
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .duration: "Longest Workout"
+        case .calories: "Most Calories Burned"
+        case .heartRate: "Highest Average Heart Rate"
+        }
+    }
+
+    var method: String {
+        switch self {
+        case .duration: "Duration recorded for one workout."
+        case .calories: "Active calories recorded for one workout."
+        case .heartRate: "The recorded average heart rate of a workout lasting at least 30 minutes."
+        }
+    }
+
+    func display(_ value: Double) -> String {
+        switch self {
+        case .duration: CyclingMetric.longest.display(value)
+        case .calories: CyclingMetric.calories.display(value)
+        case .heartRate: value.formatted(.number.precision(.fractionLength(0...2))) + " bpm"
+        }
+    }
+}
+
+struct WorkoutPerformanceKey: Hashable, Codable {
+    let activity: WorkoutRecordActivity
+    let metric: WorkoutRecordMetric
+
+    var boardKey: String { "workout-" + activity.rawValue + "-" + metric.rawValue }
+}
+
+struct WorkoutPerformance: Codable {
+    let value: Double
+    let date: Date
+    let duration: Double
+}
+
 struct CyclingRecord: Codable {
     let value: Double
     let date: Date
@@ -264,7 +325,7 @@ struct WorkoutRecordSet<Metric: Hashable, Record> {
         _ candidate: Record, for metric: Metric, environment: WorkoutEnvironment,
         day: Date? = nil, ranksBefore: (Record, Record) -> Bool
     ) {
-        for scope in [WorkoutEnvironment.all, environment] {
+        for scope in environment == .all ? [.all] : [.all, environment] {
             if let day, history[scope]?[metric]?[day].map({ ranksBefore(candidate, $0) }) ?? true {
                 history[scope, default: [:]][metric, default: [:]][day] = candidate
             }
@@ -280,6 +341,8 @@ struct CachedHealthRecords: Codable {
     var calories: [CaloriePeriod: CalorieRecord]?
     var cycling: [CyclingMetric: CyclingRecord]?
 
+    var workoutHistory: [WorkoutPerformanceKey: [WorkoutPerformance]]?
+    var recentWorkouts: [WorkoutPerformanceKey: [WorkoutPerformance]]?
     var cyclingHistory: [CyclingMetric: [CyclingRecord]]?
     var runningHistory: [RecordCategory: [RunningRecord]]?
     var calorieHistory: [CaloriePeriod: [CalorieRecord]]?
@@ -395,6 +458,30 @@ struct RunningRecordsView: View {
                                        source: "Apple Health", method: metric.method) { EmptyView() }
                             } label: {
                                 recordLine(metric.rawValue, date: record.date, result: result)
+                            }
+                        }
+                    }
+                }
+            case .workouts:
+                ForEach(WorkoutRecordActivity.allCases) { activity in
+                    Section(activity.title) {
+                        ForEach(WorkoutRecordMetric.allCases) { metric in
+                            let key = WorkoutPerformanceKey(activity: activity, metric: metric)
+                            if let record = best(in: cached.recentWorkouts?[key],
+                                                 allTime: cached.workoutHistory?[key]?.first, date: \.date) {
+                                let result = metric.display(record.value)
+                                NavigationLink {
+                                    detail(title: activity.title + " · " + metric.title, date: record.date,
+                                           result: result, source: "Apple Health", method: metric.method) {
+                                        if metric == .heartRate {
+                                            LabeledContent("Workout duration", value: WorkoutRecordMetric.duration.display(record.duration))
+                                        }
+                                    }
+                                } label: {
+                                    recordLine(metric.title, date: record.date, result: result)
+                                }
+                            } else {
+                                LabeledContent(metric.title, value: "No record")
                             }
                         }
                     }
