@@ -221,6 +221,41 @@ struct WorkoutPerformance: Codable {
     let duration: Double
 }
 
+struct EditableWorkout: Codable, Identifiable {
+    let id: UUID
+    let activity: WorkoutRecordActivity
+    let date: Date
+    let duration: Double
+    let measuredValue: Double?
+    let measuredDuration: Double?
+    var measuredSpeed: WorkoutPerformance? = nil
+
+    var field: String { activity == .stairmaster ? "Floors climbed" : "Distance (meters)" }
+
+    func record(for metric: WorkoutRecordMetric, override: Double?) -> WorkoutPerformance? {
+        if metric == .speed, override == nil { return measuredSpeed }
+        guard let amount = override ?? measuredValue else { return nil }
+        let seconds = override == nil ? (measuredDuration ?? duration) : duration
+        guard seconds > 0, seconds >= (metric.minimumDuration ?? 0) else { return nil }
+        let value: Double
+        switch metric {
+        case .floors, .distance: value = amount
+        case .floorRate: value = amount * 60 / seconds
+        case .speed: value = amount / seconds
+        default: return nil
+        }
+        return WorkoutPerformance(value: value, date: date, duration: seconds)
+    }
+
+    static func loadEdits() throws -> [UUID: Double] {
+        try RecordStorage.load([UUID: Double].self, from: "workout-metrics.json") ?? [:]
+    }
+
+    static func saveEdits(_ values: [UUID: Double]) throws {
+        try RecordStorage.save(values, to: "workout-metrics.json")
+    }
+}
+
 struct CyclingRecord: Codable {
     let value: Double
     let date: Date
@@ -381,6 +416,7 @@ struct CachedHealthRecords: Codable {
     var calories: [CaloriePeriod: CalorieRecord]?
     var cycling: [CyclingMetric: CyclingRecord]?
 
+    var editableWorkouts: [EditableWorkout]?
     var workoutHistory: [WorkoutPerformanceKey: [WorkoutPerformance]]?
     var recentWorkouts: [WorkoutPerformanceKey: [WorkoutPerformance]]?
     var cyclingHistory: [CyclingMetric: [CyclingRecord]]?
@@ -410,6 +446,10 @@ struct RunningRecordsView: View {
     let syncMessage: String?
     @State private var manualStoreReady = false
     @State private var manualRecords: [String: ManualRunRecord] = [:]
+    @State private var workoutEdits: [UUID: Double] = [:]
+    @State private var workoutEditsReady = false
+    @State private var editingWorkout: EditableWorkout?
+    @State private var workoutLogLimit = 25
     @State private var editingDistance: RecordCategory?
     @State private var errorMessage: String?
 
@@ -518,12 +558,12 @@ struct RunningRecordsView: View {
                     Section(activity.title) {
                         ForEach(activity.metrics) { metric in
                             let key = WorkoutPerformanceKey(activity: activity, metric: metric)
-                            if let record = best(in: cached.recentWorkouts?[key],
-                                                 allTime: cached.workoutHistory?[key]?.first, date: \.date) {
+                            if let (record, manual) = workoutBest(key) {
                                 let result = metric.display(record.value)
                                 NavigationLink {
                                     detail(title: activity.title + " · " + metric.title, date: record.date,
-                                           result: result, source: "Apple Health", method: metric.method) {
+                                           result: result, source: manual ? "Manually entered workout metric" : "Apple Health",
+                                           method: manual ? "Calculated using the value you entered for this workout." : metric.method) {
                                         if metric.minimumDuration != nil {
                                             LabeledContent("Workout duration", value: WorkoutRecordMetric.duration.display(record.duration))
                                         }
@@ -535,6 +575,9 @@ struct RunningRecordsView: View {
                                 LabeledContent(metric.title, value: "No record")
                             }
                         }
+                    }
+                    if activity == .stairmaster || activity == .indoorRowing {
+                        workoutLog(for: activity)
                     }
                 }
             case .calories:
@@ -603,10 +646,78 @@ struct RunningRecordsView: View {
                 manualRecords = next
             }
         }
+        .sheet(item: $editingWorkout) { workout in
+            WorkoutMetricEditor(workout: workout, currentValue: workoutEdits[workout.id]) { value in
+                var next = try EditableWorkout.loadEdits()
+                next[workout.id] = value
+                try EditableWorkout.saveEdits(next)
+                workoutEdits = next
+            }
+        }
+        .onChange(of: workoutCategory) { _, _ in workoutLogLimit = 25 }
         .onAppear(perform: restoreRecords)
     }
 
+    private func workoutBest(_ key: WorkoutPerformanceKey) -> (WorkoutPerformance, Bool)? {
+        let editable = (key.activity == .stairmaster && [.floors, .floorRate].contains(key.metric)) ||
+            (key.activity == .indoorRowing && [.distance, .speed].contains(key.metric))
+        let start = period.start(at: Date())
+        guard editable, !workoutEdits.isEmpty,
+              let log = cached.editableWorkouts?.filter({ $0.activity == key.activity && $0.date >= start }),
+              log.contains(where: { workoutEdits[$0.id] != nil }) else {
+            return best(in: cached.recentWorkouts?[key],
+                    allTime: cached.workoutHistory?[key]?.first, date: \.date).map { ($0, false) }
+        }
+        let logged = log.compactMap { workout -> (WorkoutPerformance, Bool)? in
+            let override = workoutEdits[workout.id]
+            return workout.record(for: key.metric, override: override).map { ($0, override != nil) }
+        }
+        return logged.min { (-$0.0.value, $0.0.date) < (-$1.0.value, $1.0.date) }
+    }
+
+    private func workoutLog(for activity: WorkoutRecordActivity) -> some View {
+        let entries = cached.editableWorkouts?.filter { $0.activity == activity } ?? []
+        let metric: WorkoutRecordMetric = activity == .stairmaster ? .floors : .distance
+        return Section("Workout Log") {
+            if entries.isEmpty {
+                Text("Sync All Data to load your workouts.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(entries.prefix(workoutLogLimit)) { workout in
+                let edited = workoutEdits[workout.id]
+                let value = edited ?? workout.measuredValue
+                Button {
+                    editingWorkout = workout
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(workout.date.formatted(date: .abbreviated, time: .shortened))
+                            .foregroundStyle(.primary)
+                        Text([WorkoutRecordMetric.duration.display(workout.duration),
+                              value.map(metric.display) ?? "Add " + (activity == .stairmaster ? "floors" : "distance"),
+                              edited == nil ? nil : "Manual"].compactMap { $0 }.joined(separator: " · "))
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(!workoutEditsReady)
+            }
+            if entries.count > workoutLogLimit {
+                Button("Show older workouts") { workoutLogLimit += 25 }
+            }
+            if !entries.isEmpty {
+                Text("Edits update Personal Records on this iPhone.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
     private func restoreRecords() {
+        do {
+            workoutEdits = try EditableWorkout.loadEdits()
+            workoutEditsReady = true
+        } catch {
+            workoutEditsReady = false
+            errorMessage = "Saved workout edits could not be opened."
+        }
         do {
             manualRecords = try ManualRunRecord.load()
             manualStoreReady = true
@@ -917,5 +1028,68 @@ struct RunningTrace {
         let before = path[lower - 1]
         let fraction = (distance - before.meters) / (after.meters - before.meters)
         return before.seconds + fraction * (after.seconds - before.seconds)
+    }
+}
+
+
+private struct WorkoutMetricEditor: View {
+    let workout: EditableWorkout
+    let currentValue: Double?
+    let onSave: (Double?) throws -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var input = ""
+    @State private var error: String?
+
+    private var amount: Double? {
+        guard let value = try? Double(input, format: .number), value.isFinite, value > 0, value <= 1_700_000,
+              workout.activity != .stairmaster || value.rounded() == value else { return nil }
+        return value
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent("Workout", value: workout.date.formatted(date: .abbreviated, time: .shortened))
+                    LabeledContent("Duration", value: WorkoutRecordMetric.duration.display(workout.duration))
+                    if let measured = workout.measuredValue {
+                        LabeledContent("Apple Health", value: measured.formatted() + (workout.activity == .stairmaster ? " floors" : " m"))
+                    }
+                    TextField(workout.field, text: $input)
+                        .keyboardType(workout.activity == .stairmaster ? .numberPad : .decimalPad)
+                        .accessibilityLabel(workout.field)
+                } header: {
+                    Text(workout.field)
+                } footer: {
+                    Text("Your entry updates personal records for this workout.")
+                }
+                if currentValue != nil {
+                    Button("Remove manual value", role: .destructive) { save(nil) }
+                }
+                if let error { Text(error).foregroundStyle(.red) }
+            }
+            .navigationTitle(workout.activity.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { if let amount { save(amount) } }
+                        .disabled(amount == nil)
+                }
+            }
+            .onAppear { input = (currentValue ?? workout.measuredValue)?.formatted(.number.grouping(.never)) ?? "" }
+        }
+    }
+
+    private func save(_ value: Double?) {
+        do {
+            try onSave(value)
+            dismiss()
+        } catch {
+            self.error = "The workout edit could not be saved."
+        }
     }
 }

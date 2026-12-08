@@ -971,7 +971,9 @@ private final class WorkoutExporter: ObservableObject {
         return records
     }
 
-    func workoutPerformanceRecords() async throws -> WorkoutRecordSet<WorkoutPerformanceKey, WorkoutPerformance> {
+    func workoutPerformanceRecords() async throws -> (
+        records: WorkoutRecordSet<WorkoutPerformanceKey, WorkoutPerformance>, log: [EditableWorkout]
+    ) {
         let activities: [HKWorkoutActivityType: WorkoutRecordActivity] = [
             .stairClimbing: .stairmaster, .stairs: .stairmaster, .elliptical: .elliptical,
             .basketball: .basketball, .tennis: .tennis, .highIntensityIntervalTraining: .hiit,
@@ -982,6 +984,7 @@ private final class WorkoutExporter: ObservableObject {
         let rowingDistance = self.rowingDistance
         let steps = HKQuantityType(.stepCount)
         var records = WorkoutRecordSet<WorkoutPerformanceKey, WorkoutPerformance>()
+        var log: [EditableWorkout] = []
         for group in groups {
             try Task.checkCancellation()
             guard let first = group.first, let activity = activities[first.workoutActivityType] else { continue }
@@ -998,10 +1001,14 @@ private final class WorkoutExporter: ObservableObject {
             ]
             switch activity {
             case .stairmaster:
-                if let floors = workoutMeasurement(ordered, value: {
+                let floors = workoutMeasurement(ordered, value: {
                     ($0.statistics(for: self.flights)?.sumQuantity() ?? $0.totalFlightsClimbed)?
                         .doubleValue(for: .count())
-                }) {
+                })
+                log.append(EditableWorkout(id: first.uuid, activity: activity, date: first.startDate,
+                                           duration: workout.duration, measuredValue: floors?.value,
+                                           measuredDuration: floors?.duration))
+                if let floors {
                     values.append((.floors, floors.value, floors.duration))
                     values.append((.floorRate, floors.value * 60 / floors.duration, floors.duration))
                 }
@@ -1011,12 +1018,18 @@ private final class WorkoutExporter: ObservableObject {
                         ? rowingDistance.flatMap { workout.statistics(for: $0)?.sumQuantity() } : nil
                     return (rowing ?? workout.totalDistance)?.doubleValue(for: .meter())
                 }
-                if let farthest = workoutMeasurement(ordered, value: distance) {
+                let farthest = workoutMeasurement(ordered, value: distance)
+                if let farthest {
                     values.append((.distance, farthest.value, farthest.duration))
                 }
                 if activity == .indoorRowing {
-                    if let speed = workoutMeasurement(ordered, minimumDuration: WorkoutRecordMetric.speed.minimumDuration, value: distance) {
-                        values.append((.speed, speed.value / speed.duration, speed.duration))
+                    let speed = workoutMeasurement(ordered, minimumDuration: WorkoutRecordMetric.speed.minimumDuration, value: distance)
+                        .map { WorkoutPerformance(value: $0.value / $0.duration, date: first.startDate, duration: $0.duration) }
+                    log.append(EditableWorkout(id: first.uuid, activity: activity, date: first.startDate,
+                                               duration: workout.duration, measuredValue: farthest?.value,
+                                               measuredDuration: farthest?.duration, measuredSpeed: speed))
+                    if let speed {
+                        values.append((.speed, speed.value, speed.duration))
                     }
                 } else if let count = workoutMeasurement(ordered, minimumDuration: WorkoutRecordMetric.stepRate.minimumDuration, value: {
                     $0.statistics(for: steps)?.sumQuantity()?.doubleValue(for: .count())
@@ -1035,7 +1048,7 @@ private final class WorkoutExporter: ObservableObject {
                 }
             }
         }
-        return records
+        return (records, log.sorted { $0.date > $1.date })
     }
 
     private var rowingDistance: HKQuantityType? {
@@ -3511,13 +3524,14 @@ private final class HealthSync: ObservableObject {
             }
         } catch { problems.append("Biking records could not be refreshed.") }
         do {
-            let workouts = try await workoutResults
+            let (workouts, log) = try await workoutResults
             if workouts.byDay.isEmpty, let previous = cached.workoutHistory, !previous.isEmpty {
                 problems.append("Showing saved workout records.")
             } else {
                 let histories = workouts.byDay.mapValues { entries in
                     entries.values.sorted { (-$0.value, $0.date) < (-$1.value, $1.date) }
                 }
+                next.editableWorkouts = log
                 next.workoutHistory = histories.mapValues { Array($0.prefix(25)) }
                 next.recentWorkouts = histories.mapValues { $0.filter { $0.date >= cutoff } }
             }
