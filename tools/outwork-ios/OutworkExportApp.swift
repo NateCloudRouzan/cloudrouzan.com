@@ -940,7 +940,7 @@ private final class WorkoutExporter: ObservableObject {
 
     func cyclingRecords() async throws -> WorkoutRecordSet<CyclingMetric, CyclingRecord> {
         let distance = HKQuantityType(.distanceCycling)
-        let groups = try await workoutSessions(from: .distantPast, until: Date(), activity: .cycling)
+        let groups = try await workoutSessions(from: .distantPast, until: Date(), activities: [.cycling])
         var records = WorkoutRecordSet<CyclingMetric, CyclingRecord>()
         for group in groups {
             try Task.checkCancellation()
@@ -965,6 +965,42 @@ private final class WorkoutExporter: ObservableObject {
         return records
     }
 
+    func workoutPerformanceRecords() async throws -> WorkoutRecordSet<WorkoutPerformanceKey, WorkoutPerformance> {
+        let activities: [HKWorkoutActivityType: WorkoutRecordActivity] = [
+            .stairClimbing: .stairmaster, .stairs: .stairmaster, .elliptical: .elliptical,
+            .basketball: .basketball, .tennis: .tennis, .highIntensityIntervalTraining: .hiit,
+            .rowing: .indoorRowing, .yoga: .yoga,
+        ]
+        let groups = try await workoutSessions(from: .distantPast, until: Date(), activities: Array(activities.keys))
+        let bpm = HKUnit.count().unitDivided(by: .minute())
+        var records = WorkoutRecordSet<WorkoutPerformanceKey, WorkoutPerformance>()
+        for group in groups {
+            try Task.checkCancellation()
+            guard let first = group.first, let activity = activities[first.workoutActivityType] else { continue }
+            if activity == .indoorRowing && workoutEnvironment(for: group) != .indoor { continue }
+            let ordered = group.sorted { $0.duration > $1.duration }
+            let workout = ordered[0]
+            let heartWorkout = ordered.first {
+                $0.duration >= 1800 && ($0.statistics(for: heart)?.averageQuantity()?.doubleValue(for: bpm) ?? 0) > 0
+            }
+            let average = heartWorkout?.statistics(for: heart)?.averageQuantity()?.doubleValue(for: bpm)
+            let values: [(WorkoutRecordMetric, Double?, Double)] = [
+                (.duration, workout.duration, workout.duration),
+                (.calories, activeCalories(ordered), workout.duration),
+                (.heartRate, average, heartWorkout?.duration ?? 0),
+            ]
+            for (metric, value, duration) in values {
+                guard let value, value.isFinite, value > 0 else { continue }
+                let candidate = WorkoutPerformance(value: value, date: first.startDate, duration: duration)
+                records.consider(candidate, for: WorkoutPerformanceKey(activity: activity, metric: metric),
+                                 environment: .all, day: leaderboardCalendar.startOfDay(for: first.startDate)) {
+                    (-$0.value, $0.date) < (-$1.value, $1.date)
+                }
+            }
+        }
+        return records
+    }
+
     private func workoutEnvironment(for workouts: [HKWorkout]) -> WorkoutEnvironment {
         WorkoutEnvironment(indoorFlags: Set(workouts.compactMap {
             $0.metadata?[HKMetadataKeyIndoorWorkout] as? Bool
@@ -977,11 +1013,12 @@ private final class WorkoutExporter: ObservableObject {
         }.first { $0.isFinite && $0 >= 0 }
     }
 
-    private func workoutSessions(from start: Date, until end: Date, activity: HKWorkoutActivityType? = nil) async throws -> [[HKWorkout]] {
+    private func workoutSessions(from start: Date, until end: Date, activities: [HKWorkoutActivityType] = []) async throws -> [[HKWorkout]] {
         let date = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
-        let predicate = activity.map {
-            NSCompoundPredicate(andPredicateWithSubpredicates: [date, HKQuery.predicateForWorkouts(with: $0)])
-        } ?? date
+        let activityPredicates = activities.map { HKQuery.predicateForWorkouts(with: $0) }
+        let predicate = activityPredicates.isEmpty ? date : NSCompoundPredicate(andPredicateWithSubpredicates: [
+            date, NSCompoundPredicate(orPredicateWithSubpredicates: activityPredicates),
+        ])
         let descriptor = HKSampleQueryDescriptor(predicates: [.workout(predicate)], sortDescriptors: [])
         let workouts = try await descriptor.result(for: store)
         // Group near-identical records across sources while preserving separate classes or intervals.
@@ -3350,6 +3387,7 @@ private final class HealthSync: ObservableObject {
         async let runningResults = exporter.runningRecordSet(requestAccess: false)
         async let calorieResults = exporter.calorieHistory(requestAccess: false)
         async let cyclingResults = exporter.cyclingRecords()
+        async let workoutResults = exporter.workoutPerformanceRecords()
         async let periods = exporter.currentPeriodCalories(until: Date())
         let weightAuthorized: Bool
         let weightAccessFailed: Bool
@@ -3419,6 +3457,18 @@ private final class HealthSync: ObservableObject {
                 }
             }
         } catch { problems.append("Biking records could not be refreshed.") }
+        do {
+            let workouts = try await workoutResults
+            if workouts.byDay.isEmpty, let previous = cached.workoutHistory, !previous.isEmpty {
+                problems.append("Showing saved workout records.")
+            } else {
+                let histories = workouts.byDay.mapValues { entries in
+                    entries.values.sorted { (-$0.value, $0.date) < (-$1.value, $1.date) }
+                }
+                next.workoutHistory = histories.mapValues { Array($0.prefix(25)) }
+                next.recentWorkouts = histories.mapValues { $0.filter { $0.date >= cutoff } }
+            }
+        } catch { problems.append("Workout records could not be refreshed.") }
         do {
             let weight = try await weightResults
             if weightAuthorized, weightEnabled {

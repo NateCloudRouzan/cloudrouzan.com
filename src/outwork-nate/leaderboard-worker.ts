@@ -13,7 +13,11 @@ export const leaderboardPrefix = "/api/outwork/";
 const fastest = new Set(["1K", "Mile", "5K", "10K", "Half Marathon", "Marathon"]);
 const periodic = new Set(["week-calories", "month-calories", "year-calories"]);
 const weightLoss = new Set(["weight-loss-week", "weight-loss-month", "weight-loss-quarter"]);
+const workoutActivities = ["stairmaster", "elliptical", "basketball", "tennis", "hiit", "indoor-rowing", "yoga"];
+const workoutMetrics = new Set(workoutActivities.flatMap(activity =>
+  ["duration", "calories", "heart-rate"].map(metric => `workout-${activity}-${metric}`)));
 const metrics = new Set([
+  ...workoutMetrics,
   ...fastest, ...periodic, ...weightLoss, "Farthest Run", "Longest Run",
   "Farthest Ride", "Longest Ride", "Most Calories on a Ride",
   "Most in an hour", "Most in a day", "Most in a week", "Most in a month",
@@ -86,6 +90,12 @@ function scoreFrom(raw: unknown, current: ReturnType<typeof periods>): Score {
   if (weightLoss.has(metric) && (source !== "health" || value > 1_000
       || Object.keys(raw).some((key) => !["metric", "value", "achieved", "source"].includes(key)))) throw new Error();
   if (periodic.has(metric) && (source !== "health" || achieved !== periodFor(metric, current))) throw new Error();
+  if (workoutMetrics.has(metric)) {
+    if (source !== "health") throw new Error();
+    const duration = (raw as { workoutDuration?: unknown }).workoutDuration;
+    if (metric.endsWith("-heart-rate") &&
+        (typeof duration !== "number" || !Number.isFinite(duration) || duration < 1800)) throw new Error();
+  }
   return { metric, value: Math.round(value * 100) / 100, achieved, source };
 }
 

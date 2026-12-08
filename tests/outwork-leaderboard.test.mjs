@@ -725,3 +725,28 @@ test("group participation only reports the signed-in member's private leaderboar
   await share(member, "Mile", 450);
   assert.deepEqual((await read()).body, { shared: true });
 });
+
+test("workout boards accept each activity and require 30 minutes for average heart rate", async () => {
+  const { endpoint, join, otherCode } = fixture();
+  const member = await join("Player");
+  const outsider = await join("Other group", otherCode);
+  const achieved = "2024-06-01";
+  const activities = ["stairmaster", "elliptical", "basketball", "tennis", "hiit", "indoor-rowing", "yoga"];
+  const scores = activities.flatMap(activity => [
+    { metric: `workout-${activity}-duration`, value: 1200, achieved, source: "health" },
+    { metric: `workout-${activity}-calories`, value: 300, achieved, source: "health" },
+    { metric: `workout-${activity}-heart-rate`, value: 155, achieved, source: "health", workoutDuration: 1800 },
+  ]);
+  const publish = (scores, scope) => endpoint("scores", { method: "PUT", token: member, data: { scores, scope } });
+  assert.equal((await publish([{ ...scores[2], workoutDuration: 1799.99 }])).status, 400);
+  assert.equal((await publish([{ ...scores[2], workoutDuration: undefined }])).status, 400);
+  assert.equal((await publish(scores)).status, 200);
+  for (const { metric, value } of scores) {
+    const result = await endpoint(`board?metric=${metric}`, { token: member });
+    assert.deepEqual(result.body.rows.map(row => row.value), [value]);
+  }
+  const path = "board?metric=workout-indoor-rowing-heart-rate";
+  assert.deepEqual((await endpoint(path, { token: outsider })).body.rows, []);
+  assert.equal((await publish([scores[17]], "all-users")).status, 200);
+  assert.deepEqual((await endpoint(path + "&scope=all-users", { token: outsider })).body.rows.map(row => row.value), [155]);
+});
