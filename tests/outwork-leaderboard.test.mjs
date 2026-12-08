@@ -750,3 +750,26 @@ test("workout boards accept each activity and require 30 minutes for average hea
   assert.equal((await publish([scores[17]], "all-users")).status, 200);
   assert.deepEqual((await endpoint(path + "&scope=all-users", { token: outsider })).body.rows.map(row => row.value), [155]);
 });
+
+test("equipment-specific records enforce their workout duration rules", async () => {
+  const { endpoint, join } = fixture();
+  const token = await join("Athlete");
+  const timed = ["workout-indoor-rowing-speed", "workout-elliptical-steps-per-minute", "workout-cycling-heart-rate"];
+  const unrestricted = ["workout-stairmaster-floors", "workout-stairmaster-floors-per-minute",
+    "workout-indoor-rowing-distance", "workout-elliptical-distance"];
+  const publish = (metric, workoutDuration) => endpoint("scores", { method: "PUT", token, data: {
+    scope: "all-users", history: true,
+    scores: [{ metric, value: 20, achieved: "2024-06-01", source: "health", workoutDuration }],
+  } });
+  for (const metric of timed) {
+    assert.equal((await publish(metric, 1799.99)).status, 400);
+    assert.equal((await publish(metric)).status, 400);
+    assert.equal((await publish(metric, 1800)).status, 200);
+  }
+  for (const metric of unrestricted) assert.equal((await publish(metric)).status, 200);
+  assert.equal((await publish("workout-yoga-speed", 1800)).status, 400);
+  for (const metric of [...timed, ...unrestricted]) {
+    const result = await endpoint(`board?metric=${metric}&scope=all-users`, { token });
+    assert.deepEqual(result.body.rows.map(row => row.value), [20]);
+  }
+});

@@ -712,10 +712,12 @@ private final class WorkoutExporter: ObservableObject {
 
     func authorizeHealthSync() async throws {
         guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
-        try await store.requestAuthorization(toShare: [], read: [
+        var types: Set<HKObjectType> = [
             workoutType, energy, heart, HKQuantityType(.distanceWalkingRunning),
-            HKQuantityType(.distanceCycling), HKSeriesType.workoutRoute()
-        ])
+            HKQuantityType(.distanceCycling), flights, HKQuantityType(.stepCount), HKSeriesType.workoutRoute()
+        ]
+        if let rowingDistance { types.insert(rowingDistance) }
+        try await store.requestAuthorization(toShare: [], read: types)
     }
 
     func authorizeWeightLoss() async throws {
@@ -950,12 +952,16 @@ private final class WorkoutExporter: ObservableObject {
             let meters = ordered.lazy.compactMap {
                 ($0.statistics(for: distance)?.sumQuantity() ?? $0.totalDistance)?.doubleValue(for: .meter())
             }.first { $0.isFinite && $0 > 0 }
-            let results: [(CyclingMetric, Double?)] = [
-                (.farthest, meters), (.longest, workout.duration), (.calories, activeCalories(ordered)),
+            let measuredHeartRate = workoutMeasurement(ordered, minimumDuration: WorkoutRecordMetric.heartRate.minimumDuration) {
+                $0.statistics(for: self.heart)?.averageQuantity()?.doubleValue(for: .count().unitDivided(by: .minute()))
+            }
+            let results: [(CyclingMetric, Double?, Double?)] = [
+                (.farthest, meters, nil), (.longest, workout.duration, nil), (.calories, activeCalories(ordered), nil),
+                (.heartRate, measuredHeartRate?.value, measuredHeartRate?.duration),
             ]
-            for (metric, value) in results {
+            for (metric, value, duration) in results {
                 guard let value, value.isFinite, value > 0 else { continue }
-                let candidate = CyclingRecord(value: value, date: group[0].startDate)
+                let candidate = CyclingRecord(value: value, date: group[0].startDate, duration: duration)
                 records.consider(candidate, for: metric, environment: environment,
                                  day: leaderboardCalendar.startOfDay(for: candidate.date)) {
                     (-$0.value, $0.date) < (-$1.value, $1.date)
@@ -973,6 +979,8 @@ private final class WorkoutExporter: ObservableObject {
         ]
         let groups = try await workoutSessions(from: .distantPast, until: Date(), activities: Array(activities.keys))
         let bpm = HKUnit.count().unitDivided(by: .minute())
+        let rowingDistance = self.rowingDistance
+        let steps = HKQuantityType(.stepCount)
         var records = WorkoutRecordSet<WorkoutPerformanceKey, WorkoutPerformance>()
         for group in groups {
             try Task.checkCancellation()
@@ -980,15 +988,44 @@ private final class WorkoutExporter: ObservableObject {
             if activity == .indoorRowing && workoutEnvironment(for: group) != .indoor { continue }
             let ordered = group.sorted { $0.duration > $1.duration }
             let workout = ordered[0]
-            let heartWorkout = ordered.first {
-                $0.duration >= 1800 && ($0.statistics(for: heart)?.averageQuantity()?.doubleValue(for: bpm) ?? 0) > 0
+            let heartRate = workoutMeasurement(ordered, minimumDuration: WorkoutRecordMetric.heartRate.minimumDuration) {
+                $0.statistics(for: self.heart)?.averageQuantity()?.doubleValue(for: bpm)
             }
-            let average = heartWorkout?.statistics(for: heart)?.averageQuantity()?.doubleValue(for: bpm)
-            let values: [(WorkoutRecordMetric, Double?, Double)] = [
+            var values: [(WorkoutRecordMetric, Double?, Double)] = [
                 (.duration, workout.duration, workout.duration),
                 (.calories, activeCalories(ordered), workout.duration),
-                (.heartRate, average, heartWorkout?.duration ?? 0),
+                (.heartRate, heartRate?.value, heartRate?.duration ?? 0),
             ]
+            switch activity {
+            case .stairmaster:
+                if let floors = workoutMeasurement(ordered, value: {
+                    ($0.statistics(for: self.flights)?.sumQuantity() ?? $0.totalFlightsClimbed)?
+                        .doubleValue(for: .count())
+                }) {
+                    values.append((.floors, floors.value, floors.duration))
+                    values.append((.floorRate, floors.value * 60 / floors.duration, floors.duration))
+                }
+            case .indoorRowing, .elliptical:
+                let distance: (HKWorkout) -> Double? = { workout in
+                    let rowing = activity == .indoorRowing
+                        ? rowingDistance.flatMap { workout.statistics(for: $0)?.sumQuantity() } : nil
+                    return (rowing ?? workout.totalDistance)?.doubleValue(for: .meter())
+                }
+                if let farthest = workoutMeasurement(ordered, value: distance) {
+                    values.append((.distance, farthest.value, farthest.duration))
+                }
+                if activity == .indoorRowing {
+                    if let speed = workoutMeasurement(ordered, minimumDuration: WorkoutRecordMetric.speed.minimumDuration, value: distance) {
+                        values.append((.speed, speed.value / speed.duration, speed.duration))
+                    }
+                } else if let count = workoutMeasurement(ordered, minimumDuration: WorkoutRecordMetric.stepRate.minimumDuration, value: {
+                    $0.statistics(for: steps)?.sumQuantity()?.doubleValue(for: .count())
+                }) {
+                    values.append((.stepRate, count.value * 60 / count.duration, count.duration))
+                }
+            default:
+                break
+            }
             for (metric, value, duration) in values {
                 guard let value, value.isFinite, value > 0 else { continue }
                 let candidate = WorkoutPerformance(value: value, date: first.startDate, duration: duration)
@@ -999,6 +1036,22 @@ private final class WorkoutExporter: ObservableObject {
             }
         }
         return records
+    }
+
+    private var rowingDistance: HKQuantityType? {
+        if #available(iOS 18.0, *) { return HKQuantityType(.distanceRowing) }
+        return nil
+    }
+
+    private func workoutMeasurement(
+        _ workouts: [HKWorkout], minimumDuration: Double? = nil, value: (HKWorkout) -> Double?
+    ) -> (value: Double, duration: Double)? {
+        for workout in workouts where workout.duration >= (minimumDuration ?? 0) {
+            if let measured = value(workout), measured.isFinite, measured > 0 {
+                return (measured, workout.duration)
+            }
+        }
+        return nil
     }
 
     private func workoutEnvironment(for workouts: [HKWorkout]) -> WorkoutEnvironment {

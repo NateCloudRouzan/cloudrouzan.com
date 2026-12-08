@@ -16,6 +16,7 @@ enum RecordCategory: String, CaseIterable, Codable, Identifiable {
     static let metersPerMile = 1609.344
     var id: Self { self }
     var title: String { rawValue }
+    var recordTitle: String { targetMeters == nil ? title : "Fastest " + title }
 
     var targetMeters: Double? {
         switch self {
@@ -89,6 +90,7 @@ enum CyclingMetric: String, CaseIterable, Codable, Identifiable {
     case farthest = "Farthest Ride"
     case longest = "Longest Ride"
     case calories = "Most Calories"
+    case heartRate = "Highest Average Heart Rate"
 
     var id: Self { self }
 
@@ -97,6 +99,7 @@ enum CyclingMetric: String, CaseIterable, Codable, Identifiable {
         case .farthest: "Farthest Ride"
         case .longest: "Longest Ride"
         case .calories: "Most Calories on a Ride"
+        case .heartRate: "workout-cycling-heart-rate"
         }
     }
 
@@ -109,6 +112,8 @@ enum CyclingMetric: String, CaseIterable, Codable, Identifiable {
             return Duration.seconds(value.rounded()).formatted(.time(pattern: pattern))
         case .calories:
             return value.formatted(.number.precision(.fractionLength(0))) + " kcal"
+        case .heartRate:
+            return WorkoutRecordMetric.heartRate.display(value)
         }
     }
 
@@ -117,6 +122,7 @@ enum CyclingMetric: String, CaseIterable, Codable, Identifiable {
         case .farthest: "Total distance recorded for one cycling workout."
         case .longest: "Duration recorded for one cycling workout."
         case .calories: "Active calories recorded for one cycling workout."
+        case .heartRate: WorkoutRecordMetric.heartRate.method
         }
     }
 }
@@ -125,6 +131,16 @@ enum WorkoutRecordActivity: String, CaseIterable, Codable, Identifiable {
     case stairmaster, elliptical, basketball, tennis, hiit, indoorRowing = "indoor-rowing", yoga
 
     var id: Self { self }
+
+    var metrics: [WorkoutRecordMetric] {
+        let standard: [WorkoutRecordMetric] = [.duration, .calories, .heartRate]
+        switch self {
+        case .stairmaster: return standard + [.floors, .floorRate]
+        case .indoorRowing: return standard + [.distance, .speed]
+        case .elliptical: return standard + [.distance, .stepRate]
+        default: return standard
+        }
+    }
 
     var title: String {
         switch self {
@@ -139,8 +155,16 @@ enum WorkoutRecordActivity: String, CaseIterable, Codable, Identifiable {
     }
 }
 
-enum WorkoutRecordMetric: String, CaseIterable, Codable, Identifiable {
+enum WorkoutRecordMetric: String, Codable, Identifiable {
     case duration, calories, heartRate = "heart-rate"
+    case floors, floorRate = "floors-per-minute", distance, speed, stepRate = "steps-per-minute"
+
+    var minimumDuration: Double? {
+        switch self {
+        case .heartRate, .speed, .stepRate: 1800
+        default: nil
+        }
+    }
 
     var id: Self { self }
 
@@ -149,6 +173,11 @@ enum WorkoutRecordMetric: String, CaseIterable, Codable, Identifiable {
         case .duration: "Longest Workout"
         case .calories: "Most Calories Burned"
         case .heartRate: "Highest Average Heart Rate"
+        case .floors: "Most Floors in a Session"
+        case .floorRate: "Highest Floors per Minute"
+        case .distance: "Farthest Distance"
+        case .speed: "Highest Average Speed"
+        case .stepRate: "Highest Steps per Minute"
         }
     }
 
@@ -157,6 +186,11 @@ enum WorkoutRecordMetric: String, CaseIterable, Codable, Identifiable {
         case .duration: "Duration recorded for one workout."
         case .calories: "Active calories recorded for one workout."
         case .heartRate: "The recorded average heart rate of a workout lasting at least 30 minutes."
+        case .floors: "Flights climbed recorded during one workout."
+        case .floorRate: "Recorded flights climbed divided by active workout minutes."
+        case .distance: "Total distance recorded during one workout."
+        case .speed: "Recorded distance divided by active time for a workout lasting at least 30 minutes."
+        case .stepRate: "Recorded workout steps divided by active minutes for a workout lasting at least 30 minutes."
         }
     }
 
@@ -165,6 +199,11 @@ enum WorkoutRecordMetric: String, CaseIterable, Codable, Identifiable {
         case .duration: CyclingMetric.longest.display(value)
         case .calories: CyclingMetric.calories.display(value)
         case .heartRate: value.formatted(.number.precision(.fractionLength(0...2))) + " bpm"
+        case .floors: value.formatted(.number.precision(.fractionLength(0))) + " floors"
+        case .floorRate: value.formatted(.number.precision(.fractionLength(0...2))) + " floors/min"
+        case .distance: CyclingMetric.farthest.display(value)
+        case .speed: (value * 3600 / RecordCategory.metersPerMile).formatted(.number.precision(.fractionLength(0...2))) + " mph"
+        case .stepRate: value.formatted(.number.precision(.fractionLength(0...2))) + " steps/min"
         }
     }
 }
@@ -185,6 +224,7 @@ struct WorkoutPerformance: Codable {
 struct CyclingRecord: Codable {
     let value: Double
     let date: Date
+    var duration: Double? = nil
 }
 
 struct CalorieSample {
@@ -419,7 +459,7 @@ struct RunningRecordsView: View {
                             let result = record.map(distance.display)
                             NavigationLink {
                                 detail(
-                                    title: distance.title, date: record?.date, result: result,
+                                    title: distance.recordTitle, date: record?.date, result: result,
                                     source: record.map {
                                         $0.method.hasSuffix(" · entered manually") ? (manual?.sourceName ?? "Manual entry") : "Apple Health"
                                     },
@@ -440,12 +480,12 @@ struct RunningRecordsView: View {
                                     }
                                 }
                             } label: {
-                                recordLine(distance.title, date: record?.date, result: result)
+                                recordLine(distance.recordTitle, date: record?.date, result: result)
                             }
                         }
                         Menu("Add or edit a manual result") {
                             ForEach(RecordCategory.allCases) { distance in
-                                Button(distance.title) { editingDistance = distance }
+                                Button(distance.recordTitle) { editingDistance = distance }
                             }
                         }
                         .disabled(!manualStoreReady)
@@ -461,16 +501,22 @@ struct RunningRecordsView: View {
                                 let result = metric.display(record.value)
                                 NavigationLink {
                                     detail(title: metric.rawValue, date: record.date, result: result,
-                                           source: "Apple Health", method: metric.method) { EmptyView() }
+                                           source: "Apple Health", method: metric.method) {
+                                        if let duration = record.duration {
+                                            LabeledContent("Workout duration", value: CyclingMetric.longest.display(duration))
+                                        }
+                                    }
                                 } label: {
                                     recordLine(metric.rawValue, date: record.date, result: result)
                                 }
+                            } else if metric == .heartRate {
+                                LabeledContent(metric.rawValue, value: "No record")
                             }
                         }
                     }
                 case .activity(let activity):
                     Section(activity.title) {
-                        ForEach(WorkoutRecordMetric.allCases) { metric in
+                        ForEach(activity.metrics) { metric in
                             let key = WorkoutPerformanceKey(activity: activity, metric: metric)
                             if let record = best(in: cached.recentWorkouts?[key],
                                                  allTime: cached.workoutHistory?[key]?.first, date: \.date) {
@@ -478,7 +524,7 @@ struct RunningRecordsView: View {
                                 NavigationLink {
                                     detail(title: activity.title + " · " + metric.title, date: record.date,
                                            result: result, source: "Apple Health", method: metric.method) {
-                                        if metric == .heartRate {
+                                        if metric.minimumDuration != nil {
                                             LabeledContent("Workout duration", value: WorkoutRecordMetric.duration.display(record.duration))
                                         }
                                     }
@@ -732,7 +778,7 @@ private struct ManualRunRecordEditor: View {
                     Button("Remove record", role: .destructive) { persist(nil) }
                 }
             }
-            .navigationTitle("Manual result · \(distance.title)")
+            .navigationTitle("Manual result · \(distance.recordTitle)")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }

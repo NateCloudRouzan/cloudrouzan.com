@@ -14,8 +14,16 @@ const fastest = new Set(["1K", "Mile", "5K", "10K", "Half Marathon", "Marathon"]
 const periodic = new Set(["week-calories", "month-calories", "year-calories"]);
 const weightLoss = new Set(["weight-loss-week", "weight-loss-month", "weight-loss-quarter"]);
 const workoutActivities = ["stairmaster", "elliptical", "basketball", "tennis", "hiit", "indoor-rowing", "yoga"];
-const workoutMetrics = new Set(workoutActivities.flatMap(activity =>
-  ["duration", "calories", "heart-rate"].map(metric => `workout-${activity}-${metric}`)));
+const timedWorkoutMetrics = new Set([
+  ...workoutActivities.map(activity => `workout-${activity}-heart-rate`),
+  "workout-cycling-heart-rate", "workout-indoor-rowing-speed", "workout-elliptical-steps-per-minute",
+]);
+const workoutMetrics = new Set([
+  ...timedWorkoutMetrics,
+  ...workoutActivities.flatMap(activity => ["duration", "calories"].map(metric => `workout-${activity}-${metric}`)),
+  "workout-stairmaster-floors", "workout-stairmaster-floors-per-minute",
+  "workout-indoor-rowing-distance", "workout-elliptical-distance",
+]);
 const metrics = new Set([
   ...workoutMetrics,
   ...fastest, ...periodic, ...weightLoss, "Farthest Run", "Longest Run",
@@ -93,7 +101,7 @@ function scoreFrom(raw: unknown, current: ReturnType<typeof periods>): Score {
   if (workoutMetrics.has(metric)) {
     if (source !== "health") throw new Error();
     const duration = (raw as { workoutDuration?: unknown }).workoutDuration;
-    if (metric.endsWith("-heart-rate") &&
+    if (timedWorkoutMetrics.has(metric) &&
         (typeof duration !== "number" || !Number.isFinite(duration) || duration < 1800)) throw new Error();
   }
   return { metric, value: Math.round(value * 100) / 100, achieved, source };
