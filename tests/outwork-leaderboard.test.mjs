@@ -12,6 +12,7 @@ function fixture() {
   sqlite.exec(migration);
   sqlite.exec(readFileSync(new URL("../migrations/0003_outwork_profile_photos.sql", import.meta.url), "utf8"));
   sqlite.exec(readFileSync(new URL("../migrations/0004_outwork_activity.sql", import.meta.url), "utf8"));
+  sqlite.exec(readFileSync(new URL("../migrations/0005_outwork_workout_evidence.sql", import.meta.url), "utf8"));
   const insertGroup = sqlite.prepare("INSERT INTO outwork_groups VALUES (?, ?, ?)");
   const code = "1".repeat(32);
   const otherCode = "2".repeat(32);
@@ -24,6 +25,7 @@ function fixture() {
         bind(...args) {
           return {
             async first() { return statement.get(...args) ?? null; },
+            async all() { return { results: statement.all(...args) }; },
             async run() { return { meta: { changes: statement.run(...args).changes } }; },
           };
         },
@@ -772,4 +774,30 @@ test("equipment-specific records enforce their workout duration rules", async ()
     const result = await endpoint(`board?metric=${metric}&scope=all-users`, { token });
     assert.deepEqual(result.body.rows.map(row => row.value), [20]);
   }
+});
+
+test("workout evidence requires media, stays in the group, and can be withdrawn", async () => {
+  const { endpoint, join, otherCode } = fixture();
+  const owner = await join("Owner");
+  const teammate = await join("Teammate");
+  const outsider = await join("Outsider", otherCode);
+  const id = "00000000-0000-4000-8000-000000000001";
+  const path = "workout-evidence/" + id;
+  const data = { activity: "indoor-rowing", achieved: "2024-06-01", amount: 7000, duration: 1800,
+    type: "image/jpeg", data: Buffer.concat([Buffer.from([255, 216, 255]), Buffer.alloc(100_000), Buffer.from([255, 217])]).toString("base64") };
+  assert.equal((await endpoint(path, { method: "PUT", token: owner, data: { ...data, data: "" } })).status, 400);
+  assert.equal((await endpoint(path, { method: "PUT", token: owner, data })).status, 200);
+  assert.equal((await endpoint(path)).status, 401);
+  assert.equal((await endpoint(path, { token: outsider })).status, 404);
+  assert.equal((await endpoint(path, { token: teammate })).body.data, data.data);
+  const board = "board?metric=workout-indoor-rowing-speed";
+  const result = await endpoint(board, { token: teammate });
+  assert.deepEqual(result.body.rows.map(row => [row.value, row.evidence, row.source]), [[3.89, id, "manual-evidence"]]);
+  assert.deepEqual((await endpoint(board + "&scope=all-users", { token: teammate })).body.rows, []);
+  await endpoint(path, { method: "DELETE", token: teammate });
+  assert.equal((await endpoint(path, { token: teammate })).status, 200);
+  assert.equal((await endpoint(path, { method: "PUT", token: owner, data: { ...data, duration: 1799 } })).status, 200);
+  assert.deepEqual((await endpoint(board, { token: teammate })).body.rows, []);
+  await endpoint(path, { method: "DELETE", token: owner });
+  assert.equal((await endpoint(path, { token: teammate })).status, 404);
 });

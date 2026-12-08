@@ -1,4 +1,6 @@
+import AVKit
 import ImageIO
+import UniformTypeIdentifiers
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -1044,6 +1046,134 @@ struct RunningTrace {
 }
 
 
+struct WorkoutEvidence: Codable {
+    static let limit = 4 * 1024 * 1024
+    let type: String
+    let data: Data
+
+    static func pick(_ item: PhotosPickerItem) async throws -> Self {
+        if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
+            guard let clip = try await item.loadTransferable(type: EvidenceClip.self) else { throw CocoaError(.fileReadCorruptFile) }
+            return clip.evidence
+        }
+        guard let data = try await item.loadTransferable(type: Data.self),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1600,
+              ] as CFDictionary),
+              let jpeg = UIImage(cgImage: image).jpegData(compressionQuality: 0.8), jpeg.count <= limit else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return Self(type: "image/jpeg", data: jpeg)
+    }
+}
+
+private struct EvidenceClip: Transferable {
+    let evidence: WorkoutEvidence
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { file in
+            let url = file.file
+            guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  size > 0, size <= WorkoutEvidence.limit else { throw CocoaError(.fileReadTooLarge) }
+            let data = try Data(contentsOf: url)
+            guard data.count >= 12, data[4..<8].elementsEqual("ftyp".utf8) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            let type = data[8..<12].elementsEqual("qt  ".utf8) ? "video/quicktime" : "video/mp4"
+            return Self(evidence: WorkoutEvidence(type: type, data: data))
+        }
+    }
+}
+
+struct WorkoutEvidencePreview: View {
+    let evidence: WorkoutEvidence
+    @State private var player: AVPlayer?
+    @State private var temporaryFile: URL?
+    @State private var unavailable = false
+
+    var body: some View {
+        Group {
+            if evidence.type == "image/jpeg" {
+                if let image = UIImage(data: evidence.data) {
+                    Image(uiImage: image).resizable().scaledToFit().accessibilityLabel("Workout evidence photo")
+                } else {
+                    Text("Photo unavailable")
+                }
+            } else if let player {
+                VideoPlayer(player: player).frame(minHeight: 220)
+            } else if unavailable {
+                Text("Video unavailable")
+            } else {
+                ProgressView()
+            }
+        }
+        .task {
+            guard evidence.type != "image/jpeg", temporaryFile == nil else { return }
+            let ext = evidence.type == "video/quicktime" ? "mov" : "mp4"
+            let file = URL.temporaryDirectory.appending(path: UUID().uuidString + "." + ext)
+            do {
+                try evidence.data.write(to: file, options: [.atomic, .completeFileProtection])
+                temporaryFile = file
+                player = AVPlayer(url: file)
+            } catch { unavailable = true }
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
+            if let temporaryFile { try? FileManager.default.removeItem(at: temporaryFile) }
+            temporaryFile = nil
+        }
+    }
+}
+
+struct SharedWorkoutEvidenceView: View {
+    let id: String
+    let token: String?
+    @State private var evidence: WorkoutEvidence?
+    @State private var error: String?
+
+    var body: some View {
+        Group {
+            if let evidence {
+                WorkoutEvidencePreview(evidence: evidence)
+            } else if let error {
+                Text(error).foregroundStyle(.secondary)
+            } else {
+                ProgressView("Loading evidence…")
+            }
+        }
+        .navigationTitle("Workout Evidence")
+        .task {
+            do {
+                let data = try await sendGroupRequest("workout-evidence/" + id, token: token)
+                evidence = try JSONDecoder().decode(WorkoutEvidence.self, from: data)
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+}
+
+private struct LocalWorkoutAttachment: Codable {
+    let id: UUID
+    let evidence: WorkoutEvidence
+    var shared = false
+
+    static func filename(_ workout: EditableWorkout) -> String {
+        "workout-evidence-" + workout.id.uuidString + ".json"
+    }
+}
+
+private struct WorkoutEvidenceSubmission: Encodable {
+    let activity: WorkoutRecordActivity
+    let achieved: String
+    let amount: Double
+    let duration: Double
+    let type: String
+    let data: Data
+}
+
 private struct WorkoutMetricEditor: View {
     let workout: EditableWorkout
     let currentValue: Double?
@@ -1052,9 +1182,15 @@ private struct WorkoutMetricEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var input = ""
     @State private var error: String?
+    @State private var attachment: LocalWorkoutAttachment?
+    @State private var picker: PhotosPickerItem?
+    @State private var working = false
+    @State private var confirmShare = false
+    @State private var message: String?
+    @State private var attachmentReady = false
 
     private var amount: Double? {
-        guard let value = try? Double(input, format: .number), value.isFinite, value > 0, value <= 1_700_000,
+        guard let value = try? Double(input, format: .number), value.isFinite, value >= 0.01, value <= 1_700_000,
               workout.activity != .stairmaster || value.rounded() == value else { return nil }
         return value
     }
@@ -1076,6 +1212,36 @@ private struct WorkoutMetricEditor: View {
                 } footer: {
                     Text("Your entry updates personal records for this workout.")
                 }
+                Section("Evidence") {
+                    if let attachment {
+                        NavigationLink {
+                            WorkoutEvidencePreview(evidence: attachment.evidence)
+                                .navigationTitle("Workout Evidence")
+                        } label: {
+                            Label(attachment.evidence.type == "image/jpeg" ? "View photo" : "View video",
+                                  systemImage: attachment.evidence.type == "image/jpeg" ? "photo" : "video")
+                        }
+                        if attachment.shared {
+                            Button("Stop Sharing with Group", role: .destructive) { Task { await updateSharing(false) } }
+                                .disabled(working)
+                        } else {
+                            Button("Remove Attachment", role: .destructive) { removeAttachment() }
+                                .disabled(working)
+                        }
+                        Button(attachment.shared ? "Update Shared Result" : "Share Evidence with Group") { confirmShare = true }
+                            .disabled(working || amount == nil)
+                    }
+                    if attachment?.shared != true {
+                        PhotosPicker(selection: $picker, matching: .any(of: [.images, .videos])) {
+                            Label(attachment == nil ? "Attach Photo or Video" : "Replace Attachment", systemImage: "paperclip")
+                        }
+                        .disabled(working || !attachmentReady)
+                        Text("Photos and short clips up to 4 MB stay private until you share.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if working { ProgressView() }
+                    if let message { Text(message).foregroundStyle(.secondary) }
+                }
                 if currentValue != nil {
                     Button("Remove manual value", role: .destructive) { save(nil) }
                 }
@@ -1085,15 +1251,85 @@ private struct WorkoutMetricEditor: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Close") { dismiss() }.disabled(working)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { if let amount { save(amount) } }
-                        .disabled(amount == nil)
+                        .disabled(amount == nil || working)
                 }
             }
-            .onAppear { input = (currentValue ?? workout.measuredValue)?.formatted(.number.grouping(.never)) ?? "" }
+            .task {
+                input = (currentValue ?? workout.measuredValue)?.formatted(.number.grouping(.never)) ?? ""
+                do {
+                    attachment = try RecordStorage.load(LocalWorkoutAttachment.self, from: LocalWorkoutAttachment.filename(workout))
+                    attachmentReady = true
+                } catch { self.error = "Saved evidence could not be opened." }
+            }
+            .onChange(of: picker) { _, item in
+                guard let item else { return }
+                Task { await attach(item) }
+            }
+            .confirmationDialog("Share this result and attachment with your group?", isPresented: $confirmShare, titleVisibility: .visible) {
+                Button("Share with Group") { Task { await updateSharing(true) } }
+            } message: {
+                Text("Group members can view the attachment and your manually entered result.")
+            }
+            .interactiveDismissDisabled(working)
         }
+    }
+
+    private func attach(_ item: PhotosPickerItem) async {
+        working = true
+        defer { working = false; picker = nil }
+        do {
+            let entry = LocalWorkoutAttachment(id: UUID(), evidence: try await WorkoutEvidence.pick(item))
+            try RecordStorage.save(entry, to: LocalWorkoutAttachment.filename(workout))
+            attachment = entry
+            error = nil
+        } catch { self.error = "Choose a photo or an MP4 or QuickTime clip under 4 MB." }
+    }
+
+    private func removeAttachment() {
+        do {
+            try FileManager.default.removeItem(at: URL.applicationSupportDirectory.appending(path: LocalWorkoutAttachment.filename(workout)))
+            attachment = nil
+            message = nil
+            error = nil
+        } catch { self.error = "The attachment could not be removed." }
+    }
+
+    private func updateSharing(_ share: Bool) async {
+        guard var entry = attachment else { return }
+        working = true
+        defer { working = false }
+        do {
+            guard let token = try BoardCredential.load() else {
+                error = "Join a group before sharing evidence."
+                return
+            }
+            let path = "workout-evidence/" + entry.id.uuidString.lowercased()
+            if share, let amount {
+                try onSave(amount)
+                let result = WorkoutEvidenceSubmission(activity: workout.activity,
+                    achieved: BoardRecordSharing.boardDate(workout.date), amount: amount, duration: workout.duration,
+                    type: entry.evidence.type, data: entry.evidence.data)
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = .withoutEscapingSlashes
+                let body = try encoder.encode(result)
+                entry.shared = true
+                try RecordStorage.save(entry, to: LocalWorkoutAttachment.filename(workout))
+                attachment = entry
+                _ = try await sendGroupRequest(path, token: token, method: "PUT", body: body)
+                message = "Shared with your group."
+            } else if !share {
+                _ = try await sendGroupRequest(path, token: token, method: "DELETE")
+                entry.shared = false
+                try RecordStorage.save(entry, to: LocalWorkoutAttachment.filename(workout))
+                attachment = entry
+                message = "Group access removed."
+            }
+            error = nil
+        } catch { self.error = error.localizedDescription }
     }
 
     private func save(_ value: Double?) {
