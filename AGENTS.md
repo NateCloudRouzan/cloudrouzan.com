@@ -42,6 +42,16 @@ Do not add a backend, framework, or dependency without a concrete need.
     boundaries above: domain/DNS, billing, access permissions, and unrelated services remain
     outside routine website work. Never deploy merely to test whether a build succeeds.
 
+## Outwrk release default
+- When an Outwrk change produces a new iOS build, finish the release by deploying any
+  required service changes and installing the validated app in place on Nate's paired
+  iPhone. Update Outwrk Admin when the change affects that target. Preserve app data
+  by upgrading the existing installation.
+- Verify the installed build. If the phone is unreachable, report the blocker and the
+  build available for installation. Honor narrower instructions for the current task.
+- App Store Connect uploads and TestFlight distribution require explicit authorization
+  for that destination.
+
 ## Commands and validation
 There is currently no committed lockfile or pinned Node/Wrangler version.
 Use a supported Node LTS release and npm; record versions used.
