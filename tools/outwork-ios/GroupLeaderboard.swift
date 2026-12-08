@@ -102,7 +102,7 @@ private enum BoardMetric: Hashable, Identifiable {
         + CaloriePeriod.allCases.map(Self.calorie) + workoutRecords
 
     static func workouts(for activity: WorkoutRecordActivity) -> [Self] {
-        WorkoutRecordMetric.allCases.map { .workout(WorkoutPerformanceKey(activity: activity, metric: $0)) }
+        activity.metrics.map { .workout(WorkoutPerformanceKey(activity: activity, metric: $0)) }
     }
 
     private static let workoutRecords = WorkoutRecordActivity.allCases.flatMap { workouts(for: $0) }
@@ -127,6 +127,7 @@ private enum BoardMetric: Hashable, Identifiable {
 
     var title: String {
         switch self {
+        case .run(let category): category.recordTitle
         case .bike(let metric): metric.rawValue
         case .workout(let key): "\(key.activity.title) · \(key.metric.title)"
         case .calorie(let period): period.title
@@ -134,7 +135,6 @@ private enum BoardMetric: Hashable, Identifiable {
         case .week: "Calories This Week"
         case .month: "Calories This Month"
         case .year: "Calories This Year"
-        default: key
         }
     }
 
@@ -433,6 +433,8 @@ struct OutworkGroupBoard: View {
                 Text(localEvidence?.sourceName ?? row.sourceLabel)
                 if case .workout(let key) = category {
                     Text(key.metric.method).font(.footnote).foregroundStyle(.secondary)
+                } else if case .bike(.heartRate) = category {
+                    Text(CyclingMetric.heartRate.method).font(.footnote).foregroundStyle(.secondary)
                 }
                 if row.source == "screenshot" {
                     Text("Entered manually with a screenshot.").font(.footnote).foregroundStyle(.secondary)
@@ -581,7 +583,8 @@ struct OutworkGroupBoard: View {
             guard let record = history().cycling?[ride] else {
                 throw BoardError.message("Use Sync All Data in Me to load your biking records.")
             }
-            return BoardScore(metric: metric.key, value: record.value, achieved: BoardRecordSharing.boardDate(record.date), source: "health")
+            return BoardScore(metric: metric.key, value: record.value, achieved: BoardRecordSharing.boardDate(record.date), source: "health",
+                              workoutDuration: record.duration)
         case .workout(let key):
             guard let record = history().workoutHistory?[key]?.first else {
                 throw BoardError.message("Sync All Data to check for qualifying workouts.")
@@ -677,7 +680,8 @@ enum BoardRecordSharing {
         case .bike(let ride):
             let results = saved.cyclingHistory?[ride] ?? saved.cycling?[ride].map { [$0] } ?? []
             return results.map {
-                BoardScore(metric: metric.key, value: $0.value, achieved: boardDate($0.date), source: "health")
+                BoardScore(metric: metric.key, value: $0.value, achieved: boardDate($0.date), source: "health",
+                           workoutDuration: $0.duration)
             }
         case .workout(let key):
             return (saved.workoutHistory?[key] ?? []).map { workoutScore($0, key: key) }
@@ -698,7 +702,7 @@ enum BoardRecordSharing {
 
     fileprivate static func workoutScore(_ record: WorkoutPerformance, key: WorkoutPerformanceKey) -> BoardScore {
         BoardScore(metric: key.boardKey, value: record.value, achieved: boardDate(record.date), source: "health",
-                   workoutDuration: key.metric == .heartRate ? record.duration : nil)
+                   workoutDuration: key.metric.minimumDuration != nil ? record.duration : nil)
     }
 
     static func source(for record: RunningRecord) -> String {
