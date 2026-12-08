@@ -4,48 +4,85 @@ import Security
 import SwiftUI
 import UIKit
 
-enum RecordBoardCategory: String, CaseIterable, Identifiable {
-    case running = "Running", biking = "Biking", calories = "Calories", weight = "Weight"
+protocol RecordCategoryOption: Hashable, Identifiable {
+    var title: String { get }
+    var symbol: String { get }
+}
 
-    case workouts = "Workouts"
+enum RecordBoardCategory: String, CaseIterable, RecordCategoryOption {
+    case calories = "Calories Burned", workouts = "Workouts", weight = "Weight Loss"
 
     var id: Self { self }
+    var title: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .calories: "flame.fill"
+        case .workouts: "figure.strengthtraining.traditional"
+        case .weight: "scalemass"
+        }
+    }
+}
+
+enum WorkoutBoardCategory: RecordCategoryOption, CaseIterable {
+    case running, biking, activity(WorkoutRecordActivity)
+
+    static let allCases: [Self] = [.running, .biking] + WorkoutRecordActivity.allCases.map(Self.activity)
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .running: "Running"
+        case .biking: "Biking"
+        case .activity(let activity): activity.title
+        }
+    }
 
     var symbol: String {
         switch self {
         case .running: "figure.run"
         case .biking: "bicycle"
-        case .calories: "flame.fill"
-        case .weight: "scalemass"
-        case .workouts: "figure.strengthtraining.traditional"
+        case .activity(let activity):
+            switch activity {
+            case .stairmaster: "figure.stair.stepper"
+            case .elliptical: "figure.elliptical"
+            case .basketball: "basketball"
+            case .tennis: "tennis.racket"
+            case .hiit: "figure.highintensity.intervaltraining"
+            case .indoorRowing: "figure.rower"
+            case .yoga: "figure.yoga"
+            }
         }
     }
 }
 
-struct RecordCategoryBar: View {
-    @Binding var selection: RecordBoardCategory
+struct RecordCategoryBar<Option: RecordCategoryOption>: View {
+    let options: [Option]
+    @Binding var selection: Option
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6),
-                                count: typeSize.isAccessibilitySize ? 2 : RecordBoardCategory.allCases.count), spacing: 6) {
-            ForEach(RecordBoardCategory.allCases) { category in
+                                count: typeSize.isAccessibilitySize ? 2 : 3), spacing: 6) {
+            ForEach(options) { option in
                 Button {
-                    selection = category
+                    selection = option
                 } label: {
                     VStack(spacing: 5) {
-                        Image(systemName: category.symbol).font(.title3)
+                        Image(systemName: option.symbol).font(.title3)
                             .accessibilityHidden(true)
-                        Text(category.rawValue).font(.caption.weight(.semibold))
+                        Text(option.title).font(.caption.weight(.semibold))
+                            .multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity, minHeight: 48)
-                    .foregroundStyle(selection == category ? Color.accentColor : Color.primary)
-                    .background(selection == category ? Color.accentColor.opacity(0.12) : .clear,
+                    .foregroundStyle(selection == option ? Color.accentColor : Color.primary)
+                    .background(selection == option ? Color.accentColor.opacity(0.12) : .clear,
                                 in: RoundedRectangle(cornerRadius: 10))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityAddTraits(selection == category ? .isSelected : [])
+                .accessibilityAddTraits(selection == option ? .isSelected : [])
             }
         }
     }
@@ -70,13 +107,11 @@ private enum BoardMetric: Hashable, Identifiable {
 
     private static let workoutRecords = WorkoutRecordActivity.allCases.flatMap { workouts(for: $0) }
 
-    static func records(in category: RecordBoardCategory) -> [Self] {
+    static func records(in category: WorkoutBoardCategory) -> [Self] {
         switch category {
         case .running: RecordCategory.allCases.map(Self.run)
         case .biking: CyclingMetric.allCases.map(Self.bike)
-        case .calories: CaloriePeriod.allCases.map(Self.calorie)
-        case .weight: WeightLossPeriod.allCases.map(Self.weightLoss)
-        case .workouts: workoutRecords
+        case .activity(let activity): workouts(for: activity)
         }
     }
     static let currentPeriods: [Self] = [.week, .month, .year]
@@ -161,6 +196,7 @@ struct OutworkGroupBoard: View {
     let periodCalories: (Date, Date) async throws -> (total: Double, missing: Int, count: Int)
 
     @State private var selectedCategory: RecordBoardCategory?
+    @State private var workoutCategory = WorkoutBoardCategory.running
     @State private var selectedMetric: BoardMetric?
     @State private var recordRange = RecordRange.allTime
 
@@ -178,7 +214,7 @@ struct OutworkGroupBoard: View {
         }
     }
 
-    private var category: RecordBoardCategory { selectedCategory ?? (globalRecords ? .running : .calories) }
+    private var category: RecordBoardCategory { selectedCategory ?? (globalRecords ? .workouts : .calories) }
     @State private var code = ""
     @State private var name = ""
     @State private var board: GroupBoard?
@@ -216,7 +252,8 @@ struct OutworkGroupBoard: View {
                         .listRowInsets(EdgeInsets())
                     }
                     Section {
-                        RecordCategoryBar(selection: Binding(get: { category }, set: selectCategory))
+                        RecordCategoryBar(options: RecordBoardCategory.allCases,
+                                          selection: Binding(get: { category }, set: selectCategory))
                             .disabled(submitting)
                     }
                     if category == .calories && !globalRecords {
@@ -237,20 +274,29 @@ struct OutworkGroupBoard: View {
                         }
                     }
                     if category == .workouts {
-                        ForEach(WorkoutRecordActivity.allCases) { activity in
-                            Section(activity.title) {
-                                ForEach(WorkoutRecordMetric.allCases) { metric in
-                                    boardDisclosure(.workout(WorkoutPerformanceKey(activity: activity, metric: metric)),
-                                                    title: metric.title)
+                        Section {
+                            RecordCategoryBar(options: WorkoutBoardCategory.allCases, selection: $workoutCategory)
+                                .disabled(submitting)
+                        }
+                        Section(workoutCategory.title) {
+                            ForEach(BoardMetric.records(in: workoutCategory)) { metric in
+                                if case .workout(let key) = metric {
+                                    boardDisclosure(metric, title: key.metric.title)
+                                } else {
+                                    boardDisclosure(metric)
                                 }
                             }
                         }
+                    } else if category == .calories {
+                        Section(recordRange == .allTime ? "All-Time Calorie Records" : "Calorie Records") {
+                            ForEach(CaloriePeriod.allCases) { period in
+                                boardDisclosure(.calorie(period))
+                            }
+                        }
                     } else {
-                        Section(category == .calories
-                                ? (recordRange == .allTime ? "All-Time Calorie Records" : "Calorie Records")
-                                : category.rawValue) {
-                            ForEach(BoardMetric.records(in: category)) { metric in
-                                boardDisclosure(metric)
+                        Section(category.title) {
+                            ForEach(WeightLossPeriod.allCases) { period in
+                                boardDisclosure(.weightLoss(period))
                             }
                         }
                     }
@@ -270,6 +316,7 @@ struct OutworkGroupBoard: View {
                 loading = false
                 if token != nil { await refresh() }
             }
+            .onChange(of: workoutCategory) { _, _ in showBoard(nil) }
             .onChange(of: lastHealthSync) { _, _ in
                 if token != nil, !submitting { Task { await refresh() } }
             }
