@@ -374,7 +374,8 @@ struct RunningRecordsView: View {
     @State private var errorMessage: String?
 
     @State private var period = PersonalRecordPeriod.allTime
-    @State private var category = RecordBoardCategory.running
+    @State private var category = RecordBoardCategory.workouts
+    @State private var workoutCategory = WorkoutBoardCategory.running
     @State private var runningEnvironment = WorkoutEnvironment.all
     @State private var cyclingEnvironment = WorkoutEnvironment.all
 
@@ -402,68 +403,72 @@ struct RunningRecordsView: View {
             Picker("Record period", selection: $period) {
                 ForEach(PersonalRecordPeriod.allCases) { Text($0.rawValue).tag($0) }
             }
-            Section { RecordCategoryBar(selection: $category) }
+            Section { RecordCategoryBar(options: RecordBoardCategory.allCases, selection: $category) }
             switch category {
-            case .running:
-                Section("Running") {
-                    environmentPicker("Running environment", selection: $runningEnvironment)
-                    ForEach(RecordCategory.allCases.filter { best(for: $0) != nil }) { distance in
-                        let record = best(for: distance)
-                        let manual = manualRecords[distance.title]
-                        let result = record.map(distance.display)
-                        NavigationLink {
-                            detail(
-                                title: distance.title, date: record?.date, result: result,
-                                source: record.map {
-                                    $0.method.hasSuffix(" · entered manually") ? (manual?.sourceName ?? "Manual entry") : "Apple Health"
-                                },
-                                method: record?.method
-                            ) {
-                                Section("Manual entry & evidence") {
-                                    if let manual, let image = UIImage(data: manual.evidence) {
-                                        LabeledContent("Saved result", value: distance.display(manual.record))
-                                        LabeledContent("Source", value: manual.sourceName)
-                                        Image(uiImage: image)
-                                            .resizable().scaledToFit()
-                                            .accessibilityLabel("Screenshot for the manually entered result")
+            case .workouts:
+                Section {
+                    RecordCategoryBar(options: WorkoutBoardCategory.allCases, selection: $workoutCategory)
+                }
+                switch workoutCategory {
+                case .running:
+                    Section("Running") {
+                        environmentPicker("Running environment", selection: $runningEnvironment)
+                        ForEach(RecordCategory.allCases.filter { best(for: $0) != nil }) { distance in
+                            let record = best(for: distance)
+                            let manual = manualRecords[distance.title]
+                            let result = record.map(distance.display)
+                            NavigationLink {
+                                detail(
+                                    title: distance.title, date: record?.date, result: result,
+                                    source: record.map {
+                                        $0.method.hasSuffix(" · entered manually") ? (manual?.sourceName ?? "Manual entry") : "Apple Health"
+                                    },
+                                    method: record?.method
+                                ) {
+                                    Section("Manual entry & evidence") {
+                                        if let manual, let image = UIImage(data: manual.evidence) {
+                                            LabeledContent("Saved result", value: distance.display(manual.record))
+                                            LabeledContent("Source", value: manual.sourceName)
+                                            Image(uiImage: image)
+                                                .resizable().scaledToFit()
+                                                .accessibilityLabel("Screenshot for the manually entered result")
+                                        }
+                                        Button(manual == nil ? "Add manual result" : "Edit manual result") {
+                                            editingDistance = distance
+                                        }
+                                        .disabled(!manualStoreReady)
                                     }
-                                    Button(manual == nil ? "Add manual result" : "Edit manual result") {
-                                        editingDistance = distance
-                                    }
-                                    .disabled(!manualStoreReady)
+                                }
+                            } label: {
+                                recordLine(distance.title, date: record?.date, result: result)
+                            }
+                        }
+                        Menu("Add or edit a manual result") {
+                            ForEach(RecordCategory.allCases) { distance in
+                                Button(distance.title) { editingDistance = distance }
+                            }
+                        }
+                        .disabled(!manualStoreReady)
+                    }
+                case .biking:
+                    Section("Biking") {
+                        environmentPicker("Biking environment", selection: $cyclingEnvironment)
+                        ForEach(CyclingMetric.allCases) { metric in
+                            let allTime = cyclingEnvironment == .all
+                                ? cached.cycling?[metric]
+                                : cached.cyclingByEnvironment?[cyclingEnvironment]?[metric]
+                            if let record = best(in: cached.recentCycling?[cyclingEnvironment]?[metric], allTime: allTime, date: \.date) {
+                                let result = metric.display(record.value)
+                                NavigationLink {
+                                    detail(title: metric.rawValue, date: record.date, result: result,
+                                           source: "Apple Health", method: metric.method) { EmptyView() }
+                                } label: {
+                                    recordLine(metric.rawValue, date: record.date, result: result)
                                 }
                             }
-                        } label: {
-                            recordLine(distance.title, date: record?.date, result: result)
                         }
                     }
-                    Menu("Add or edit a manual result") {
-                        ForEach(RecordCategory.allCases) { distance in
-                            Button(distance.title) { editingDistance = distance }
-                        }
-                    }
-                    .disabled(!manualStoreReady)
-                }
-            case .biking:
-                Section("Biking") {
-                    environmentPicker("Biking environment", selection: $cyclingEnvironment)
-                    ForEach(CyclingMetric.allCases) { metric in
-                        let allTime = cyclingEnvironment == .all
-                            ? cached.cycling?[metric]
-                            : cached.cyclingByEnvironment?[cyclingEnvironment]?[metric]
-                        if let record = best(in: cached.recentCycling?[cyclingEnvironment]?[metric], allTime: allTime, date: \.date) {
-                            let result = metric.display(record.value)
-                            NavigationLink {
-                                detail(title: metric.rawValue, date: record.date, result: result,
-                                       source: "Apple Health", method: metric.method) { EmptyView() }
-                            } label: {
-                                recordLine(metric.rawValue, date: record.date, result: result)
-                            }
-                        }
-                    }
-                }
-            case .workouts:
-                ForEach(WorkoutRecordActivity.allCases) { activity in
+                case .activity(let activity):
                     Section(activity.title) {
                         ForEach(WorkoutRecordMetric.allCases) { metric in
                             let key = WorkoutPerformanceKey(activity: activity, metric: metric)
