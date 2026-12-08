@@ -2,6 +2,7 @@ type Value = string | number;
 type Statement = {
   bind: (...values: Value[]) => Statement;
   first: <T>() => Promise<T | null>;
+  all: <T>() => Promise<{ results: T[] }>;
   run: () => Promise<{ meta: { changes: number } }>;
 };
 export type LeaderboardDatabase = {
@@ -230,6 +231,63 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       .bind(await hash(token)).first<Member>();
     if (!member) return reply({ error: "Group membership is unavailable." }, 401);
 
+    const current = periods();
+    const evidenceID = /^workout-evidence\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(route)?.[1];
+    if (evidenceID && request.method === "GET") {
+      const { results } = await db.prepare(`SELECT e.content_type AS type, p.data FROM outwork_workout_evidence e
+        JOIN outwork_members m ON m.id = e.member_id
+        JOIN outwork_workout_evidence_parts p ON p.member_id = e.member_id AND p.id = e.id
+        WHERE e.id = ? AND m.group_id = ? ORDER BY p.part`)
+        .bind(evidenceID, member.group_id).all<{ type: string; data: string }>();
+      if (!results.length) return reply({ error: "Evidence is unavailable." }, 404);
+      return reply({ type: results[0].type, data: results.map(part => part.data).join("") });
+    }
+
+    if (evidenceID && request.method === "DELETE") {
+      await db.prepare("DELETE FROM outwork_workout_evidence WHERE member_id = ? AND id = ?")
+        .bind(member.id, evidenceID).run();
+      return reply({ removed: true });
+    }
+
+    if (evidenceID && request.method === "PUT") {
+      const payload = await readPayload(request, 5_600_000).catch(() => null);
+      const { activity, achieved, amount, duration, type, data } = payload ?? {};
+      if ((activity !== "stairmaster" && activity !== "indoor-rowing") ||
+          !validDay(achieved) || achieved < "1900-01-01" || achieved > current.today ||
+          typeof amount !== "number" || !Number.isFinite(amount) || amount < 0.01 || amount > 1_700_000 ||
+          (activity === "stairmaster" && !Number.isInteger(amount)) ||
+          typeof duration !== "number" || !Number.isFinite(duration) || duration <= 0 || duration > 604800 ||
+          (type !== "image/jpeg" && type !== "video/mp4" && type !== "video/quicktime") ||
+          typeof data !== "string" || data.length < 16 || data.length > 5_592_408 || data.length % 4 !== 0 ||
+          !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+        return reply({ error: "Enter a valid result and attach a photo or video up to 4 MB." }, 400);
+      }
+      const header = atob(data.slice(0, 16));
+      const validMedia = type === "image/jpeg"
+        ? header.startsWith("\xff\xd8\xff") && atob(data.slice(-4)).endsWith("\xff\xd9")
+        : header.slice(4, 8) === "ftyp";
+      if (!validMedia) {
+        return reply({ error: "Choose a valid JPEG photo, MP4 video, or QuickTime clip." }, 400);
+      }
+      const count = await db.prepare(`SELECT count(*) AS count FROM outwork_workout_evidence
+        WHERE member_id = ? AND id != ?`).bind(member.id, evidenceID).first<{ count: number }>();
+      if ((count?.count ?? 0) >= 25) return reply({ error: "Remove an older shared attachment before sharing another." }, 409);
+      const writes = [
+        db.prepare(`INSERT INTO outwork_workout_evidence (member_id, id, activity, achieved, amount, duration, content_type, updated)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(member_id, id) DO UPDATE SET
+          activity = excluded.activity, achieved = excluded.achieved, amount = excluded.amount,
+          duration = excluded.duration, content_type = excluded.content_type, updated = excluded.updated`)
+          .bind(member.id, evidenceID, activity, achieved, amount, duration, type, new Date().toISOString()),
+        db.prepare("DELETE FROM outwork_workout_evidence_parts WHERE member_id = ? AND id = ?").bind(member.id, evidenceID),
+      ];
+      for (let offset = 0; offset < data.length; offset += 90_000) {
+        writes.push(db.prepare("INSERT INTO outwork_workout_evidence_parts VALUES (?, ?, ?, ?)")
+          .bind(member.id, evidenceID, offset / 90_000, data.slice(offset, offset + 90_000)));
+      }
+      await db.batch(writes);
+      return reply({ shared: true });
+    }
+
     if (route === "invite-code" && request.method === "PUT") {
       const payload = await readPayload(request).catch(() => null);
       const code = typeof payload?.code === "string" ? payload.code.trim().toLowerCase() : "";
@@ -297,7 +355,6 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       return reply({ saved: true });
     }
 
-    const current = periods();
     if ((route === "groups-insights" || route === "group-insights") && request.method === "GET") {
       const access = await db.prepare(`SELECT coalesce(max(metric = 'platform-insights-admin'), 0) AS admin,
           coalesce(max(metric = 'challenge-schedule-owner'), 0) AS organizer
@@ -1049,20 +1106,36 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       const direction = fastest.has(metric) ? "ASC" : "DESC";
       const period = periodFor(metric, current);
       const dateCondition = periodic.has(metric) ? "s.period = ?" : "(s.period = ? OR s.period = s.achieved)";
-      const board = await db.prepare(`WITH candidates AS (
-        SELECT row_number() OVER (
-          PARTITION BY m.id, s.achieved ORDER BY s.value ${direction}, s.updated DESC
-        ) AS day_rank, m.id, m.name, ${global ? "NULL" : "m.avatar"} AS avatar, s.value, s.achieved, s.source, s.updated
+      const evidenceMetric = !global && ({
+        "workout-stairmaster-floors": ["stairmaster", "e.amount"],
+        "workout-stairmaster-floors-per-minute": ["stairmaster", "e.amount * 60 / e.duration"],
+        "workout-indoor-rowing-distance": ["indoor-rowing", "e.amount"],
+        "workout-indoor-rowing-speed": ["indoor-rowing", "e.amount / e.duration"],
+      } as Record<string, string[]>)[metric];
+      const evidenceRows = evidenceMetric ? `UNION ALL
+        SELECT m.id, m.name, m.avatar, round(${evidenceMetric[1]}, 2), e.achieved, 'manual-evidence', e.updated, e.id
+        FROM outwork_workout_evidence e JOIN outwork_members m ON m.id = e.member_id
+        WHERE m.group_id = ? AND e.activity = ?${metric.endsWith("-speed") ? " AND e.duration >= 1800" : ""}
+        ${cutoff ? " AND e.achieved BETWEEN ? AND ?" : ""}` : "";
+      const board = await db.prepare(`WITH results AS (
+        SELECT m.id, m.name, ${global ? "NULL" : "m.avatar"} AS avatar, s.value, s.achieved, s.source, s.updated, NULL AS evidence
         FROM outwork_scores s JOIN outwork_members m ON m.id = s.member_id
         WHERE ${groupScope}s.metric = ? AND ${dateCondition}${cutoff ? " AND s.achieved BETWEEN ? AND ?" : ""}
+        ${evidenceRows}
+      ), candidates AS (
+        SELECT row_number() OVER (
+          PARTITION BY id, achieved ORDER BY value ${direction}, (evidence IS NOT NULL) DESC, updated DESC
+        ) AS day_rank, * FROM results
       ), standings AS (
         SELECT row_number() OVER (ORDER BY value ${direction}, achieved, id) AS rank, *
         FROM candidates WHERE day_rank = 1
       )
       SELECT json_group_array(json_object('rank', rank, 'name', name, 'value', value,
-        'avatar', avatar, 'achieved', achieved, 'source', source, 'updated', updated, 'mine', id = ?)) AS rows
+        'avatar', avatar, 'achieved', achieved, 'source', source, 'evidence', evidence, 'updated', updated, 'mine', id = ?)) AS rows
       FROM (SELECT * FROM standings WHERE rank <= 25 OR rank = (SELECT min(rank) FROM standings WHERE id = ?) ORDER BY rank)`)
-        .bind(...filters, period, ...(cutoff ? [cutoff, current.today] : []), member.id, member.id).first<{ rows: string }>();
+        .bind(...filters, period, ...(cutoff ? [cutoff, current.today] : []),
+          ...(evidenceMetric ? [member.group_id, evidenceMetric[0], ...(cutoff ? [cutoff, current.today] : [])] : []),
+          member.id, member.id).first<{ rows: string }>();
       return reply({ group: global ? "All Outwrk Users" : member.group_name, period, avatar: member.avatar, rows: JSON.parse(board?.rows ?? "[]") });
     }
 

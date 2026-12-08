@@ -409,6 +409,10 @@ struct OutworkGroupBoard: View {
                         ChallengeStandingName(name: "#\(row.rank) \(row.mine == 1 ? "You" : row.name)",
                                               medal: ChallengeMedal(rawValue: row.rank))
                             .frame(maxWidth: .infinity, alignment: .leading)
+                        if row.evidence != nil {
+                            Image(systemName: "paperclip").foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                        }
                         Text(metric.dateLabel(row.achieved)).foregroundStyle(.secondary)
                             .layoutPriority(1)
                         Text(metric.display(row.value)).monospacedDigit()
@@ -417,7 +421,7 @@ struct OutworkGroupBoard: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Rank \(row.rank), \(row.mine == 1 ? "You" : row.name), \(metric.dateLabel(row.achieved)), \(metric.display(row.value))")
+                    .accessibilityLabel("Rank \(row.rank), \(row.mine == 1 ? "You" : row.name), \(metric.dateLabel(row.achieved)), \(metric.display(row.value))\(row.evidence == nil ? "" : ", Evidence attached")")
                 }
             }
         }
@@ -449,6 +453,15 @@ struct OutworkGroupBoard: View {
                 }
                 if row.source == "screenshot" {
                     Text("Entered manually with a screenshot.").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            if let evidence = row.evidence {
+                Section("Evidence") {
+                    NavigationLink {
+                        SharedWorkoutEvidenceView(id: evidence, token: token)
+                    } label: {
+                        Label("Evidence attached", systemImage: "paperclip")
+                    }
                 }
             }
             if row.source == "screenshot" {
@@ -732,7 +745,7 @@ enum BoardRecordSharing {
 
 }
 
-private func sendGroupRequest(_ path: String, token: String?, method: String = "GET", query: [URLQueryItem] = [], body: Data? = nil) async throws -> Data {
+func sendGroupRequest(_ path: String, token: String?, method: String = "GET", query: [URLQueryItem] = [], body: Data? = nil) async throws -> Data {
     var url = URLComponents(string: "https://cloudrouzan.com/api/outwork/" + path)!
     if !query.isEmpty { url.queryItems = query }
     var request = URLRequest(url: url.url!, timeoutInterval: 20)
@@ -1041,7 +1054,8 @@ private struct OutwrkActivityView: View {
 
         var evidenceSource: String {
             switch source {
-            case "gps": "GPS estimate"
+            case "manual-evidence": "Manual result with evidence"
+        case "gps": "GPS estimate"
             case "screenshot": "Manually entered"
             case "whole-run": "Whole-run time"
             default: "Apple Health"
@@ -1358,6 +1372,7 @@ private struct BoardRow: Decodable, Identifiable {
     let value: Double
     let achieved: String
     let source: String
+    let evidence: String?
     let updated: String
     let mine: Int
     let avatar: String?
