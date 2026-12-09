@@ -282,7 +282,11 @@ struct OutworkExportApp: App {
 
     private func personalRecords(scope: Binding<RecordsScope>? = nil) -> some View {
         RunningRecordsView(cached: healthSync.cached, weightEnabled: healthSync.weightEnabled,
-                           syncMessage: healthSync.message, scopeSelection: scope,
+                           syncMessage: healthSync.message, refreshWorkoutLog: {
+                               await syncAll(automaticallyShare: false)
+                               return healthSync.cached
+                           },
+                           scopeSelection: scope,
                            categorySelection: $recordCategory, workoutSelection: workoutSelection)
     }
 
@@ -1177,12 +1181,13 @@ private final class WorkoutExporter: ObservableObject {
         let steps = HKQuantityType(.stepCount)
         var records = WorkoutRecordSet<WorkoutPerformanceKey, WorkoutPerformance>()
         var log: [EditableWorkout] = []
+        let confirmedRows = try EditableWorkout.confirmedIndoorRows()
         for group in groups {
             try Task.checkCancellation()
             guard let first = group.first, let activity = activities[first.workoutActivityType] else { continue }
-            if activity == .indoorRowing {
-                guard try await qualifiesAsIndoorRowing(group) else { continue }
-            }
+            let manualIndoor = activity == .indoorRowing && confirmedRows.contains(first.uuid)
+            let needsConfirmation = activity == .indoorRowing && !manualIndoor
+                ? try await !qualifiesAsIndoorRowing(group) : false
             let ordered = group.sorted { $0.duration > $1.duration }
             let workout = ordered[0]
             let heartRate = workoutMeasurement(ordered, minimumDuration: WorkoutRecordMetric.heartRate.minimumDuration) {
@@ -1221,7 +1226,9 @@ private final class WorkoutExporter: ObservableObject {
                         .map { WorkoutPerformance(value: $0.value / $0.duration, date: first.startDate, duration: $0.duration) }
                     log.append(EditableWorkout(id: first.uuid, activity: activity, date: first.startDate,
                                                duration: workout.duration, measuredValue: farthest?.value,
-                                               measuredDuration: farthest?.duration, measuredSpeed: speed))
+                                               measuredDuration: farthest?.duration, measuredSpeed: speed,
+                                               rowingNeedsConfirmation: needsConfirmation,
+                                               rowingConfirmedByUser: manualIndoor))
                     if let speed {
                         values.append((.speed, speed.value, speed.duration))
                     }
@@ -1233,6 +1240,7 @@ private final class WorkoutExporter: ObservableObject {
             default:
                 break
             }
+            guard !needsConfirmation else { continue }
             for (metric, value, duration) in values {
                 guard let value, value.isFinite, value > 0 else { continue }
                 let candidate = WorkoutPerformance(value: value, date: first.startDate, duration: duration)
@@ -3786,7 +3794,7 @@ private final class HealthSync: ObservableObject {
         } catch { problems.append("Biking records could not be refreshed.") }
         do {
             let (workouts, log) = try await workoutResults
-            if workouts.byDay.isEmpty, let previous = cached.workoutHistory, !previous.isEmpty {
+            if workouts.byDay.isEmpty, log.isEmpty, let previous = cached.workoutHistory, !previous.isEmpty {
                 problems.append("Showing saved workout records.")
             } else {
                 let histories = workouts.byDay.mapValues { entries in
