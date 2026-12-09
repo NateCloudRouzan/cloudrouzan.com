@@ -238,7 +238,7 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       const result = await db.prepare(`INSERT OR IGNORE INTO outwork_members (id, group_id, name, token_hash)
         SELECT ?, ?, ?, ? WHERE (SELECT count(*) FROM outwork_members WHERE group_id = ?) < 100`)
         .bind(id, group.id, name, await hash(token), group.id).run();
-      return result.meta.changes === 1 ? reply({ token, group: group.name }, 201)
+      return result.meta.changes === 1 ? reply({ token, group: group.name, groupId: group.id }, 201)
         : reply({ error: "That display name is taken or the group is full." }, 409);
     }
 
@@ -312,6 +312,15 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       return reply({ shared: true });
     }
 
+    if (route === "group-invite" && request.method === "PUT") {
+      const payload = await readPayload(request).catch(() => null);
+      const code = typeof payload?.code === "string" ? payload.code.trim().toLowerCase() : "";
+      if (!code || code.length > 64) return reply({ error: "Invite code was not recognized." }, 403);
+      const group = await db.prepare(`SELECT id AS groupId, name AS "group" FROM outwork_groups WHERE invite_hash = ?`)
+        .bind(await hash(code)).first<{ groupId: string; group: string }>();
+      return group ? reply(group) : reply({ error: "Invite code was not recognized." }, 403);
+    }
+
     if (route === "invite-code" && request.method === "PUT") {
       const payload = await readPayload(request).catch(() => null);
       const code = typeof payload?.code === "string" ? payload.code.trim().toLowerCase() : "";
@@ -331,7 +340,7 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
 
     if (route === "profile" && request.method === "GET") {
       const diesel = await dieselMember(db, member.group_id);
-      return reply({ name: member.name, group: member.group_name, avatar: member.avatar, isDiesel: diesel?.id === member.id });
+      return reply({ name: member.name, group: member.group_name, groupId: member.group_id, avatar: member.avatar, isDiesel: diesel?.id === member.id });
     }
 
     if (route === "profile" && request.method === "PUT") {
