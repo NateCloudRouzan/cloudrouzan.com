@@ -45,7 +45,7 @@ function App() {
           fetchPriority="high"
         />
       </section>
-      <section className="projects">
+      <section className="projects" id="projects">
         <div className="section-head">
           <h2>Projects</h2>
           <span>Tools & experiments</span>
@@ -81,6 +81,11 @@ function App() {
             TIDAL playlists.
           </p>
           <span>View on GitHub</span>
+        </a>
+        <a className="project-card" href="/Outwrk/">
+          <h3>Outwrk</h3>
+          <p>Compare Apple Health workouts, set personal goals, and compete with friends on iPhone.</p>
+          <span>Explore Outwrk</span>
         </a>
         <a className="project-card" href="/OutworkNate/">
           <h3>Did You Outwork Nate Today?</h3>

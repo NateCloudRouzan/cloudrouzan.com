@@ -59,6 +59,7 @@ export default defineConfig({
         watchlist: "Watchlist/index.html",
         chumani: "chumani/index.html",
         everest: "Everest/index.html",
+        outwrk: "Outwrk/index.html",
         outworkNate: "OutworkNate/index.html",
       },
     },
