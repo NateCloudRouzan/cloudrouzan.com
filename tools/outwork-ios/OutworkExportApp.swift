@@ -53,11 +53,28 @@ struct OutworkExportApp: App {
                 NavigationStack {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
+                            NavigationLink {
+                                PersonalGoalsView(refreshID: lastDataSync,
+                                                  readProgress: { try await exporter.personalGoalProgress($0) },
+                                                  priorRun: { try await exporter.personalGoalRun($0, from: nil, until: $1) })
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "scope").font(.title2).foregroundStyle(Color.accentColor)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("Personal Goals").font(.headline)
+                                        Text("Set targets and track your progress").font(.subheadline).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
+                                }
+                                .padding()
+                                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                            }
                             let activeGames = challengeGames(in: .inProgress)
                             let availableGames = activeGames.filter { $0 == .sisyphus && sisyphusEnrolledDate.isEmpty }
                             let joinedGames = activeGames.filter { !availableGames.contains($0) }
                             if joinedGames.isEmpty {
-                                ContentUnavailableView("No active challenges", systemImage: "flag.checkered")
+                                ContentUnavailableView("No active group challenges", systemImage: "flag.checkered")
                             } else {
                                 challengeGrid(joinedGames, stage: .inProgress)
                             }
@@ -679,6 +696,11 @@ private final class WorkoutExporter: ObservableObject {
     }
 
     func dailyStepPoints(from start: Date, until end: Date, goal: Int) async throws -> Int? {
+        let totals = try await dailyStepTotals(from: start, until: end)
+        return totals.isEmpty ? nil : totals.count { $0 >= Double(goal) }
+    }
+
+    private func dailyStepTotals(from start: Date, until end: Date) async throws -> [Double] {
         guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
         let steps = HKQuantityType(.stepCount)
         try await store.requestAuthorization(toShare: [], read: [steps])
@@ -696,10 +718,54 @@ private final class WorkoutExporter: ObservableObject {
                 collection?.enumerateStatistics(from: start, to: end.addingTimeInterval(-0.001)) { stats, _ in
                     if let total = stats.sumQuantity()?.doubleValue(for: .count()) { totals.append(total) }
                 }
-                continuation.resume(returning: totals.isEmpty ? nil : totals.count { $0 >= Double(goal) })
+                continuation.resume(returning: totals)
             }
             store.execute(query)
         }
+    }
+
+    func personalGoalProgress(_ goal: PersonalGoal, now: Date = Date()) async throws -> Double? {
+        let end = min(goal.endExclusive, now)
+        guard end > goal.start else { return nil }
+        switch goal.kind {
+        case .weight:
+            try await authorizeWeightLoss()
+            return try await weightLoss(from: goal.start, until: end)
+        case .steps:
+            let totals = try await dailyStepTotals(from: goal.start, until: end)
+            guard !totals.isEmpty else { return nil }
+            let lastDay = challengeCalendar.startOfDay(for: end.addingTimeInterval(-0.001))
+            let days = challengeCalendar.dateComponents([.day], from: goal.start, to: lastDay).day ?? 0
+            return totals.reduce(0, +) / Double(max(1, days + 1))
+        case .calories:
+            let measured = try await challengeCalories(from: goal.start, until: end)
+            return measured.count > measured.missing ? measured.total : nil
+        case .distance, .duration:
+            let quantity = goal.kind == .distance ? goal.activity.distanceType : nil
+            var types: Set<HKObjectType> = [workoutType]
+            if let quantity { types.insert(quantity) }
+            try await store.requestAuthorization(toShare: [], read: types)
+            let workouts = try await workoutSessions(from: goal.start, until: end, activities: goal.activity.workoutTypes)
+            let values = workouts.compactMap { group -> Double? in
+                let ordered = group.sorted { $0.duration > $1.duration }
+                if goal.kind == .duration { return ordered.first.map { $0.duration / 60 } }
+                return workoutMeasurement(ordered) { workout in
+                    let stats = quantity.flatMap { workout.statistics(for: $0)?.sumQuantity() }
+                    return (stats ?? workout.totalDistance)?.doubleValue(for: .meter())
+                }.map { $0.value / RecordCategory.metersPerMile }
+            }
+            return values.isEmpty ? nil : values.reduce(0, +)
+        case .runTime, .runRecord:
+            return try await personalGoalRun(goal.distance, from: goal.start, until: end)
+        }
+    }
+
+    func personalGoalRun(_ distance: RecordCategory, from start: Date?, until end: Date) async throws -> Double? {
+        let health = try await runningRecordSet(requestAccess: true, from: start, until: end, only: distance).all[distance]
+        let entered = try personalEnteredRuns(for: distance).filter { record in
+            record.date >= (start ?? .distantPast) && record.date < end
+        }
+        return (entered + [health].compactMap { $0 }).map(\.seconds).filter { $0.isFinite && $0 > 0 }.min()
     }
 
     func challengeCalories(from start: Date, until end: Date) async throws -> WorkoutCalories {
@@ -792,20 +858,31 @@ private final class WorkoutExporter: ObservableObject {
         try await runningRecordSet(requestAccess: requestAccess).all
     }
 
-    func runningRecordSet(requestAccess: Bool) async throws -> WorkoutRecordSet<RecordCategory, RunningRecord> {
+    func runningRecordSet(
+        requestAccess: Bool, from start: Date? = nil, until end: Date? = nil, only distanceGoal: RecordCategory? = nil
+    ) async throws -> WorkoutRecordSet<RecordCategory, RunningRecord> {
         guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
         let distance = HKQuantityType(.distanceWalkingRunning)
         let routeType = HKSeriesType.workoutRoute()
         if requestAccess { try await store.requestAuthorization(toShare: [], read: [workoutType, distance, routeType]) }
         let running = HKQuery.predicateForWorkouts(with: .running)
-        let query = HKSampleQueryDescriptor(predicates: [.workout(running)], sortDescriptors: [])
+        let predicate: NSPredicate
+        if start != nil || end != nil {
+            let window = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
+            predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [running, window])
+        } else {
+            predicate = running
+        }
+        let query = HKSampleQueryDescriptor(predicates: [.workout(predicate)], sortDescriptors: [])
         let workouts = try await query.result(for: store)
         var records = WorkoutRecordSet<RecordCategory, RunningRecord>()
 
+        let targets = distanceGoal.map { [$0] } ?? RecordCategory.allCases
         for workout in workouts {
             try Task.checkCancellation()
+            guard workout.startDate >= (start ?? .distantPast), workout.startDate < (end ?? .distantFuture) else { continue }
             let elapsed = workout.endDate.timeIntervalSince(workout.startDate)
-            guard elapsed > 0, workout.endDate <= Date() else { continue }
+            guard elapsed > 0, workout.endDate <= min(end ?? .distantFuture, Date()) else { continue }
             let environment = workoutEnvironment(for: [workout])
             let day = leaderboardCalendar.startOfDay(for: workout.startDate)
             let total = (workout.statistics(for: distance)?.sumQuantity() ?? workout.totalDistance)?.doubleValue(for: .meter())
@@ -834,7 +911,7 @@ private final class WorkoutExporter: ObservableObject {
             }, workoutLength: elapsed)
 
             var routeTraces: [RunningTrace]?
-            for target in RecordCategory.allCases {
+            for target in targets {
                 guard let meters = target.targetMeters, total.map({ $0 + 5 >= meters }) ?? true else { continue }
                 let candidate: RunningRecord
                 if let time = trace.fastest(meters) {
@@ -1213,7 +1290,7 @@ private enum ExportError: LocalizedError {
 
 #endif
 
-private let challengeCalendar: Calendar = {
+let challengeCalendar: Calendar = {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
     return calendar

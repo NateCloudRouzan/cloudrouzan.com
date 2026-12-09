@@ -290,7 +290,7 @@ func rankedRollingHours(_ samples: [CalorieSample]) -> [CalorieRecord] {
     return bestByDay.values.sorted { (-$0.calories, $0.start) < (-$1.calories, $1.start) }
 }
 
-private enum RecordStorage {
+enum RecordStorage {
     static func load<Value: Decodable>(_ type: Value.Type, from filename: String) throws -> Value? {
         let file = URL.applicationSupportDirectory.appending(path: filename)
         do {
@@ -478,6 +478,12 @@ private enum EvidenceRecordMetric: Codable, Equatable {
         case .bike(let record): record.display(value)
         }
     }
+}
+
+func personalEnteredRuns(for distance: RecordCategory) throws -> [RunningRecord] {
+    let legacy = try ManualRunRecord.load()[distance.title]?.record
+    let entries = try RecordStorage.load([EvidenceRecordEntry].self, from: EvidenceRecordEntry.filename) ?? []
+    return [legacy].compactMap { $0 } + entries.filter { $0.metric == .run(distance) }.compactMap(\.run)
 }
 
 private struct EvidenceRecordEntry: Codable, Identifiable {
