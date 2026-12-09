@@ -274,6 +274,18 @@ struct OutwrkGroupsView: View {
     @State private var working = false
     @State private var error: String?
     @State private var leaving: OutwrkMembership?
+    @State private var creating = false
+    @State private var groupName = ""
+    @State private var groupDescription = ""
+    @State private var creatorName = ""
+    @State private var createdGroup: OutwrkMembership?
+
+    private var canCreate: Bool {
+        let group = groupName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = creatorName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !group.isEmpty && group.utf16.count <= 50 && !name.isEmpty && name.utf16.count <= 32 &&
+            groupDescription.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count <= 240
+    }
 
     var body: some View {
         NavigationStack {
@@ -288,14 +300,20 @@ struct OutwrkGroupsView: View {
                                         onChange(group.token)
                                     } catch { self.error = error.localizedDescription }
                                 } label: {
-                                    HStack {
-                                        Text(group.group)
+                                    HStack(alignment: .firstTextBaseline) {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(group.group)
+                                            if let description = group.description, !description.isEmpty {
+                                                Text(description).font(.subheadline).foregroundStyle(.secondary)
+                                            }
+                                        }
                                         Spacer()
                                         if group.token == activeToken {
                                             Label("Active", systemImage: "checkmark.circle.fill")
                                                 .font(.caption).foregroundStyle(.secondary)
                                         }
                                     }
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 Menu("Options for " + group.group, systemImage: "ellipsis.circle") {
@@ -304,6 +322,23 @@ struct OutwrkGroupsView: View {
                                 .labelsHidden()
                             }
                         }
+                    }
+                }
+                if let createdGroup, let invite = createdGroup.inviteCode {
+                    Section("Invite to " + createdGroup.group) {
+                        LabeledContent("Invite Code", value: invite)
+                            .font(.footnote.monospaced()).textSelection(.enabled)
+                        ShareLink("Share Invite", item: "Join \(createdGroup.group) in Outwrk. Enter \(invite) in Me → Groups.")
+                    }
+                }
+                Section {
+                    DisclosureGroup("Create a Group", isExpanded: $creating) {
+                        TextField("Group name", text: $groupName)
+                        TextField("Description (optional)", text: $groupDescription, axis: .vertical)
+                            .lineLimit(2...4)
+                        TextField("Your display name", text: $creatorName).textContentType(.nickname)
+                        Button("Create Group") { Task { await createGroup() } }
+                            .disabled(!canCreate)
                     }
                 }
                 Section("Join a Group") {
@@ -353,12 +388,28 @@ struct OutwrkGroupsView: View {
         } catch { self.error = error.localizedDescription }
     }
 
+    private func createGroup() async {
+        guard !working, canCreate else { return }
+        working = true
+        defer { working = false }
+        do {
+            let group = try await BoardCredential.createGroup(group: groupName, description: groupDescription, name: creatorName)
+            createdGroup = group
+            groupName = ""
+            groupDescription = ""
+            creating = false
+            error = nil
+            refresh(group.token)
+        } catch { self.error = error.localizedDescription }
+    }
+
     private func leave(_ group: OutwrkMembership) async {
         guard !working else { return }
         working = true
         defer { working = false }
         do {
             let token = try await BoardCredential.leave(token: group.token)
+            if createdGroup?.id == group.id { createdGroup = nil }
             error = nil
             refresh(token)
         } catch { self.error = error.localizedDescription }

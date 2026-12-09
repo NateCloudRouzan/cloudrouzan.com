@@ -290,7 +290,9 @@ struct OutworkExportApp: App {
         OutworkGroupBoard(
             globalRecords: global, token: Binding(get: { groupToken }, set: didChangeMembership),
             scopeSelection: $recordsScope, categorySelection: $recordCategory, workoutSelection: workoutSelection,
-            activeGroupName: activeGroupName, memberships: memberships, selectGroup: selectGroup,
+            activeGroupName: activeGroupName,
+            activeGroupDescription: memberships.first { $0.token == groupToken }?.description,
+            memberships: memberships, selectGroup: selectGroup,
             manageGroups: { managingGroups = true },
             published: {
                 if !global { lastGroupPublication = Date().timeIntervalSince1970 }

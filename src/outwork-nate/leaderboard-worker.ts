@@ -102,7 +102,7 @@ function isEvidenceJPEG(data: string) {
     atob(data.slice(-8)).endsWith("\xff\xd9");
 }
 
-type Member = { id: string; name: string; group_id: string; group_name: string; avatar: string | null };
+type Member = { id: string; name: string; group_id: string; group_name: string; group_description: string | null; avatar: string | null };
 type Score = { metric: string; value: number; achieved: string; source: string };
 
 function scoreFrom(raw: unknown, current: ReturnType<typeof periods>): Score {
@@ -218,6 +218,46 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
   if (!db) return reply({ error: "Leaderboard unavailable" }, 503);
   const route = url.pathname.slice(leaderboardPrefix.length);
   try {
+    if (route === "groups" && request.method === "POST") {
+      const payload = await readPayload(request).catch(() => null);
+      const group = typeof payload?.group === "string" ? payload.group.trim() : "";
+      const description = typeof payload?.description === "string" ? payload.description.trim() : "";
+      const name = typeof payload?.name === "string" ? payload.name.trim() : "";
+      const { id, token, code } = payload ?? {};
+      if (!group || group.length > 50 || !name || name.length > 32 || description.length > 240 ||
+          /[\p{Cc}\p{Cf}]/u.test(group + name) || /[\p{Cc}\p{Cf}]/u.test(description.replace(/\n/g, "")) ||
+          (payload?.description !== undefined && typeof payload.description !== "string") ||
+          typeof id !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id) ||
+          typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token) ||
+          typeof code !== "string" || !/^[a-f0-9]{32}$/.test(code)) {
+        return reply({ error: "Enter a group name up to 50 characters, a display name up to 32, and an optional description up to 240." }, 400);
+      }
+      const [inviteHash, tokenHash] = await Promise.all([hash(code), hash(token)]);
+      const existing = await db.prepare(`SELECT g.name AS "group", g.description FROM outwork_groups g
+        JOIN outwork_members m ON m.group_id = g.id
+        WHERE g.id = ? AND g.invite_hash = ? AND m.token_hash = ?`)
+        .bind(id, inviteHash, tokenHash).first<{ group: string; description: string | null }>();
+      if (existing) return reply({ group: existing.group, description: existing.description || undefined, groupId: id, token }, 201);
+      const today = periods().today;
+      const origin = request.headers.get("CF-Connecting-IP") ?? "unknown";
+      const bucket = await hash(today + "/" + origin);
+      try {
+        await db.batch([
+          db.prepare("UPDATE outwork_groups SET creation_bucket = NULL WHERE created_on < ? AND creation_bucket IS NOT NULL").bind(today),
+          db.prepare("INSERT INTO outwork_groups (id, name, invite_hash, description, created_on, creation_bucket) VALUES (?, ?, ?, ?, ?, ?)")
+            .bind(id, group, inviteHash, description, today, bucket),
+          db.prepare("INSERT INTO outwork_members (id, group_id, name, token_hash) VALUES (?, ?, ?, ?)")
+            .bind(crypto.randomUUID(), id, name, tokenHash),
+        ]);
+      } catch (error) {
+        if (String(error).includes("Outwrk group creation limit")) {
+          return reply({ error: "Group creation is temporarily limited. Try again tomorrow." }, 429);
+        }
+        throw error;
+      }
+      return reply({ group, groupId: id, token, description: description || undefined }, 201);
+    }
+
     if (route === "join" && request.method === "POST") {
       const payload = await readPayload(request).catch(() => null);
       const name = typeof payload?.name === "string" ? payload.name.trim() : "";
@@ -227,8 +267,8 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       if (!validCode || !name || name.length > 32 || /[\p{Cc}\p{Cf}]/u.test(name)) {
         return reply({ error: "Enter a valid invite code and display name." }, 400);
       }
-      const group = await db.prepare("SELECT id, name FROM outwork_groups WHERE invite_hash = ?")
-        .bind(await hash(code)).first<{ id: string; name: string }>();
+      const group = await db.prepare("SELECT id, name, description FROM outwork_groups WHERE invite_hash = ?")
+        .bind(await hash(code)).first<{ id: string; name: string; description: string | null }>();
       if (!group) return reply({ error: "Invite code was not recognized." }, 403);
       if (name.toLowerCase() === "diesel" && await dieselMember(db, group.id)) {
         return reply({ error: "That display name is taken." }, 409);
@@ -238,13 +278,13 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       const result = await db.prepare(`INSERT OR IGNORE INTO outwork_members (id, group_id, name, token_hash)
         SELECT ?, ?, ?, ? WHERE (SELECT count(*) FROM outwork_members WHERE group_id = ?) < 100`)
         .bind(id, group.id, name, await hash(token), group.id).run();
-      return result.meta.changes === 1 ? reply({ token, group: group.name, groupId: group.id }, 201)
+      return result.meta.changes === 1 ? reply({ token, group: group.name, groupId: group.id, description: group.description || undefined }, 201)
         : reply({ error: "That display name is taken or the group is full." }, 409);
     }
 
     const token = request.headers.get("Authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
     if (!token) return reply({ error: "Join a group first." }, 401);
-    const member = await db.prepare(`SELECT m.id, m.name, m.group_id, g.name AS group_name, m.avatar
+    const member = await db.prepare(`SELECT m.id, m.name, m.group_id, g.name AS group_name, g.description AS group_description, m.avatar
       FROM outwork_members m JOIN outwork_groups g ON g.id = m.group_id WHERE m.token_hash = ?`)
       .bind(await hash(token)).first<Member>();
     if (!member) return reply({ error: "Group membership is unavailable." }, 401);
@@ -316,9 +356,9 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       const payload = await readPayload(request).catch(() => null);
       const code = typeof payload?.code === "string" ? payload.code.trim().toLowerCase() : "";
       if (!code || code.length > 64) return reply({ error: "Invite code was not recognized." }, 403);
-      const group = await db.prepare(`SELECT id AS groupId, name AS "group" FROM outwork_groups WHERE invite_hash = ?`)
-        .bind(await hash(code)).first<{ groupId: string; group: string }>();
-      return group ? reply(group) : reply({ error: "Invite code was not recognized." }, 403);
+      const group = await db.prepare(`SELECT id AS groupId, name AS "group", description FROM outwork_groups WHERE invite_hash = ?`)
+        .bind(await hash(code)).first<{ groupId: string; group: string; description: string | null }>();
+      return group ? reply({ ...group, description: group.description || undefined }) : reply({ error: "Invite code was not recognized." }, 403);
     }
 
     if (route === "invite-code" && request.method === "PUT") {
@@ -340,7 +380,7 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
 
     if (route === "profile" && request.method === "GET") {
       const diesel = await dieselMember(db, member.group_id);
-      return reply({ name: member.name, group: member.group_name, groupId: member.group_id, avatar: member.avatar, isDiesel: diesel?.id === member.id });
+      return reply({ name: member.name, group: member.group_name, groupId: member.group_id, description: member.group_description || undefined, avatar: member.avatar, isDiesel: diesel?.id === member.id });
     }
 
     if (route === "profile" && request.method === "PUT") {

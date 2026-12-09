@@ -13,7 +13,8 @@ function fixture() {
   sqlite.exec(readFileSync(new URL("../migrations/0003_outwork_profile_photos.sql", import.meta.url), "utf8"));
   sqlite.exec(readFileSync(new URL("../migrations/0004_outwork_activity.sql", import.meta.url), "utf8"));
   sqlite.exec(readFileSync(new URL("../migrations/0005_outwork_workout_evidence.sql", import.meta.url), "utf8"));
-  const insertGroup = sqlite.prepare("INSERT INTO outwork_groups VALUES (?, ?, ?)");
+  sqlite.exec(readFileSync(new URL("../migrations/0006_outwork_group_creation.sql", import.meta.url), "utf8"));
+  const insertGroup = sqlite.prepare("INSERT INTO outwork_groups (id, name, invite_hash) VALUES (?, ?, ?)");
   const code = "1".repeat(32);
   const otherCode = "2".repeat(32);
   insertGroup.run("group-a", "Run Club", createHash("sha256").update(code).digest("hex"));
@@ -858,4 +859,42 @@ test("members can look up a second group by invite while scores stay scoped to t
   await endpoint("membership", { method: "DELETE", token: family });
   assert.equal((await board(family)).status, 401);
   assert.deepEqual((await board(friends)).body.rows.map(row => row.value), [1200]);
+});
+
+test("creating a named private group saves its description and gives its creator organizer access", async () => {
+  const { endpoint, join, otherCode } = fixture();
+  const outsider = await join("Outsider", otherCode);
+  const draft = {
+    id: "45c6db34-d2ca-4979-9a6a-f403bd36bef7", token: "9".repeat(64), code: "8".repeat(32),
+    group: " Family Fitness ", description: " Weekend goals and walks. ", name: "Organizer",
+  };
+  const create = data => endpoint("groups", { method: "POST", data });
+  assert.equal((await create({ ...draft, group: "" })).status, 400);
+  assert.equal((await create({ ...draft, description: "x".repeat(241) })).status, 400);
+  const made = await create(draft);
+  assert.deepEqual(made, { status: 201, body: {
+    token: draft.token, group: "Family Fitness", groupId: draft.id, description: "Weekend goals and walks.",
+  } });
+  assert.deepEqual(await create(draft), made);
+  const profile = await endpoint("profile", { token: draft.token });
+  assert.equal(profile.body.description, "Weekend goals and walks.");
+  assert.equal((await endpoint("challenge-dates", { token: draft.token })).body.canEdit, true);
+  assert.equal((await endpoint("group-insights?group=" + draft.id, { token: outsider })).status, 403);
+  const teammate = await join("Teammate", draft.code);
+  assert.equal((await endpoint("profile", { token: teammate })).body.description, "Weekend goals and walks.");
+  assert.equal((await endpoint("challenge-dates", { token: teammate })).body.canEdit, false);
+  await endpoint("membership", { method: "DELETE", token: draft.token });
+  assert.equal((await endpoint("challenge-dates", { token: teammate })).body.canEdit, true);
+});
+
+test("group creation limits return a retryable error after the daily allowance", async () => {
+  const { endpoint } = fixture();
+  for (let index = 0; index < 6; index++) {
+    const made = await endpoint("groups", { method: "POST", data: {
+      id: `45c6db34-d2ca-4979-9a6a-f403bd36bef${index}`,
+      token: String(index).repeat(64), code: String(index + 10).padStart(32, "0"),
+      group: "Group " + index, name: "Organizer",
+    } });
+    assert.equal(made.status, index === 5 ? 429 : 201);
+  }
 });

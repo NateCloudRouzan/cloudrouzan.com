@@ -199,6 +199,7 @@ struct OutworkGroupBoard: View {
     @Binding var categorySelection: RecordBoardCategory
     @Binding var workoutSelection: WorkoutBoardCategory
     let activeGroupName: String
+    let activeGroupDescription: String?
     let memberships: [OutwrkMembership]
     let selectGroup: (OutwrkMembership) -> Void
     let manageGroups: () -> Void
@@ -248,8 +249,12 @@ struct OutworkGroupBoard: View {
         NavigationStack {
             List {
                 RecordScopePicker(selection: $scopeSelection)
+                if !globalRecords, let activeGroupDescription, !activeGroupDescription.isEmpty {
+                    Section(activeGroupName) { Text(activeGroupDescription).font(.subheadline).foregroundStyle(.secondary) }
+                }
                 if token == nil {
                     Section("Join a private group") {
+                        Button("Create a Group", systemImage: "plus", action: manageGroups)
                         TextField("Display name", text: $name)
                             .autocorrectionDisabled()
                         SecureField("Invite code", text: $code)
@@ -1411,6 +1416,7 @@ private struct JoinedGroup: Decodable {
     let token: String
     let group: String
     let groupId: String?
+    let description: String?
 }
 private struct BoardFailure: Decodable { let error: String }
 private struct ScorePayload: Encodable {
@@ -1465,6 +1471,7 @@ struct OutwrkMembership: Codable, Identifiable {
     let token: String
     var group: String
     var inviteCode: String?
+    var description: String?
 }
 
 enum BoardCredential {
@@ -1476,6 +1483,10 @@ enum BoardCredential {
 
     private static var inviteKey: [String: Any] {
         key.merging([kSecAttrAccount as String: "invite-code"]) { _, new in new }
+    }
+
+    private static var pendingGroupKey: [String: Any] {
+        key.merging([kSecAttrAccount as String: "pending-group-creation"]) { _, new in new }
     }
 
     private static var membershipsKey: [String: Any] {
@@ -1496,6 +1507,16 @@ enum BoardCredential {
     private struct GroupInfo: Decodable {
         let group: String
         let groupId: String
+        let description: String?
+    }
+
+    private struct GroupCreation: Codable {
+        let id: String
+        let token: String
+        let code: String
+        let group: String
+        let description: String
+        let name: String
     }
 
     private static let preferenceKeys = [
@@ -1560,9 +1581,11 @@ enum BoardCredential {
         let info = try JSONDecoder().decode(GroupInfo.self, from: data)
         var stored = try vault()
         guard let index = stored.entries.firstIndex(where: { $0.token == token }) else { return }
-        guard stored.entries[index].id != info.groupId || stored.entries[index].group != info.group else { return }
+        guard stored.entries[index].id != info.groupId || stored.entries[index].group != info.group ||
+              stored.entries[index].description != info.description else { return }
         stored.entries[index].id = info.groupId
         stored.entries[index].group = info.group
+        stored.entries[index].description = info.description
         try save(stored)
     }
 
@@ -1585,10 +1608,49 @@ enum BoardCredential {
         let joined = try JSONDecoder().decode(JoinedGroup.self, from: data)
         var stored = try vault()
         let membership = OutwrkMembership(id: joined.groupId ?? UUID().uuidString, token: joined.token,
-                                         group: joined.group, inviteCode: code)
+                                         group: joined.group, inviteCode: code, description: joined.description)
         stored.entries.append(membership)
         try changeActive(membership.token, in: &stored)
         return membership
+    }
+
+    @MainActor
+    static func createGroup(group: String, description: String, name: String) async throws -> OutwrkMembership {
+        let group = group.trimmingCharacters(in: .whitespacesAndNewlines)
+        let description = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pending = try read(pendingGroupKey).map {
+            try JSONDecoder().decode(GroupCreation.self, from: Data($0.utf8))
+        }
+        let draft: GroupCreation
+        if let pending, pending.group == group, pending.description == description, pending.name == name {
+            draft = pending
+        } else {
+            draft = GroupCreation(id: UUID().uuidString.lowercased(), token: try randomHex(byteCount: 32),
+                                  code: try randomHex(byteCount: 16), group: group, description: description, name: name)
+        }
+        let body = try JSONEncoder().encode(draft)
+        try write(String(decoding: body, as: UTF8.self), for: pendingGroupKey)
+        let data = try await sendGroupRequest("groups", token: nil, method: "POST", body: body)
+        let created = try JSONDecoder().decode(JoinedGroup.self, from: data)
+        guard created.token == draft.token, created.groupId == draft.id else {
+            throw BoardError.message("Couldn’t confirm the new group.")
+        }
+        var stored = try vault()
+        let entry = OutwrkMembership(id: draft.id, token: draft.token, group: created.group,
+                                    inviteCode: draft.code, description: created.description)
+        if !stored.entries.contains(where: { $0.token == entry.token }) { stored.entries.append(entry) }
+        try changeActive(entry.token, in: &stored)
+        SecItemDelete(pendingGroupKey as CFDictionary)
+        return entry
+    }
+
+    private static func randomHex(byteCount: Int) throws -> String {
+        var bytes = [UInt8](repeating: 0, count: byteCount)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            throw BoardError.message("Couldn’t generate a private group invite.")
+        }
+        return bytes.map { String(format: "%02x", $0) }.joined()
     }
 
     @MainActor
