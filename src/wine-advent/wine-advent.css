@@ -104,3 +104,16 @@
 
 .wa-ranking-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
 .wa .wa-ranking-filters button[aria-pressed="true"] { background: var(--gold); border-color: var(--gold); color: #14281f; }
+
+.wa-hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 18px; }
+.wa .wa-mode-link { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 12px; border: 1px solid var(--gold); border-radius: 7px; text-decoration: none; }
+.wa .wa-mode-link:hover { text-decoration: underline; }
+.wa .wa-demo-notice { color: var(--gold); margin: 8px 0; }
+.wa-round, .wa-rankings { scroll-margin-top: 12px; }
+.wa .wa-points { color: var(--gold); font-size: 1.3rem; font-weight: 700; margin: 4px 0; }
+.wa-reveal-scores .wa-check { padding: 6px; margin: 5px 0; border-radius: 5px; }
+.wa-reveal-scores .wa-check:has(:checked) { background: #314c36; color: #f4dfae; }
+.wa .wa-rankings a { text-decoration: underline; }
+@media (max-width: 740px) {
+  .wa-round { grid-row: 1; }
+}
