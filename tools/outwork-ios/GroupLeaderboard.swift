@@ -39,6 +39,14 @@ enum WorkoutBoardCategory: RecordCategoryOption, CaseIterable {
         }
     }
 
+    var selectionKey: String {
+        switch self {
+        case .running: "running"
+        case .biking: "biking"
+        case .activity(let activity): activity.rawValue
+        }
+    }
+
     var symbol: String {
         switch self {
         case .running: "figure.run"
@@ -61,6 +69,7 @@ struct RecordCategoryBar<Option: RecordCategoryOption>: View {
     let options: [Option]
     @Binding var selection: Option
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6),
@@ -76,8 +85,8 @@ struct RecordCategoryBar<Option: RecordCategoryOption>: View {
                             .multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity, minHeight: 48)
-                    .foregroundStyle(selection == option ? Color.accentColor : Color.primary)
-                    .background(selection == option ? Color.accentColor.opacity(0.12) : .clear,
+                    .foregroundStyle(selection == option ? OutwrkPalette.accent(colorScheme) : Color.primary)
+                    .background(selection == option ? OutwrkPalette.accent(colorScheme).opacity(0.12) : .clear,
                                 in: RoundedRectangle(cornerRadius: 10))
                     .contentShape(Rectangle())
                 }
@@ -185,7 +194,12 @@ struct OutworkGroupBoard: View {
 
     let globalRecords: Bool
     @Binding var token: String?
+    @Binding var scopeSelection: RecordsScope
+    @Binding var categorySelection: RecordBoardCategory
+    @Binding var workoutSelection: WorkoutBoardCategory
+    let published: () -> Void
     let calorieStandingsRequest: Int
+    let consumeStandingsRequest: () -> Void
     let syncHealthData: () async -> Void
     let lastHealthSync: Date?
     let healthSyncInProgress: Bool
@@ -195,8 +209,6 @@ struct OutworkGroupBoard: View {
     let weightLoss: () -> [WeightLossPeriod: WeightLossRecord]
     let periodCalories: (Date, Date) async throws -> (total: Double, missing: Int, count: Int)
 
-    @State private var selectedCategory: RecordBoardCategory?
-    @State private var workoutCategory = WorkoutBoardCategory.running
     @State private var selectedMetric: BoardMetric?
     @State private var recordRange = RecordRange.allTime
 
@@ -214,7 +226,8 @@ struct OutworkGroupBoard: View {
         }
     }
 
-    private var category: RecordBoardCategory { selectedCategory ?? (globalRecords ? .workouts : .calories) }
+    private var category: RecordBoardCategory { categorySelection }
+    private var workoutCategory: WorkoutBoardCategory { workoutSelection }
     @State private var code = ""
     @State private var name = ""
     @State private var board: GroupBoard?
@@ -230,6 +243,7 @@ struct OutworkGroupBoard: View {
     var body: some View {
         NavigationStack {
             List {
+                RecordScopePicker(selection: $scopeSelection)
                 if token == nil {
                     Section("Join a private group") {
                         TextField("Display name", text: $name)
@@ -241,16 +255,6 @@ struct OutworkGroupBoard: View {
                             .disabled(submitting || name.trimmingCharacters(in: .whitespaces).isEmpty || code.isEmpty)
                     }
                 } else {
-                    Section {
-                        Button { confirmBulkShare = true } label: {
-                            Label(bulkShareTitle, systemImage: "square.and.arrow.up")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(submitting || healthSyncInProgress)
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets())
-                    }
                     Section {
                         RecordCategoryBar(options: RecordBoardCategory.allCases,
                                           selection: Binding(get: { category }, set: selectCategory))
@@ -275,17 +279,8 @@ struct OutworkGroupBoard: View {
                     }
                     if category == .workouts {
                         Section {
-                            RecordCategoryBar(options: WorkoutBoardCategory.allCases, selection: $workoutCategory)
+                            RecordCategoryBar(options: WorkoutBoardCategory.allCases, selection: $workoutSelection)
                                 .disabled(submitting)
-                        }
-                        Section(workoutCategory.title) {
-                            ForEach(BoardMetric.records(in: workoutCategory)) { metric in
-                                if case .workout(let key) = metric {
-                                    boardDisclosure(metric, title: key.metric.title)
-                                } else {
-                                    boardDisclosure(metric)
-                                }
-                            }
                         }
                         if case .activity(let activity) = workoutCategory,
                            activity == .stairmaster || activity == .indoorRowing {
@@ -308,6 +303,15 @@ struct OutworkGroupBoard: View {
                                 }
                             }
                         }
+                        Section(workoutCategory.title) {
+                            ForEach(BoardMetric.records(in: workoutCategory)) { metric in
+                                if case .workout(let key) = metric {
+                                    boardDisclosure(metric, title: key.metric.title)
+                                } else {
+                                    boardDisclosure(metric)
+                                }
+                            }
+                        }
                     } else if category == .calories {
                         Section(recordRange == .allTime ? "All-Time Calorie Records" : "Calorie Records") {
                             ForEach(CaloriePeriod.allCases) { period in
@@ -321,15 +325,25 @@ struct OutworkGroupBoard: View {
                             }
                         }
                     }
-                    Button("Leave group", role: .destructive) { confirmLeave = true }
-                        .disabled(submitting)
                 }
                 if let message { Text(message) }
                 Section {
                     Link("Privacy & support", destination: URL(string: "https://cloudrouzan.com/OutworkNate/privacy/")!)
                 }
             }
-            .navigationTitle(globalRecords ? "All-Time Leaderboard" : "Group Records")
+            .navigationTitle("Records")
+            .toolbar {
+                if token != nil {
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu("Sharing and Membership", systemImage: "ellipsis.circle") {
+                            Button(bulkShareTitle) { confirmBulkShare = true }
+                                .disabled(healthSyncInProgress)
+                            Button("Leave group", role: .destructive) { confirmLeave = true }
+                        }
+                        .disabled(submitting)
+                    }
+                }
+            }
             .refreshable { await refresh() }
             .task(id: token) {
                 requestID = UUID()
@@ -345,6 +359,7 @@ struct OutworkGroupBoard: View {
                 if request > 0 {
                     selectCategory(.calories)
                     showBoard(.week)
+                    consumeStandingsRequest()
                 }
             }
             .onChange(of: recordRange) {
@@ -377,7 +392,7 @@ struct OutworkGroupBoard: View {
 
     private func selectCategory(_ next: RecordBoardCategory) {
         guard next != category else { return }
-        selectedCategory = next
+        categorySelection = next
         showBoard(nil)
     }
 
@@ -414,22 +429,32 @@ struct OutworkGroupBoard: View {
                 NavigationLink {
                     resultDetail(row, category: metric)
                 } label: {
-                    HStack(spacing: 8) {
+                    HStack(alignment: .top, spacing: 10) {
                         BoardAvatar(photo: row.mine == 1 ? (board.avatar ?? row.avatar) : row.avatar, name: row.name)
-                        ChallengeStandingName(name: "#\(row.rank) \(row.mine == 1 ? "You" : row.name)",
-                                              medal: ChallengeMedal(rawValue: row.rank))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        if row.evidence != nil {
-                            Image(systemName: "paperclip").foregroundStyle(.secondary)
-                                .accessibilityHidden(true)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            ViewThatFits(in: .horizontal) {
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    standingName(row).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                                    Spacer(minLength: 4)
+                                    Text(metric.display(row.value)).monospacedDigit().fontWeight(.semibold)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
+                                VStack(alignment: .leading, spacing: 3) {
+                                    standingName(row)
+                                    Text(metric.display(row.value)).monospacedDigit().fontWeight(.semibold)
+                                }
+                            }
+                            HStack(spacing: 8) {
+                                Text(metric.dateLabel(row.achieved))
+                                if row.evidence != nil {
+                                    Label("Evidence", systemImage: "paperclip")
+                                }
+                            }
+                            .font(.caption).foregroundStyle(.secondary)
                         }
-                        Text(metric.dateLabel(row.achieved)).foregroundStyle(.secondary)
-                            .layoutPriority(1)
-                        Text(metric.display(row.value)).monospacedDigit()
-                            .layoutPriority(1)
                     }
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .padding(.vertical, 3)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Rank \(row.rank), \(row.mine == 1 ? "You" : row.name), \(metric.dateLabel(row.achieved)), \(metric.display(row.value))\(row.evidence == nil ? "" : ", Evidence attached")")
                 }
@@ -437,6 +462,11 @@ struct OutworkGroupBoard: View {
         }
         Button("Share \(metric.title)") { confirmShare = true }
             .disabled(healthSyncInProgress)
+    }
+
+    private func standingName(_ row: BoardRow) -> some View {
+        ChallengeStandingName(name: "#\(row.rank) \(row.mine == 1 ? "You" : row.name)",
+                              medal: ChallengeMedal(rawValue: row.rank))
     }
 
     private var bulkShareTitle: String {
@@ -553,6 +583,7 @@ struct OutworkGroupBoard: View {
         do {
             let score = try await score(for: selected)
             _ = try await send("scores", method: "PUT", body: JSONEncoder().encode(ScorePayload(scores: [score], scope: scope, history: nil)))
+            published()
             await refresh()
         } catch { message = error.localizedDescription }
     }
@@ -575,6 +606,7 @@ struct OutworkGroupBoard: View {
         do {
             let count = try await BoardRecordSharing.publish(token: token, global: globalRecords,
                 saved: history(), weight: weightLoss(), periodCalories: periodCalories)
+            if count > 0 { published() }
             await refresh()
             if message == nil {
                 message = count == 0 ? "No eligible results to share. Use Sync All Data in Me to refresh your records." : "Shared \(count) results."
@@ -780,6 +812,7 @@ struct OutwrkMeView<Records: View>: View {
     let sync: () async -> Void
     let syncing: Bool
     let lastSync: Date?
+    let groupPublishedAt: Date?
     let healthMessage: String?
     let weightEnabled: Bool
     let shareStatus: String?
@@ -850,10 +883,20 @@ struct OutwrkMeView<Records: View>: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(syncing)
                     if let lastSync {
-                        Text("Health data updated \(lastSync.formatted(date: .abbreviated, time: .shortened)).")
+                        Text("Apple Health synced \(lastSync.formatted(date: .abbreviated, time: .shortened)).")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     if let healthMessage { Text(healthMessage).font(.footnote).foregroundStyle(.secondary) }
+                }
+                if token != nil {
+                    Section("Group Publishing") {
+                        if let groupPublishedAt {
+                            Text("Group records published \(groupPublishedAt.formatted(date: .abbreviated, time: .shortened)).")
+                        } else {
+                            Text("No group publication recorded on this iPhone yet.")
+                        }
+                    }
+                    .font(.footnote)
                 }
                 NavigationLink("Personal Records", destination: records)
                 if token != nil {

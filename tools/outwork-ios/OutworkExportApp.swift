@@ -9,9 +9,13 @@ import UniformTypeIdentifiers
 
 @main
 struct OutworkExportApp: App {
-    private enum Tab { case comparison, leaderboard, groupRecords, challenges, me, insights }
+    private enum Tab { case today, records, challenges, me, insights }
 
-    @State private var selectedTab = Tab.comparison
+    @State private var selectedTab = Tab.today
+    @State private var recordsScope = RecordsScope.personal
+    @AppStorage("records.category") private var recordCategory = RecordBoardCategory.workouts
+    @AppStorage("records.workout") private var recordWorkoutKey = "running"
+    @State private var showingPersonalGoals = false
     @State private var calorieStandingsRequest = 0
     @State private var groupToken = try? BoardCredential.load()
     @State private var challengeDates: ChallengeAPI.Schedule?
@@ -30,6 +34,7 @@ struct OutworkExportApp: App {
     @State private var unreadActivity = 0
     @AppStorage(OutwrkActivity.cursorKey) private var lastReadActivity = 0
     @State private var automaticShareStatus: String?
+    @AppStorage("lastGroupPublication") private var lastGroupPublication: Double = 0
     #if OUTWRK_ADMIN
     @State private var showingExport = false
     #endif
@@ -37,38 +42,47 @@ struct OutworkExportApp: App {
     var body: some Scene {
         WindowGroup {
             TabView(selection: $selectedTab) {
-                CalorieChallenge(exporter: exporter, model: comparison, healthSync: healthSync,
-                                 groupToken: groupToken, refreshID: lastDataSync,
-                                 openGroupRecords: { selectedTab = .groupRecords },
-                                 openSharingSettings: { selectedTab = .me },
-                                 sync: { await syncAll() })
-                    .tabItem { Label("Me vs Diesel", systemImage: "flame") }
-                    .tag(Tab.comparison)
-                recordsBoard(global: true)
-                    .tabItem { Label("Leaderboard", systemImage: "list.number") }
-                    .tag(Tab.leaderboard)
-                recordsBoard(global: false)
-                    .tabItem { Label("Group Records", systemImage: "person.2") }
-                    .tag(Tab.groupRecords)
+                TodayView(weeklyCalories: healthSync.currentWeekCalories,
+                          syncedAt: healthSync.lastSync, publishedAt: lastGroupPublicationDate,
+                          healthStatus: healthSync.message, syncing: syncingAllData, token: groupToken,
+                          onSync: { await syncAll() }, openGroup: openWeeklyStandings,
+                          readGoal: { try await exporter.personalGoalProgress($0) },
+                          openGoals: { selectedTab = .challenges; showingPersonalGoals = true }) {
+                    CalorieChallenge(exporter: exporter, model: comparison, healthSync: healthSync,
+                                     groupToken: groupToken, refreshID: lastDataSync,
+                                     openGroupRecords: openGroupRecords,
+                                     openSharingSettings: { selectedTab = .me },
+                                     sync: { await syncAll() })
+                }
+                .tabItem { Label("Today", systemImage: "house.fill") }
+                .tag(Tab.today)
+
+                Group {
+                    if recordsScope == .personal {
+                        NavigationStack {
+                            personalRecords(scope: $recordsScope)
+                        }
+                    } else {
+                        recordsBoard(global: recordsScope == .everyone)
+                            .id(recordsScope)
+                    }
+                }
+                .tabItem { Label("Records", systemImage: "trophy.fill") }
+                .tag(Tab.records)
                 NavigationStack {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
-                            NavigationLink {
-                                PersonalGoalsView(refreshID: lastDataSync,
-                                                  readProgress: { try await exporter.personalGoalProgress($0) },
-                                                  priorRun: { try await exporter.personalGoalRun($0, from: nil, until: $1) })
+                            Button {
+                                showingPersonalGoals = true
                             } label: {
                                 HStack(spacing: 12) {
-                                    Image(systemName: "scope").font(.title2).foregroundStyle(Color.accentColor)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text("Personal Goals").font(.headline)
-                                        Text("Set targets and track your progress").font(.subheadline).foregroundStyle(.secondary)
-                                    }
+                                    Image(systemName: "scope").font(.title2).foregroundStyle(.tint)
+                                    Text("Personal Goals").font(.headline)
                                     Spacer()
                                     Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
                                 }
                                 .padding()
-                                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                                .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 14))
                             }
                             let activeGames = challengeGames(in: .inProgress)
                             let availableGames = activeGames.filter { $0 == .sisyphus && sisyphusEnrolledDate.isEmpty }
@@ -106,6 +120,11 @@ struct OutworkExportApp: App {
                         .padding()
                     }
                     .navigationTitle("Challenges")
+                    .navigationDestination(isPresented: $showingPersonalGoals) {
+                        PersonalGoalsView(refreshID: lastDataSync,
+                                          readProgress: { try await exporter.personalGoalProgress($0) },
+                                          priorRun: { try await exporter.personalGoalRun($0, from: nil, until: $1) })
+                    }
                     #if OUTWRK_ADMIN
                     .toolbar {
                         Button("Export", systemImage: "square.and.arrow.up") { showingExport = true }
@@ -133,16 +152,14 @@ struct OutworkExportApp: App {
                 }
                 .tabItem { Label("Challenges", systemImage: "flag.checkered") }
                 .tag(Tab.challenges)
-                OutwrkMeView(token: groupToken, records: {
-                    RunningRecordsView(cached: healthSync.cached, weightEnabled: healthSync.weightEnabled,
-                                       syncMessage: healthSync.message)
-                }, openGroupRecords: { selectedTab = .groupRecords }, unreadActivity: unreadActivity,
+                OutwrkMeView(token: groupToken, records: { personalRecords() },
+                   openGroupRecords: openGroupRecords, unreadActivity: unreadActivity,
                    activityRead: { latest in
                        lastReadActivity = max(lastReadActivity, latest)
                        unreadActivity = 0
                        Task { await refreshActivityCount() }
                    }, sync: { await syncAll(includeExport: true) }, syncing: syncingAllData,
-                   lastSync: healthSync.lastSync, healthMessage: healthSync.message,
+                   lastSync: healthSync.lastSync, groupPublishedAt: lastGroupPublicationDate, healthMessage: healthSync.message,
                    weightEnabled: healthSync.weightEnabled, shareStatus: automaticShareStatus,
                    dieselStatus: comparison.automaticWeightShareStatus)
                     .tabItem { Label("Me", systemImage: "person.crop.circle") }
@@ -154,6 +171,7 @@ struct OutworkExportApp: App {
                     .tag(Tab.insights)
                 #endif
             }
+            .modifier(OutwrkTint())
             .task {
                 #if OUTWRK_ADMIN
                 exporter.observe()
@@ -161,6 +179,7 @@ struct OutworkExportApp: App {
                 if OutworkGroupBoard.hasSavedMembership || wasAutoRefreshing || healthSync.weightEnabled { await syncAll() }
             }
             .task(id: groupToken) {
+                if groupToken == nil { lastGroupPublication = 0 }
                 #if !OUTWRK_ADMIN
                 if let groupToken { try? BoardCredential.shareForInsights(groupToken) }
                 #endif
@@ -182,10 +201,43 @@ struct OutworkExportApp: App {
         }
     }
 
+    private var lastGroupPublicationDate: Date? {
+        lastGroupPublication > 0 ? Date(timeIntervalSince1970: lastGroupPublication) : nil
+    }
+
+    private var workoutSelection: Binding<WorkoutBoardCategory> {
+        Binding(get: { WorkoutBoardCategory.allCases.first { $0.selectionKey == recordWorkoutKey } ?? .running },
+                set: { recordWorkoutKey = $0.selectionKey })
+    }
+
+    private func openGroupRecords() {
+        recordsScope = .group
+        selectedTab = .records
+    }
+
+    private func openWeeklyStandings() {
+        if groupToken != nil {
+            recordCategory = .calories
+            calorieStandingsRequest += 1
+        }
+        openGroupRecords()
+    }
+
+    private func personalRecords(scope: Binding<RecordsScope>? = nil) -> some View {
+        RunningRecordsView(cached: healthSync.cached, weightEnabled: healthSync.weightEnabled,
+                           syncMessage: healthSync.message, scopeSelection: scope,
+                           categorySelection: $recordCategory, workoutSelection: workoutSelection)
+    }
+
     private func recordsBoard(global: Bool) -> some View {
         OutworkGroupBoard(
-            globalRecords: global, token: $groupToken,
+            globalRecords: global, token: $groupToken, scopeSelection: $recordsScope,
+            categorySelection: $recordCategory, workoutSelection: workoutSelection,
+            published: {
+                if !global { lastGroupPublication = Date().timeIntervalSince1970 }
+            },
             calorieStandingsRequest: global ? 0 : calorieStandingsRequest,
+            consumeStandingsRequest: { calorieStandingsRequest = 0 },
             syncHealthData: { await syncAll(automaticallyShare: false) }, lastHealthSync: lastDataSync, healthSyncInProgress: syncingAllData,
             running: {
                 if let cached = healthSync.cached.running { return cached }
@@ -244,8 +296,7 @@ struct OutworkExportApp: App {
         let dates = challengeDates?.dates[game.rawValue]
         if game == .calories && dates == nil {
             Button {
-                calorieStandingsRequest += 1
-                selectedTab = .groupRecords
+                openWeeklyStandings()
             } label: {
                 challengeTile(game, dates: dates, stage: stage)
             }
@@ -351,6 +402,7 @@ struct OutworkExportApp: App {
                         if let score = healthSync.recentScore(from: start) { return score }
                         return try await exporter.challengeCalories(from: start, until: end)
                     }, isEnabled: { UserDefaults.standard.bool(forKey: key) })
+                if count > 0, !global { lastGroupPublication = Date().timeIntervalSince1970 }
                 status.append(count == 0 ? "\(label) has no eligible results to share." : "Shared \(count) results to \(label).")
             } catch {
                 status.append("\(label) could not finish sharing. \(error.localizedDescription)")
@@ -1566,7 +1618,7 @@ private enum ChallengeAPI {
     static func request<Result: Decodable>(_ route: String, body: Data? = nil) async throws -> Result {
         guard let token = try BoardCredential.load() else {
             throw NSError(domain: "OutwrkChallenge", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "Join a private group in Leaderboard first."])
+                          userInfo: [NSLocalizedDescriptionKey: "Join a private group in Records first."])
         }
         let url = URL(string: "https://cloudrouzan.com/api/outwork/" + route)!
         var request = URLRequest(url: url, timeoutInterval: 15)
@@ -2586,7 +2638,7 @@ private struct RoundRobinChallenge: View {
         do {
             guard let token = try BoardCredential.load() else {
                 board = nil
-                message = "Join a private group in Leaderboard to play Round-Robin."
+                message = "Join a private group in Records to play Round-Robin."
                 return
             }
             if let enrollment, let board {
@@ -2989,7 +3041,7 @@ private struct SisyphusChallenge: View {
         defer { syncing = false }
         do {
             guard let token = try BoardCredential.load() else {
-                status = "Join a private group in Leaderboard first."
+                status = "Join a private group in Records first."
                 return
             }
             let now = Date()
@@ -3073,68 +3125,66 @@ private struct CalorieChallenge: View {
     let openSharingSettings: () -> Void
     let sync: () async -> Void
 
-    private let yourColor = Color(red: 0.80, green: 1, blue: 0.12)
-    private let dieselColor = Color(red: 1, green: 0.66, blue: 0.35)
+    private let yourColor = OutwrkPalette.lime
+    private let dieselColor = OutwrkPalette.ember
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 18) {
-                    #if !OUTWRK_ADMIN
-                    OutwrkParticipationPrompt(token: groupToken, refreshID: refreshID,
-                                              join: openGroupRecords, sharing: openSharingSettings)
-                    #endif
-                    fightCard
-                    Toggle("Use Apple Health weight for comparisons", isOn: $healthSync.weightEnabled)
-                        .onChange(of: healthSync.weightEnabled) { _, enabled in
-                            if enabled { Task { await sync() } }
-                            else {
-                                autoShareWeightLoss = false
-                                model.clearWeight()
-                            }
+        ScrollView {
+            VStack(spacing: 18) {
+                #if !OUTWRK_ADMIN
+                OutwrkParticipationPrompt(token: groupToken, refreshID: refreshID,
+                                          join: openGroupRecords, sharing: openSharingSettings)
+                #endif
+                fightCard
+                Toggle("Use Apple Health weight for comparisons", isOn: $healthSync.weightEnabled)
+                    .onChange(of: healthSync.weightEnabled) { _, enabled in
+                        if enabled { Task { await sync() } }
+                        else {
+                            autoShareWeightLoss = false
+                            model.clearWeight()
                         }
-                    if healthSync.weightEnabled {
-                        Text("Pounds lost uses the first and last weigh-ins within the selected week. Diesel’s result appears after he shares it with your group.")
-                            .font(.footnote).foregroundStyle(.secondary)
                     }
-                    #if OUTWRK_ADMIN
-                    if healthSync.weightEnabled, model.localWeightLoss != nil {
-                        Button("Share this week’s pounds lost with my group") { confirmWeightShare = true }
-                    }
-                    #endif
-                    DatePicker("Week ending", selection: $model.endDate, in: ...Date(), displayedComponents: .date)
-                    if let message = healthSync.message {
-                        Text(message).font(.footnote).foregroundStyle(.secondary)
-                    }
-                    if let weightShareStatus { Text(weightShareStatus).font(.footnote) }
-                    if let note = model.note {
-                        Text(note).font(.footnote).foregroundStyle(.secondary)
-                    }
-                    Text("Your workout data stays on this iPhone.")
+                if healthSync.weightEnabled {
+                    Text("Pounds lost uses the first and last weigh-ins within the selected week. Diesel’s result appears after he shares it with your group.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                .padding()
-            }
-            .environment(\.timeZone, challengeCalendar.timeZone)
-            .navigationTitle("Me vs Diesel")
-            .confirmationDialog("Share this week’s pounds lost?", isPresented: $confirmWeightShare, titleVisibility: .visible) {
-                Button("Share with group") {
-                    Task {
-                        do {
-                            try await model.shareWeightLoss()
-                            weightShareStatus = "Weekly pounds lost shared with your group."
-                        } catch { weightShareStatus = error.localizedDescription }
-                    }
+                #if OUTWRK_ADMIN
+                if healthSync.weightEnabled, model.localWeightLoss != nil {
+                    Button("Share this week’s pounds lost with my group") { confirmWeightShare = true }
                 }
-            } message: {
-                Text("Your group will see the week ending date and pounds lost.")
+                #endif
+                DatePicker("Week ending", selection: $model.endDate, in: ...Date(), displayedComponents: .date)
+                if let message = healthSync.message {
+                    Text(message).font(.footnote).foregroundStyle(.secondary)
+                }
+                if let weightShareStatus { Text(weightShareStatus).font(.footnote) }
+                if let note = model.note {
+                    Text(note).font(.footnote).foregroundStyle(.secondary)
+                }
+                Text("Your workout data stays on this iPhone.")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
-            .onChange(of: model.endDate) { _, _ in
-                model.clear()
-                if healthSync.authorized {
-                    Task {
-                        await model.compare(using: exporter, requestAccess: false, includeWeight: healthSync.weightEnabled)
-                    }
+            .padding()
+        }
+        .environment(\.timeZone, challengeCalendar.timeZone)
+        .navigationTitle("Me vs Diesel")
+        .confirmationDialog("Share this week’s pounds lost?", isPresented: $confirmWeightShare, titleVisibility: .visible) {
+            Button("Share with group") {
+                Task {
+                    do {
+                        try await model.shareWeightLoss()
+                        weightShareStatus = "Weekly pounds lost shared with your group."
+                    } catch { weightShareStatus = error.localizedDescription }
+                }
+            }
+        } message: {
+            Text("Your group will see the week ending date and pounds lost.")
+        }
+        .onChange(of: model.endDate) { _, _ in
+            model.clear()
+            if healthSync.authorized {
+                Task {
+                    await model.compare(using: exporter, requestAccess: false, includeWeight: healthSync.weightEnabled)
                 }
             }
         }
@@ -3168,8 +3218,8 @@ private struct CalorieChallenge: View {
         }
         .frame(maxWidth: .infinity)
         .padding(20)
-        .foregroundStyle(.white)
-        .background(Color(red: 0.07, green: 0.09, blue: 0.12), in: RoundedRectangle(cornerRadius: 22))
+        .foregroundStyle(OutwrkPalette.warmWhite)
+        .background(OutwrkPalette.charcoal, in: RoundedRectangle(cornerRadius: 22))
     }
 
     private func comparisonLine(_ name: String, yours: String, diesel: String) -> some View {
@@ -3502,10 +3552,20 @@ private final class HealthSync: ObservableObject {
     init() {
         do {
             cached = try CachedHealthRecords.load()
+            lastSync = cached.lastHealthCheck
         } catch {
             cached = CachedHealthRecords()
             message = "Saved Apple Health results could not be opened."
         }
+    }
+
+    var currentWeekCalories: Double? {
+        var calendar = challengeCalendar
+        calendar.firstWeekday = 2
+        guard let start = calendar.dateInterval(of: .weekOfYear, for: Date())?.start else { return nil }
+        if let score = periodScores[start], score.count > score.missing { return score.total }
+        guard cached.weekCaloriesStart == start else { return nil }
+        return cached.weekCalories
     }
 
     func recentScore(from start: Date) -> WorkoutCalories? {
@@ -3621,13 +3681,22 @@ private final class HealthSync: ObservableObject {
                 next.recentWeightLoss = weight.mapValues { $0.filter { $0.start >= cutoff } }
             }
         } catch { problems.append("Weight-loss records could not be refreshed.") }
-        do { periodScores = try await periods }
-        catch {
+        do {
+            periodScores = try await periods
+            var calendar = challengeCalendar
+            calendar.firstWeekday = 2
+            if let start = calendar.dateInterval(of: .weekOfYear, for: Date())?.start {
+                next.weekCaloriesStart = start
+                next.weekCalories = periodScores[start].flatMap { $0.count > $0.missing ? $0.total : nil }
+            }
+        } catch {
             periodScores = [:]
             problems.append("Weekly and monthly totals could not be refreshed.")
         }
 
         guard !Task.isCancelled else { return }
+        let checkedAt = Date()
+        next.lastHealthCheck = checkedAt
         do {
             if !weightEnabled {
                 next.weightLoss = nil
@@ -3640,7 +3709,7 @@ private final class HealthSync: ObservableObject {
             cached = next
             problems.append("Updated records could not be saved on this iPhone.")
         }
-        lastSync = Date()
+        lastSync = checkedAt
         message = problems.isEmpty ? "Health data synced." : problems.joined(separator: " ")
     }
 }

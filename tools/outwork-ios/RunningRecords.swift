@@ -414,6 +414,9 @@ struct WorkoutRecordSet<Metric: Hashable, Record> {
 
 struct CachedHealthRecords: Codable {
     private static let filename = "health-records.json"
+    var lastHealthCheck: Date?
+    var weekCaloriesStart: Date?
+    var weekCalories: Double?
     var running: [RecordCategory: RunningRecord]?
     var calories: [CaloriePeriod: CalorieRecord]?
     var cycling: [CyclingMetric: CyclingRecord]?
@@ -513,6 +516,12 @@ struct RunningRecordsView: View {
     let syncMessage: String?
     var workoutLogOnly: WorkoutRecordActivity? = nil
     var evidenceRunningOnly: Bool? = nil
+    var scopeSelection: Binding<RecordsScope>? = nil
+    var categorySelection: Binding<RecordBoardCategory>? = nil
+    var workoutSelection: Binding<WorkoutBoardCategory>? = nil
+
+    private var currentCategory: RecordBoardCategory { categorySelection?.wrappedValue ?? category }
+    private var currentWorkout: WorkoutBoardCategory { workoutSelection?.wrappedValue ?? workoutCategory }
     @State private var manualStoreReady = false
     @State private var manualRecords: [String: ManualRunRecord] = [:]
     @State private var workoutEdits: [UUID: Double] = [:]
@@ -561,11 +570,13 @@ struct RunningRecordsView: View {
                 evidenceEntries(running: evidenceRunningOnly)
                 if let errorMessage { Text(errorMessage).foregroundStyle(.secondary) }
             } else {
+                if let scopeSelection { RecordScopePicker(selection: scopeSelection) }
                 personalRecords
             }
         }
         .navigationTitle(workoutLogOnly.map { $0.title + " Workout Log" } ??
                          evidenceRunningOnly.map { $0 ? "Running Evidence" : "Biking Evidence" } ??
+                         (scopeSelection == nil ? nil : "Records") ??
                          (period == .allTime ? "Personal All-Time Records" : "Personal Records"))
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $editingDistance) { distance in
@@ -599,7 +610,7 @@ struct RunningRecordsView: View {
                 evidenceRecords = next
             }
         }
-        .onChange(of: workoutCategory) { _, _ in workoutLogLimit = 25 }
+        .onChange(of: currentWorkout) { _, _ in workoutLogLimit = 25 }
         .onAppear(perform: restoreRecords)
     }
 
@@ -608,13 +619,13 @@ struct RunningRecordsView: View {
         Picker("Record period", selection: $period) {
             ForEach(PersonalRecordPeriod.allCases) { Text($0.rawValue).tag($0) }
         }
-        Section { RecordCategoryBar(options: RecordBoardCategory.allCases, selection: $category) }
-        switch category {
+        Section { RecordCategoryBar(options: RecordBoardCategory.allCases, selection: categorySelection ?? $category) }
+        switch currentCategory {
         case .workouts:
             Section {
-                RecordCategoryBar(options: WorkoutBoardCategory.allCases, selection: $workoutCategory)
+                RecordCategoryBar(options: WorkoutBoardCategory.allCases, selection: workoutSelection ?? $workoutCategory)
             }
-            switch workoutCategory {
+            switch currentWorkout {
             case .running:
                 Section("Running") {
                     environmentPicker("Running environment", selection: $runningEnvironment)
@@ -703,6 +714,16 @@ struct RunningRecordsView: View {
                 }
                 evidenceEntries(running: false)
             case .activity(let activity):
+                if activity == .stairmaster || activity == .indoorRowing {
+                    Section {
+                        NavigationLink {
+                            RunningRecordsView(cached: cached, weightEnabled: weightEnabled, syncMessage: syncMessage,
+                                               workoutLogOnly: activity)
+                        } label: {
+                            Label("My Workout Log", systemImage: "list.bullet.clipboard")
+                        }
+                    }
+                }
                 Section(activity.title) {
                     ForEach(activity.metrics) { metric in
                         let key = WorkoutPerformanceKey(activity: activity, metric: metric)
@@ -1327,6 +1348,7 @@ private struct LocalWorkoutAttachment: Codable {
     var evidence: WorkoutEvidence
     var secondPhoto: Data?
     var shared = false
+    var hasUnpublishedChanges: Bool?
 
 }
 
@@ -1393,6 +1415,8 @@ private struct WorkoutMetricEditor: View {
     @State private var working = false
     @State private var confirmShare = false
     @State private var message: String?
+    @State private var evidenceHasLocalChanges = false
+    @AppStorage("lastGroupPublication") private var lastGroupPublication: Double = 0
     @State private var attachmentReady = false
 
     private var date: Date { target.workout?.date ?? recordDate }
@@ -1437,22 +1461,17 @@ private struct WorkoutMetricEditor: View {
                 }
                 Section("Evidence") {
                     if let attachment {
-                        NavigationLink {
-                            WorkoutEvidencePreview(evidence: attachment.evidence)
-                                .navigationTitle("Workout Evidence")
-                        } label: {
-                            Label(attachment.evidence.type == "image/jpeg"
-                                  ? (attachment.secondPhoto == nil ? "View photo" : "View photo 1") : "View video",
-                                  systemImage: attachment.evidence.type == "image/jpeg" ? "photo" : "video")
+                        Label(attachment.shared
+                              ? (evidenceHasLocalChanges ? "Changes ready to share" : "Shared with group")
+                              : "Private on this iPhone",
+                              systemImage: attachment.shared && !evidenceHasLocalChanges ? "person.2.fill" : "lock")
+                            .font(.subheadline.weight(.semibold))
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 12) { attachmentPreviews(attachment) }
+                            VStack(alignment: .leading, spacing: 12) { attachmentPreviews(attachment) }
                         }
                         if attachment.evidence.type == "image/jpeg" {
-                            if let second = attachment.secondPhoto {
-                                NavigationLink {
-                                    WorkoutEvidencePreview(evidence: WorkoutEvidence(type: "image/jpeg", data: second))
-                                        .navigationTitle("Photo 2")
-                                } label: {
-                                    Label("View photo 2", systemImage: "photo")
-                                }
+                            if attachment.secondPhoto != nil {
                                 Button("Remove Second Photo", role: .destructive) { removeSecondPhoto() }
                                     .disabled(working)
                             }
@@ -1477,7 +1496,7 @@ private struct WorkoutMetricEditor: View {
                             Label(attachment == nil ? "Attach Photo or Video" : "Replace Attachment", systemImage: "paperclip")
                         }
                         .disabled(working || !attachmentReady || (target.record != nil && (amount == nil || duration == nil)))
-                        Text("Up to two photos or one short video. Attachments stay private until you share. The total limit is 4 MB.")
+                        Text("Up to two photos or one short video, 4 MB total.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     if working { ProgressView() }
@@ -1510,6 +1529,7 @@ private struct WorkoutMetricEditor: View {
                 }
                 do {
                     attachment = try RecordStorage.load(LocalWorkoutAttachment.self, from: target.filename)
+                    evidenceHasLocalChanges = attachment?.hasUnpublishedChanges == true
                     attachmentReady = true
                 } catch { self.error = "Saved evidence could not be opened." }
             }
@@ -1528,6 +1548,38 @@ private struct WorkoutMetricEditor: View {
             }
             .interactiveDismissDisabled(working)
         }
+    }
+
+    @ViewBuilder
+    private func attachmentPreviews(_ attachment: LocalWorkoutAttachment) -> some View {
+        attachmentPreview(attachment.evidence, label: attachment.evidence.type == "image/jpeg" ? "Photo 1" : "Video")
+        if let second = attachment.secondPhoto {
+            attachmentPreview(WorkoutEvidence(type: "image/jpeg", data: second), label: "Photo 2")
+        }
+    }
+
+    private func attachmentPreview(_ evidence: WorkoutEvidence, label: String) -> some View {
+        NavigationLink {
+            WorkoutEvidencePreview(evidence: evidence).navigationTitle(label)
+        } label: {
+            VStack(spacing: 5) {
+                Group {
+                    if evidence.type == "image/jpeg", let image = UIImage(data: evidence.data) {
+                        Image(uiImage: image).resizable().scaledToFill()
+                    } else {
+                        Image(systemName: "play.circle.fill").font(.title)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .frame(width: 72, height: 72)
+                .background(.quaternary, in: .rect(cornerRadius: 10))
+                .clipShape(.rect(cornerRadius: 10))
+                .accessibilityHidden(true)
+                Text(label).font(.caption)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("View " + label.lowercased())
     }
 
     private func attach(_ item: PhotosPickerItem) async {
@@ -1571,8 +1623,11 @@ private struct WorkoutMetricEditor: View {
     }
 
     private func saveSecondPhotoChange(_ entry: LocalWorkoutAttachment) throws {
+        var entry = entry
+        entry.hasUnpublishedChanges = entry.shared ? true : nil
         try RecordStorage.save(entry, to: target.filename)
         attachment = entry
+        evidenceHasLocalChanges = entry.shared
         error = nil
         message = entry.shared ? "Tap Update Shared Result to apply this change to the group." : nil
     }
@@ -1608,10 +1663,17 @@ private struct WorkoutMetricEditor: View {
                 try RecordStorage.save(entry, to: target.filename)
                 attachment = entry
                 _ = try await sendGroupRequest(path, token: token, method: "PUT", body: body)
+                entry.hasUnpublishedChanges = nil
+                try RecordStorage.save(entry, to: target.filename)
+                attachment = entry
+                evidenceHasLocalChanges = false
+                lastGroupPublication = Date().timeIntervalSince1970
                 message = "Shared with your group."
             } else if !share {
                 _ = try await sendGroupRequest(path, token: token, method: "DELETE")
                 entry.shared = false
+                entry.hasUnpublishedChanges = nil
+                evidenceHasLocalChanges = false
                 try RecordStorage.save(entry, to: target.filename)
                 attachment = entry
                 message = "Group access removed."
@@ -1623,6 +1685,11 @@ private struct WorkoutMetricEditor: View {
     private func save(_ value: Double?) {
         do {
             try onSave(value, date, duration ?? 0)
+            if var entry = attachment, entry.shared,
+               value != currentValue || (target.record.map { $0.date != date || $0.duration != (duration ?? 0) } ?? false) {
+                entry.hasUnpublishedChanges = true
+                try RecordStorage.save(entry, to: target.filename)
+            }
             dismiss()
         } catch {
             self.error = "The workout edit could not be saved."

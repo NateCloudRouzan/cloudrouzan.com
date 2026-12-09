@@ -122,6 +122,25 @@ struct PersonalGoal: Codable, Identifiable {
         }
     }
 
+    func progressLabel(_ value: Double?) -> String {
+        guard let value else { return "Target " + display(target) }
+        if achieved(value) {
+            return kind == .steps && Date() < endExclusive ? "On track · " + display(value) : "Target reached"
+        }
+        if kind.isTimedRun {
+            return display(max(1, (value - target).rounded(.up))) + " to improve"
+        }
+        return display(max(0, target - value)) + " to go"
+    }
+
+    func activeProgressLabel(_ value: Double?, now: Date = Date()) -> String {
+        let label = progressLabel(value)
+        guard start <= now, now < endExclusive, !achieved(value) else { return label }
+        let today = challengeCalendar.startOfDay(for: now)
+        let days = challengeCalendar.dateComponents([.day], from: today, to: endExclusive).day ?? 1
+        return label + " · " + (days == 1 ? "1 day left" : "\(days) days left")
+    }
+
     var explanation: String {
         switch kind {
         case .weight: "Change between the first and last Apple Health weigh-ins in the goal period. Two weigh-ins are required."
@@ -227,6 +246,10 @@ struct PersonalGoalsView: View {
             } else {
                 Text("Target " + goal.display(goal.target)).monospacedDigit()
             }
+            if now >= goal.start, now < goal.endExclusive, let current, !goal.achieved(current) {
+                Text(goal.activeProgressLabel(current, now: now))
+                    .font(.caption.weight(.semibold))
+            }
             Text(status).font(.caption).foregroundStyle(.secondary)
         }
         .padding(.vertical, 4)
@@ -272,6 +295,11 @@ private struct PersonalGoalEditor: View {
     @State private var input = ""
     @State private var saving = false
     @State private var error: String?
+    @State private var preset: Preset?
+
+    private enum Preset {
+        case steps, miles, record
+    }
 
     private var value: Double? {
         guard let parsed = try? Double(input, format: .number), parsed.isFinite, parsed > 0 else { return nil }
@@ -283,6 +311,11 @@ private struct PersonalGoalEditor: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Quick Start") {
+                    Button("Average 10K Steps", systemImage: "figure.walk") { apply(.steps) }
+                    Button("Run 10 Miles This Month", systemImage: "figure.run") { apply(.miles) }
+                    Button("Beat My 5K", systemImage: "stopwatch") { apply(.record) }
+                }
                 Section("Goal") {
                     Picker("Type", selection: $kind) {
                         ForEach(PersonalGoalKind.allCases) { Text($0.rawValue).tag($0) }
@@ -328,10 +361,39 @@ private struct PersonalGoalEditor: View {
                 }
             }
             .onAppear { resetTarget() }
-            .onChange(of: kind) { _, _ in resetTarget() }
+            .onChange(of: kind) { _, _ in
+                if preset != nil { preset = nil } else { resetTarget() }
+            }
             .onChange(of: start) { _, date in if end < date { end = date } }
             .interactiveDismissDisabled(saving)
         }
+    }
+
+    private func apply(_ choice: Preset) {
+        let now = challengeCalendar.startOfDay(for: Date())
+        let newKind: PersonalGoalKind
+        switch choice {
+        case .steps:
+            newKind = .steps
+            start = now
+            end = challengeCalendar.date(byAdding: .day, value: 29, to: now) ?? now
+        case .miles:
+            newKind = .distance
+            activity = .running
+            if let month = challengeCalendar.dateInterval(of: .month, for: now) {
+                start = month.start
+                end = challengeCalendar.date(byAdding: .day, value: -1, to: month.end) ?? now
+            }
+        case .record:
+            newKind = .runRecord
+            distance = .fiveK
+            start = now
+            let deadline = challengeCalendar.date(byAdding: .month, value: 3, to: now) ?? now
+            end = challengeCalendar.date(byAdding: .day, value: -1, to: deadline) ?? now
+        }
+        preset = newKind == kind ? nil : choice
+        kind = newKind
+        resetTarget()
     }
 
     private func resetTarget() {
