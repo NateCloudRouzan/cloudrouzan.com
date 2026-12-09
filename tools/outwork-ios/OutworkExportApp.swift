@@ -1270,9 +1270,6 @@ private final class WorkoutExporter: ObservableObject {
     }
 
     private func qualifiesAsIndoorRowing(_ workouts: [HKWorkout]) async throws -> Bool {
-        let metadataFlags = Set(workouts.compactMap { $0.metadata?[HKMetadataKeyIndoorWorkout] as? Bool })
-        if !metadataFlags.isEmpty { return metadataFlags == [true] }
-
         let configurations: Set<Bool> = Set(workouts.flatMap(\.workoutActivities).compactMap { activity in
             let configuration = activity.workoutConfiguration
             guard configuration.activityType == .rowing else { return nil }
@@ -1284,17 +1281,32 @@ private final class WorkoutExporter: ObservableObject {
         })
         if !configurations.isEmpty { return configurations == [true] }
 
-        // A stationary workout can have a location pin without a recorded GPS track.
+        let metadataFlags = Set(workouts.compactMap { $0.metadata?[HKMetadataKeyIndoorWorkout] as? Bool })
+        if !metadataFlags.isEmpty { return metadataFlags == [true] }
+
+        // A location pin or GPS jitter does not indicate that the row moved outdoors.
         let associations = workouts.map { HKQuery.predicateForObjects(from: $0) }
-        let predicate = NSCompoundPredicate(orPredicateWithSubpredicates: associations)
+        let predicate = associations.count == 1 ? associations[0] : NSCompoundPredicate(orPredicateWithSubpredicates: associations)
         let query = HKSampleQueryDescriptor(predicates: [.workoutRoute(predicate)], sortDescriptors: [])
         do {
             let routes = try await query.result(for: store)
-            return !routes.contains { $0.count > 1 }
+            for route in routes where route.count > 1 {
+                var anchor: CLLocation?
+                for try await point in HKWorkoutRouteQueryDescriptor(route).results(for: store) {
+                    try Task.checkCancellation()
+                    guard (0...35).contains(point.horizontalAccuracy),
+                          CLLocationCoordinate2DIsValid(point.coordinate) else { continue }
+                    if let anchor {
+                        if point.distance(from: anchor) >= 75 { return false }
+                    } else {
+                        anchor = point
+                    }
+                }
+            }
         } catch {
             try Task.checkCancellation()
-            return false
         }
+        return true
     }
 
     private func workoutEnvironment(for workouts: [HKWorkout]) -> WorkoutEnvironment {
