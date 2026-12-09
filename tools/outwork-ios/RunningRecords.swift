@@ -442,15 +442,78 @@ struct CachedHealthRecords: Codable {
     }
 }
 
+private enum EvidenceRecordMetric: Codable, Equatable {
+    case run(RecordCategory)
+    case bike(CyclingMetric)
+
+    var key: String {
+        switch self {
+        case .run(let record): record.rawValue
+        case .bike(let record): record.boardKey
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .run(let record): record.recordTitle
+        case .bike(let record): record.rawValue
+        }
+    }
+
+    var field: String {
+        switch self {
+        case .run(.farthest), .bike(.farthest): "Distance (meters)"
+        case .bike(.calories): "Active calories (kcal)"
+        case .bike(.heartRate): "Average heart rate (bpm)"
+        default: "Time (seconds)"
+        }
+    }
+
+    var needsDuration: Bool { self == .bike(.heartRate) }
+    var isRunning: Bool { if case .run = self { return true }; return false }
+
+    func display(_ value: Double) -> String {
+        switch self {
+        case .run(let record): record.display(RunningRecord(seconds: value, date: .distantPast, method: "", meters: value))
+        case .bike(let record): record.display(value)
+        }
+    }
+}
+
+private struct EvidenceRecordEntry: Codable, Identifiable {
+    static let filename = "running-cycling-evidence-records.json"
+    var id = UUID()
+    let metric: EvidenceRecordMetric
+    var date = Date()
+    var value: Double?
+    var duration: Double = 0
+    var originalDate: Date?
+
+    var run: RunningRecord? {
+        guard case .run(let record) = metric, let value else { return nil }
+        return RunningRecord(seconds: record == .farthest ? 0 : value, date: date,
+                             method: "Manual workout result", meters: record == .farthest ? value : nil)
+    }
+
+    var ride: CyclingRecord? {
+        guard case .bike = metric, let value else { return nil }
+        return CyclingRecord(value: value, date: date, duration: metric.needsDuration ? duration : nil)
+    }
+}
+
 struct RunningRecordsView: View {
     let cached: CachedHealthRecords
     let weightEnabled: Bool
     let syncMessage: String?
     var workoutLogOnly: WorkoutRecordActivity? = nil
+    var evidenceRunningOnly: Bool? = nil
     @State private var manualStoreReady = false
     @State private var manualRecords: [String: ManualRunRecord] = [:]
     @State private var workoutEdits: [UUID: Double] = [:]
     @State private var workoutEditsReady = false
+    @State private var evidenceRecords: [EvidenceRecordEntry] = []
+    @State private var editingEvidenceRecord: EvidenceRecordEntry?
+    @State private var evidenceRecordsReady = false
     @State private var editingWorkout: EditableWorkout?
     @State private var workoutLogLimit = 25
     @State private var editingDistance: RecordCategory?
@@ -469,7 +532,9 @@ struct RunningRecordsView: View {
         let health = best(in: cached.recentRunning?[runningEnvironment]?[distance], allTime: allTime, date: \.date)
         let manual = runningEnvironment == .all || runningEnvironment == .unspecified
             ? manualRecords[distance.title]?.record : nil
-        return [health, manual].compactMap { $0 }
+        let entered = runningEnvironment == .all || runningEnvironment == .unspecified
+            ? evidenceRecords.filter { $0.metric == .run(distance) }.compactMap(\.run) : []
+        return ([health, manual].compactMap { $0 } + entered)
             .filter { $0.date >= period.start(at: Date()) }
             .min(by: distance.ranksBefore)
     }
@@ -486,11 +551,15 @@ struct RunningRecordsView: View {
             if let workoutLogOnly {
                 workoutLog(for: workoutLogOnly)
                 if let errorMessage { Text(errorMessage).foregroundStyle(.secondary) }
+            } else if let evidenceRunningOnly {
+                evidenceEntries(running: evidenceRunningOnly)
+                if let errorMessage { Text(errorMessage).foregroundStyle(.secondary) }
             } else {
                 personalRecords
             }
         }
         .navigationTitle(workoutLogOnly.map { $0.title + " Workout Log" } ??
+                         evidenceRunningOnly.map { $0 ? "Running Evidence" : "Biking Evidence" } ??
                          (period == .allTime ? "Personal All-Time Records" : "Personal Records"))
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $editingDistance) { distance in
@@ -502,11 +571,26 @@ struct RunningRecordsView: View {
             }
         }
         .sheet(item: $editingWorkout) { workout in
-            WorkoutMetricEditor(workout: workout, currentValue: workoutEdits[workout.id]) { value in
+            WorkoutMetricEditor(target: .workout(workout), currentValue: workoutEdits[workout.id]) { value, _, _ in
                 var next = try EditableWorkout.loadEdits()
                 next[workout.id] = value
                 try EditableWorkout.saveEdits(next)
                 workoutEdits = next
+            }
+        }
+        .sheet(item: $editingEvidenceRecord) { entry in
+            WorkoutMetricEditor(target: .record(entry), currentValue: entry.value) { value, date, duration in
+                var next = try RecordStorage.load([EvidenceRecordEntry].self, from: EvidenceRecordEntry.filename) ?? []
+                next.removeAll { $0.id == entry.id }
+                if let value {
+                    var edited = entry
+                    edited.value = value
+                    edited.date = date
+                    edited.duration = duration
+                    next.append(edited)
+                }
+                try RecordStorage.save(next, to: EvidenceRecordEntry.filename)
+                evidenceRecords = next
             }
         }
         .onChange(of: workoutCategory) { _, _ in workoutLogLimit = 25 }
@@ -536,11 +620,21 @@ struct RunningRecordsView: View {
                             detail(
                                 title: distance.recordTitle, date: record?.date, result: result,
                                 source: record.map {
-                                    $0.method.hasSuffix(" · entered manually") ? (manual?.sourceName ?? "Manual entry") : "Apple Health"
+                                    if $0.method == "Manual workout result" { return "Manual entry" }
+                                    return $0.method.hasSuffix(" · entered manually") ? (manual?.sourceName ?? "Manual entry") : "Apple Health"
                                 },
                                 method: record?.method
                             ) {
-                                Section("Manual entry & evidence") {
+                                if let record {
+                                Section {
+                                    Button("Add or Edit Evidence") {
+                                        let value = distance == .farthest ? record.meters : record.seconds
+                                        editEvidence(.run(distance), value: value, date: record.date)
+                                    }
+                                    .disabled(!evidenceRecordsReady)
+                                }
+                            }
+                            Section("Manual entry & evidence") {
                                     if let manual, let image = UIImage(data: manual.evidence) {
                                         LabeledContent("Saved result", value: distance.display(manual.record))
                                         LabeledContent("Source", value: manual.sourceName)
@@ -565,6 +659,7 @@ struct RunningRecordsView: View {
                     }
                     .disabled(!manualStoreReady)
                 }
+                evidenceEntries(running: true)
             case .biking:
                 Section("Biking") {
                     environmentPicker("Biking environment", selection: $cyclingEnvironment)
@@ -572,11 +667,22 @@ struct RunningRecordsView: View {
                         let allTime = cyclingEnvironment == .all
                             ? cached.cycling?[metric]
                             : cached.cyclingByEnvironment?[cyclingEnvironment]?[metric]
-                        if let record = best(in: cached.recentCycling?[cyclingEnvironment]?[metric], allTime: allTime, date: \.date) {
+                        let health = best(in: cached.recentCycling?[cyclingEnvironment]?[metric], allTime: allTime, date: \.date)
+                        let entered = cyclingEnvironment == .all || cyclingEnvironment == .unspecified
+                            ? evidenceRecords.filter { $0.metric == .bike(metric) }.compactMap(\.ride) : []
+                        let manual = entered.filter { $0.date >= period.start(at: Date()) }
+                            .min { (-$0.value, $0.date) < (-$1.value, $1.date) }
+                        let useManual = manual.map { ($0.value, -$0.date.timeIntervalSince1970) >
+                            (health?.value ?? 0, -(health?.date ?? .distantFuture).timeIntervalSince1970) } ?? false
+                        if let record = useManual ? manual : health {
                             let result = metric.display(record.value)
                             NavigationLink {
                                 detail(title: metric.rawValue, date: record.date, result: result,
-                                       source: "Apple Health", method: metric.method) {
+                                       source: useManual ? "Manual entry" : "Apple Health", method: metric.method) {
+                                    Button("Add or Edit Evidence") {
+                                        editEvidence(.bike(metric), value: record.value, date: record.date, duration: record.duration ?? 0)
+                                    }
+                                    .disabled(!evidenceRecordsReady)
                                     if let duration = record.duration {
                                         LabeledContent("Workout duration", value: CyclingMetric.longest.display(duration))
                                     }
@@ -589,6 +695,7 @@ struct RunningRecordsView: View {
                         }
                     }
                 }
+                evidenceEntries(running: false)
             case .activity(let activity):
                 Section(activity.title) {
                     ForEach(activity.metrics) { metric in
@@ -724,7 +831,43 @@ struct RunningRecordsView: View {
         }
     }
 
+    private func editEvidence(_ metric: EvidenceRecordMetric, value: Double?, date: Date, duration: Double = 0) {
+        editingEvidenceRecord = evidenceRecords.first {
+            $0.metric == metric && ($0.originalDate == date || ($0.date == date && $0.value == value))
+        } ?? EvidenceRecordEntry(metric: metric, date: date, value: value, duration: duration, originalDate: date)
+    }
+
+    private func evidenceEntries(running: Bool) -> some View {
+        Section("My Evidence Entries") {
+            Menu("Add New Result") {
+                if running {
+                    ForEach(RecordCategory.allCases) { kind in
+                        Button(kind.recordTitle) { editingEvidenceRecord = EvidenceRecordEntry(metric: .run(kind)) }
+                    }
+                } else {
+                    ForEach(CyclingMetric.allCases) { kind in
+                        Button(kind.rawValue) { editingEvidenceRecord = EvidenceRecordEntry(metric: .bike(kind)) }
+                    }
+                }
+            }
+            .disabled(!evidenceRecordsReady)
+            ForEach(evidenceRecords.filter { $0.metric.isRunning == running }.sorted { $0.date > $1.date }) { entry in
+                Button {
+                    editingEvidenceRecord = entry
+                } label: {
+                    LabeledContent(entry.metric.title,
+                                   value: entry.value.map(entry.metric.display) ?? "Add result")
+                }
+                .disabled(!evidenceRecordsReady)
+            }
+        }
+    }
+
     private func restoreRecords() {
+        do {
+            evidenceRecords = try RecordStorage.load([EvidenceRecordEntry].self, from: EvidenceRecordEntry.filename) ?? []
+            evidenceRecordsReady = true
+        } catch { errorMessage = "Saved running and biking entries could not be opened." }
         do {
             workoutEdits = try EditableWorkout.loadEdits()
             workoutEditsReady = true
@@ -1160,13 +1303,10 @@ private struct LocalWorkoutAttachment: Codable {
     let evidence: WorkoutEvidence
     var shared = false
 
-    static func filename(_ workout: EditableWorkout) -> String {
-        "workout-evidence-" + workout.id.uuidString + ".json"
-    }
 }
 
 private struct WorkoutEvidenceSubmission: Encodable {
-    let activity: WorkoutRecordActivity
+    let activity: String
     let achieved: String
     let amount: Double
     let duration: Double
@@ -1174,13 +1314,52 @@ private struct WorkoutEvidenceSubmission: Encodable {
     let data: Data
 }
 
+private enum WorkoutEvidenceTarget {
+    case workout(EditableWorkout)
+    case record(EvidenceRecordEntry)
+
+    var workout: EditableWorkout? { if case .workout(let workout) = self { return workout }; return nil }
+    var record: EvidenceRecordEntry? { if case .record(let record) = self { return record }; return nil }
+    var filename: String {
+        let id: UUID
+        switch self {
+        case .workout(let workout): id = workout.id
+        case .record(let record): id = record.id
+        }
+        return "workout-evidence-" + id.uuidString + ".json"
+    }
+
+    var title: String {
+        switch self {
+        case .workout(let workout): workout.activity.title
+        case .record(let record): record.metric.title
+        }
+    }
+
+    var field: String {
+        switch self {
+        case .workout(let workout): workout.field
+        case .record(let record): record.metric.field
+        }
+    }
+
+    var key: String {
+        switch self {
+        case .workout(let workout): workout.activity.rawValue
+        case .record(let record): record.metric.key
+        }
+    }
+}
+
 private struct WorkoutMetricEditor: View {
-    let workout: EditableWorkout
+    let target: WorkoutEvidenceTarget
     let currentValue: Double?
-    let onSave: (Double?) throws -> Void
+    let onSave: (Double?, Date, Double) throws -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var input = ""
+    @State private var recordDate = Date()
+    @State private var durationInput = ""
     @State private var error: String?
     @State private var attachment: LocalWorkoutAttachment?
     @State private var picker: PhotosPickerItem?
@@ -1189,9 +1368,19 @@ private struct WorkoutMetricEditor: View {
     @State private var message: String?
     @State private var attachmentReady = false
 
+    private var date: Date { target.workout?.date ?? recordDate }
+
+    private var duration: Double? {
+        if let workout = target.workout { return workout.duration }
+        guard target.record?.metric.needsDuration == true else { return 0 }
+        guard let minutes = try? Double(durationInput, format: .number), minutes.isFinite,
+              minutes >= 30, minutes <= 10080 else { return nil }
+        return minutes * 60
+    }
+
     private var amount: Double? {
         guard let value = try? Double(input, format: .number), value.isFinite, value >= 0.01, value <= 1_700_000,
-              workout.activity != .stairmaster || value.rounded() == value else { return nil }
+              target.workout?.activity != .stairmaster || value.rounded() == value else { return nil }
         return value
     }
 
@@ -1199,18 +1388,25 @@ private struct WorkoutMetricEditor: View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent("Workout", value: workout.date.formatted(date: .abbreviated, time: .shortened))
-                    LabeledContent("Duration", value: WorkoutRecordMetric.duration.display(workout.duration))
-                    if let measured = workout.measuredValue {
-                        LabeledContent("Apple Health", value: measured.formatted() + (workout.activity == .stairmaster ? " floors" : " m"))
+                    if let workout = target.workout {
+                        LabeledContent("Workout", value: workout.date.formatted(date: .abbreviated, time: .shortened))
+                        LabeledContent("Duration", value: WorkoutRecordMetric.duration.display(workout.duration))
+                        if let measured = workout.measuredValue {
+                            LabeledContent("Apple Health", value: measured.formatted() + (workout.activity == .stairmaster ? " floors" : " m"))
+                        }
+                    } else {
+                        DatePicker("Result Date", selection: $recordDate, in: ...Date(), displayedComponents: .date)
+                        if target.record?.metric.needsDuration == true {
+                            TextField("Workout minutes (30 minimum)", text: $durationInput).keyboardType(.decimalPad)
+                        }
                     }
-                    TextField(workout.field, text: $input)
-                        .keyboardType(workout.activity == .stairmaster ? .numberPad : .decimalPad)
-                        .accessibilityLabel(workout.field)
+                    TextField(target.field, text: $input)
+                        .keyboardType(target.workout?.activity == .stairmaster ? .numberPad : .decimalPad)
+                        .accessibilityLabel(target.field)
                 } header: {
-                    Text(workout.field)
+                    Text(target.field)
                 } footer: {
-                    Text("Your entry updates personal records for this workout.")
+                    Text("Your entry updates your personal records.")
                 }
                 Section("Evidence") {
                     if let attachment {
@@ -1229,25 +1425,28 @@ private struct WorkoutMetricEditor: View {
                                 .disabled(working)
                         }
                         Button(attachment.shared ? "Update Shared Result" : "Share Evidence with Group") { confirmShare = true }
-                            .disabled(working || amount == nil)
+                            .disabled(working || amount == nil || duration == nil)
                     }
                     if attachment?.shared != true {
                         PhotosPicker(selection: $picker, matching: .any(of: [.images, .videos])) {
                             Label(attachment == nil ? "Attach Photo or Video" : "Replace Attachment", systemImage: "paperclip")
                         }
-                        .disabled(working || !attachmentReady)
+                        .disabled(working || !attachmentReady || (target.record != nil && (amount == nil || duration == nil)))
                         Text("Photos and short clips up to 4 MB stay private until you share.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     if working { ProgressView() }
                     if let message { Text(message).foregroundStyle(.secondary) }
                 }
-                if currentValue != nil {
+                if currentValue != nil, target.workout != nil {
                     Button("Remove manual value", role: .destructive) { save(nil) }
+                }
+                if target.record != nil, attachment == nil, currentValue != nil {
+                    Button("Delete Saved Result", role: .destructive) { save(nil) }
                 }
                 if let error { Text(error).foregroundStyle(.red) }
             }
-            .navigationTitle(workout.activity.title)
+            .navigationTitle(target.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1255,13 +1454,17 @@ private struct WorkoutMetricEditor: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { if let amount { save(amount) } }
-                        .disabled(amount == nil || working)
+                        .disabled(amount == nil || duration == nil || working)
                 }
             }
             .task {
-                input = (currentValue ?? workout.measuredValue)?.formatted(.number.grouping(.never)) ?? ""
+                input = (currentValue ?? target.workout?.measuredValue)?.formatted(.number.grouping(.never)) ?? ""
+                if let record = target.record {
+                    recordDate = record.date
+                    durationInput = record.duration > 0 ? (record.duration / 60).formatted(.number.grouping(.never)) : ""
+                }
                 do {
-                    attachment = try RecordStorage.load(LocalWorkoutAttachment.self, from: LocalWorkoutAttachment.filename(workout))
+                    attachment = try RecordStorage.load(LocalWorkoutAttachment.self, from: target.filename)
                     attachmentReady = true
                 } catch { self.error = "Saved evidence could not be opened." }
             }
@@ -1283,7 +1486,8 @@ private struct WorkoutMetricEditor: View {
         defer { working = false; picker = nil }
         do {
             let entry = LocalWorkoutAttachment(id: UUID(), evidence: try await WorkoutEvidence.pick(item))
-            try RecordStorage.save(entry, to: LocalWorkoutAttachment.filename(workout))
+            if target.record != nil, let amount, let duration { try onSave(amount, date, duration) }
+            try RecordStorage.save(entry, to: target.filename)
             attachment = entry
             error = nil
         } catch { self.error = "Choose a photo or an MP4 or QuickTime clip under 4 MB." }
@@ -1291,7 +1495,7 @@ private struct WorkoutMetricEditor: View {
 
     private func removeAttachment() {
         do {
-            try FileManager.default.removeItem(at: URL.applicationSupportDirectory.appending(path: LocalWorkoutAttachment.filename(workout)))
+            try FileManager.default.removeItem(at: URL.applicationSupportDirectory.appending(path: target.filename))
             attachment = nil
             message = nil
             error = nil
@@ -1308,23 +1512,23 @@ private struct WorkoutMetricEditor: View {
                 return
             }
             let path = "workout-evidence/" + entry.id.uuidString.lowercased()
-            if share, let amount {
-                try onSave(amount)
-                let result = WorkoutEvidenceSubmission(activity: workout.activity,
-                    achieved: BoardRecordSharing.boardDate(workout.date), amount: amount, duration: workout.duration,
+            if share, let amount, let duration {
+                try onSave(amount, date, duration)
+                let result = WorkoutEvidenceSubmission(activity: target.key,
+                    achieved: BoardRecordSharing.boardDate(date), amount: amount, duration: duration,
                     type: entry.evidence.type, data: entry.evidence.data)
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = .withoutEscapingSlashes
                 let body = try encoder.encode(result)
                 entry.shared = true
-                try RecordStorage.save(entry, to: LocalWorkoutAttachment.filename(workout))
+                try RecordStorage.save(entry, to: target.filename)
                 attachment = entry
                 _ = try await sendGroupRequest(path, token: token, method: "PUT", body: body)
                 message = "Shared with your group."
             } else if !share {
                 _ = try await sendGroupRequest(path, token: token, method: "DELETE")
                 entry.shared = false
-                try RecordStorage.save(entry, to: LocalWorkoutAttachment.filename(workout))
+                try RecordStorage.save(entry, to: target.filename)
                 attachment = entry
                 message = "Group access removed."
             }
@@ -1334,7 +1538,7 @@ private struct WorkoutMetricEditor: View {
 
     private func save(_ value: Double?) {
         do {
-            try onSave(value)
+            try onSave(value, date, duration ?? 0)
             dismiss()
         } catch {
             self.error = "The workout edit could not be saved."
