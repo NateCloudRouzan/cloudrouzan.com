@@ -11,6 +11,14 @@ enum OutwrkPalette {
     static func background(_ scheme: ColorScheme) -> Color { scheme == .dark ? charcoal : warmWhite }
 }
 
+struct OutwrkTint: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        content.tint(OutwrkPalette.accent(scheme))
+    }
+}
+
 enum RecordsScope: String, CaseIterable, Identifiable {
     case personal = "Personal", group = "Group", everyone = "Everyone"
     var id: Self { self }

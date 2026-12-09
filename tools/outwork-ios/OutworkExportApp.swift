@@ -16,7 +16,6 @@ struct OutworkExportApp: App {
     @AppStorage("records.category") private var recordCategory = RecordBoardCategory.workouts
     @AppStorage("records.workout") private var recordWorkoutKey = "running"
     @State private var showingPersonalGoals = false
-    @Environment(\.colorScheme) private var colorScheme
     @State private var calorieStandingsRequest = 0
     @State private var groupToken = try? BoardCredential.load()
     @State private var challengeDates: ChallengeAPI.Schedule?
@@ -77,7 +76,7 @@ struct OutworkExportApp: App {
                                 showingPersonalGoals = true
                             } label: {
                                 HStack(spacing: 12) {
-                                    Image(systemName: "scope").font(.title2).foregroundStyle(OutwrkPalette.accent(colorScheme))
+                                    Image(systemName: "scope").font(.title2).foregroundStyle(.tint)
                                     Text("Personal Goals").font(.headline)
                                     Spacer()
                                     Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
@@ -172,7 +171,7 @@ struct OutworkExportApp: App {
                     .tag(Tab.insights)
                 #endif
             }
-            .tint(OutwrkPalette.accent(colorScheme))
+            .modifier(OutwrkTint())
             .task {
                 #if OUTWRK_ADMIN
                 exporter.observe()
