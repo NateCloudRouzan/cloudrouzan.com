@@ -7,7 +7,17 @@ import "./wine-advent.css";
 const players = ["Nate", "Hallie"] as const;
 type Player = typeof players[number];
 type Guess = { major: string; minor: string[] };
-type Review = { rating: number; note: string };
+const wineTypes = ["Red", "Rosé", "White", "Sparkling"] as const;
+type WineType = typeof wineTypes[number];
+
+function catalogWineType(day: number): WineType | undefined {
+  if (day === 14 || day === 19) return "Sparkling";
+  if (day === 6 || day === 9) return "Rosé";
+  if (day === -6 || [1, 3, 5, 11, 15, 17, 21, 23].includes(day)) return "White";
+  if (calendarWineNames[day] || pantryWines[day]) return "Red";
+}
+
+type Review = { rating: number; note: string; wineType?: WineType };
 type Reveal = { wine: string; major: string; minor: string; bottle: string };
 type Matches = { major: boolean; minor: boolean[] };
 type Round = {
@@ -62,6 +72,7 @@ export default function WineAdvent() {
   const [rounds, setRounds] = useState(loadRounds);
   const [day, setDay] = useState(() => days.find(number => !rounds[number]?.matches) ?? 1);
   const [storageError, setStorageError] = useState(false);
+  const [rankingType, setRankingType] = useState<WineType | "Overall">("Overall");
   const round = rounds[day] ?? emptyRound;
   const knownWineName = round.reveal?.wine ?? pantryWines[day]?.name ?? calendarWineNames[day];
   useEffect(() => {
@@ -109,8 +120,9 @@ export default function WineAdvent() {
     const review = reviewForRound(entry);
     if (!wine || !review) return [];
     const bottle = entry.reveal?.bottle ?? (pantryWine ? pantryBottle(pantryWine.product) : "");
-    return [{ day: number, wine, bottle, rating: review.rating, note: review.note }];
+    return [{ day: number, wine, bottle, rating: review.rating, note: review.note, wineType: catalogWineType(number) ?? review.wineType }];
   }).sort((a, b) => b.rating - a.rating || a.day - b.day);
+  const visibleRankings = rankingType === "Overall" ? rankings : rankings.filter(entry => entry.wineType === rankingType);
 
   return (
     <main className="wa">
@@ -177,7 +189,7 @@ export default function WineAdvent() {
             <p className="wa-kicker">{isExtra ? extraLabel(day) : `Door ${String(day).padStart(2, "0")}`}</p>
             <h2 id="wa-door">{reviewOnly ? knownWineName ?? "Review together" : round.reveal?.wine ?? "The blind pour"}</h2>
             {reviewOnly ? (
-              <ReviewForm key={day} review={reviewForRound(round)}
+              <ReviewForm key={day} review={reviewForRound(round)} chooseWineType={!catalogWineType(day)}
                 wineName={knownWineName ? undefined : round.reviewWineName ?? ""}
                 save={(sharedReview, wineName) => saveRound(day, knownWineName ? { sharedReview } : { sharedReview, reviewWineName: wineName })} />
             ) : (
@@ -188,14 +200,22 @@ export default function WineAdvent() {
         <section className="wa-panel wa-rankings" id="wine-rankings">
           <h2>Bottle power rankings</h2>
           <p className="wa-muted">Sorted by your shared rating. Wines enter the ranking after their first review.</p>
-          {rankings.length ? <ol>{rankings.map(entry => (
+          <div className="wa-ranking-filters" role="group" aria-label="Filter bottle rankings by wine type">
+            {(["Overall", ...wineTypes] as const).map(type => (
+              <button key={type} type="button" aria-pressed={rankingType === type}
+                onClick={() => setRankingType(type)}>{type}</button>
+            ))}
+          </div>
+          {visibleRankings.length ? <ol>{visibleRankings.map(entry => (
             <li key={entry.day}>
               <button type="button" onClick={() => openRound(entry.day)}>{entry.wine}</button>
               <strong>{entry.rating.toFixed(1)} / 10</strong>
               <BottleLink wine={entry.wine} bottle={entry.bottle} isExtra={entry.day < 0 || entry.day > lastCalendarDay} />
               {entry.note && <p className="wa-review-note">{entry.note}</p>}
             </li>
-          ))}</ol> : <p>Save a review to put your first wine on the board.</p>}
+          ))}</ol> : <p>{rankingType === "Overall"
+            ? "Save a review to put your first wine on the board."
+            : `No ${rankingType.toLowerCase()} wines reviewed yet.`}</p>}
         </section>
         <p className="wa-footer">Play together on the same device. Guesses, scores, and reviews are saved in this browser.</p>
       </div>
@@ -294,7 +314,7 @@ function RoundContent({ round, day, update }: { round: Round; day: number; updat
         {round.matches && <span className="wa-saved" role="status">Scored</span>}
       </form>
       <h3>Review together</h3>
-      <ReviewForm review={reviewForRound(round)} save={sharedReview => update({ sharedReview })} />
+      <ReviewForm review={reviewForRound(round)} chooseWineType={!catalogWineType(day)} save={sharedReview => update({ sharedReview })} />
       <form className="wa-bottle" onSubmit={event => {
         event.preventDefault();
         const input = event.currentTarget.elements.namedItem("bottle") as HTMLInputElement;
@@ -416,9 +436,9 @@ function BottleLink({ wine, bottle, isExtra }: { wine: string; bottle: string; i
   return <a href={direct ? bottle : search} target="_blank" rel="noreferrer">{direct ? "View full bottle" : searchLabel}</a>;
 }
 
-function ReviewForm({ review, wineName, save }: { review?: Review; wineName?: string; save: (review: Review, wineName: string) => number | undefined }) {
-  const [draft, setDraft] = useState<{ rating: string; note: string; wine: string }>();
-  const fields = draft ?? { rating: review?.rating.toFixed(1) ?? "", note: review?.note ?? "", wine: wineName ?? "" };
+function ReviewForm({ review, wineName, chooseWineType, save }: { review?: Review; wineName?: string; chooseWineType: boolean; save: (review: Review, wineName: string) => number | undefined }) {
+  const [draft, setDraft] = useState<{ rating: string; note: string; wine: string; wineType: string }>();
+  const fields = draft ?? { rating: review?.rating.toFixed(1) ?? "", note: review?.note ?? "", wine: wineName ?? "", wineType: review?.wineType ?? "" };
   return <form onSubmit={event => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -426,12 +446,19 @@ function ReviewForm({ review, wineName, save }: { review?: Review; wineName?: st
     if (rating < 1 || rating > 10 || !Number.isInteger(rating * 10)) return;
     const wine = field(data, "wine");
     if (wineName !== undefined && !wine) return;
-    if (save({ rating, note: field(data, "note") }, wine) !== undefined) setDraft(undefined);
+    const wineType = wineTypes.find(type => type === field(data, "wineType"));
+    if (save({ rating, note: field(data, "note"), wineType }, wine) !== undefined) setDraft(undefined);
   }}>
     <fieldset>
       <legend>Nate &amp; Hallie</legend>
       {wineName !== undefined && <label>Wine name and vintage
         <input name="wine" required maxLength={140} value={fields.wine} onChange={event => setDraft({ ...fields, wine: event.currentTarget.value })} />
+      </label>}
+      {chooseWineType && <label>Wine type (optional)
+        <select name="wineType" value={fields.wineType} onChange={event => setDraft({ ...fields, wineType: event.currentTarget.value })}>
+          <option value="">Unclassified</option>
+          {wineTypes.map(type => <option key={type}>{type}</option>)}
+        </select>
       </label>}
       <label>Rating (1.0–10.0)<input type="number" name="rating" min="1" max="10" step="0.1" required value={fields.rating} onChange={event => setDraft({ ...fields, rating: event.currentTarget.value })} /></label>
       <label>Tasting note (optional)<textarea name="note" rows={3} maxLength={2100} value={fields.note} onChange={event => setDraft({ ...fields, note: event.currentTarget.value })} /></label>
