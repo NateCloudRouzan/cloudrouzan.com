@@ -1,3 +1,4 @@
+import CryptoKit
 import ImageIO
 import PhotosUI
 import Security
@@ -197,6 +198,10 @@ struct OutworkGroupBoard: View {
     @Binding var scopeSelection: RecordsScope
     @Binding var categorySelection: RecordBoardCategory
     @Binding var workoutSelection: WorkoutBoardCategory
+    let activeGroupName: String
+    let memberships: [OutwrkMembership]
+    let selectGroup: (OutwrkMembership) -> Void
+    let manageGroups: () -> Void
     let published: () -> Void
     let calorieStandingsRequest: Int
     let consumeStandingsRequest: () -> Void
@@ -236,7 +241,6 @@ struct OutworkGroupBoard: View {
     @State private var confirmShare = false
     @State private var confirmBulkShare = false
     @State private var sharingAll = false
-    @State private var confirmLeave = false
     @State private var message: String?
     @State private var requestID = UUID()
 
@@ -333,12 +337,18 @@ struct OutworkGroupBoard: View {
             }
             .navigationTitle("Records")
             .toolbar {
+                if !globalRecords {
+                    ToolbarItem(placement: .topBarLeading) {
+                        GroupSwitcher(memberships: memberships, activeToken: token, select: selectGroup, manage: manageGroups)
+                            .disabled(submitting || healthSyncInProgress)
+                    }
+                }
                 if token != nil {
                     ToolbarItem(placement: .primaryAction) {
                         Menu("Sharing and Membership", systemImage: "ellipsis.circle") {
                             Button(bulkShareTitle) { confirmBulkShare = true }
                                 .disabled(healthSyncInProgress)
-                            Button("Leave group", role: .destructive) { confirmLeave = true }
+                            Button("Manage Groups", action: manageGroups)
                         }
                         .disabled(submitting)
                     }
@@ -371,22 +381,20 @@ struct OutworkGroupBoard: View {
             .onChange(of: selectedMetric) { _, expanded in
                 if expanded != nil { Task { await refresh() } }
             }
-            .confirmationDialog(globalRecords ? "Share this result with all Outwrk users?" : "Share this result with your group?", isPresented: $confirmShare, titleVisibility: .visible) {
-                Button("Share result") { Task { await share() } }
+            .confirmationDialog(globalRecords ? "Share this result with all Outwrk users?" : "Share this result with \(activeGroupName)?", isPresented: $confirmShare, titleVisibility: .visible) {
+                Button(globalRecords ? "Share Result" : "Share with " + activeGroupName) { Task { await share() } }
             } message: {
                 Text(globalRecords
                      ? "All signed-in Outwrk users can see your display name, result, date, and source."
                      : "Group members can see your display name, result, date, and source.")
             }
-            .confirmationDialog(globalRecords ? "Share all eligible records with all users?" : "Share all eligible results with your group?",
+            .confirmationDialog(globalRecords ? "Share all eligible records with all users?" : "Share all eligible results with \(activeGroupName)?",
                                 isPresented: $confirmBulkShare, titleVisibility: .visible) {
-                Button("Share All Results") { Task { await shareAll() } }
+                Button(globalRecords ? "Share All Results" : "Share with " + activeGroupName) { Task { await shareAll() } }
             } message: {
                 Text("Shares up to 25 dates per category, including qualifying pounds-lost records if enabled. Individual weigh-ins and evidence photos stay on your iPhone.")
             }
-            .confirmationDialog("Remove your membership and shared scores?", isPresented: $confirmLeave, titleVisibility: .visible) {
-                Button("Leave group", role: .destructive) { Task { await leave() } }
-            }
+
         }
     }
 
@@ -537,13 +545,7 @@ struct OutworkGroupBoard: View {
         defer { submitting = false }
         message = nil
         do {
-            let payload = JoinGroup(name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                                    code: code.trimmingCharacters(in: .whitespacesAndNewlines))
-            let data = try await send("join", method: "POST", body: JSONEncoder().encode(payload))
-            let joined = try JSONDecoder().decode(JoinedGroup.self, from: data)
-            try BoardCredential.save(joined.token)
-            try? BoardCredential.saveInvite(payload.code.lowercased())
-            token = joined.token
+            token = try await BoardCredential.join(name: name, code: code).token
             code = ""
             async let sync: Void = syncHealthData()
             await refresh()
@@ -575,15 +577,21 @@ struct OutworkGroupBoard: View {
 
     @MainActor
     private func share() async {
-        guard !submitting, let selected = selectedMetric else { return }
+        guard !submitting, let selected = selectedMetric, let membership = token else { return }
+        if globalRecords, membership != (try? BoardCredential.primaryToken()) {
+            message = "Switch to your first group to publish on the Everyone leaderboard."
+            return
+        }
         let scope = globalRecords ? "all-users" : nil
         submitting = true
         defer { submitting = false }
         message = nil
         do {
             let score = try await score(for: selected)
-            _ = try await send("scores", method: "PUT", body: JSONEncoder().encode(ScorePayload(scores: [score], scope: scope, history: nil)))
-            published()
+            guard membership == (try? BoardCredential.load()), !Task.isCancelled else { return }
+            _ = try await sendGroupRequest("scores", token: membership, method: "PUT",
+                                           body: JSONEncoder().encode(ScorePayload(scores: [score], scope: scope, history: nil)))
+            if membership == (try? BoardCredential.load()) { published() }
             await refresh()
         } catch { message = error.localizedDescription }
     }
@@ -591,6 +599,10 @@ struct OutworkGroupBoard: View {
     @MainActor
     private func shareAll() async {
         guard !submitting, let token else { return }
+        if globalRecords, token != (try? BoardCredential.primaryToken()) {
+            message = "Switch to your first group to publish on the Everyone leaderboard."
+            return
+        }
         guard !healthSyncInProgress else {
             message = "Health data is syncing. Try again when it finishes."
             return
@@ -606,26 +618,11 @@ struct OutworkGroupBoard: View {
         do {
             let count = try await BoardRecordSharing.publish(token: token, global: globalRecords,
                 saved: history(), weight: weightLoss(), periodCalories: periodCalories)
-            if count > 0 { published() }
+            if count > 0, token == (try? BoardCredential.load()) { published() }
             await refresh()
             if message == nil {
                 message = count == 0 ? "No eligible results to share. Use Sync All Data in Me to refresh your records." : "Shared \(count) results."
             }
-        } catch { message = error.localizedDescription }
-    }
-
-    @MainActor
-    private func leave() async {
-        submitting = true
-        defer { submitting = false }
-        do {
-            _ = try await send("membership", method: "DELETE")
-            try BoardCredential.remove()
-            token = nil
-            requestID = UUID()
-            board = nil
-            loading = false
-            message = nil
         } catch { message = error.localizedDescription }
     }
 
@@ -807,6 +804,9 @@ struct OutwrkMeView<Records: View>: View {
     let token: String?
     let records: () -> Records
     let openGroupRecords: () -> Void
+    let manageGroups: () -> Void
+    let activeGroupName: String
+    let primaryMembership: Bool
     let unreadActivity: Int
     let activityRead: (Int) -> Void
     let sync: () async -> Void
@@ -898,6 +898,12 @@ struct OutwrkMeView<Records: View>: View {
                     }
                     .font(.footnote)
                 }
+                Section {
+                    Button(action: manageGroups) {
+                        LabeledContent("Groups", value: token == nil ? "Join a Group" : activeGroupName)
+                    }
+                    .disabled(syncing)
+                }
                 NavigationLink("Personal Records", destination: records)
                 if token != nil {
                     NavigationLink {
@@ -963,13 +969,15 @@ struct OutwrkMeView<Records: View>: View {
             Text("Shares Diesel’s seven-day pounds lost with your private group when Apple Health weight is enabled.")
                 .font(.footnote).foregroundStyle(.secondary)
             if autoDiesel, let dieselStatus { Text(dieselStatus).font(.footnote) }
-            Toggle("Group Records", isOn: $autoGroup)
+            Toggle("Share with " + activeGroupName, isOn: $autoGroup)
             Text("Shares eligible records and weekly and monthly calorie totals with your group.")
                 .font(.footnote).foregroundStyle(.secondary)
             Toggle("All-Time Leaderboard", isOn: Binding(get: { autoAppWide }, set: { enabled in
                 if enabled { pendingAppWide = true } else { autoAppWide = false }
             }))
-            Text("Shares eligible all-time records with signed-in Outwrk users.")
+            .disabled(!primaryMembership)
+            Text(primaryMembership ? "Shares eligible all-time records with signed-in Outwrk users."
+                                   : "Switch to your first group to publish on the Everyone leaderboard.")
                 .font(.footnote).foregroundStyle(.secondary)
             if let shareStatus { Text(shareStatus).font(.footnote) }
         }
@@ -980,7 +988,7 @@ struct OutwrkMeView<Records: View>: View {
             if let saved = inviteCode {
                 LabeledContent("Invite code", value: saved)
                     .textSelection(.enabled)
-                ShareLink("Share invite", item: "Join my private group in Outwrk. Enter invite code \(saved) under Group Records.")
+                ShareLink("Share invite", item: "Join my private group in Outwrk. Enter invite code \(saved) in Me → Groups.")
                 Button("Update saved invite code") {
                     inviteCode = nil
                 }
@@ -1399,7 +1407,11 @@ private struct OutwrkGroupInsights: View {
 #endif
 
 private struct JoinGroup: Encodable { let name: String; let code: String }
-private struct JoinedGroup: Decodable { let token: String }
+private struct JoinedGroup: Decodable {
+    let token: String
+    let group: String
+    let groupId: String?
+}
 private struct BoardFailure: Decodable { let error: String }
 private struct ScorePayload: Encodable {
     let scores: [BoardScore]
@@ -1448,6 +1460,13 @@ private enum BoardError: LocalizedError {
     }
 }
 
+struct OutwrkMembership: Codable, Identifiable {
+    var id: String
+    let token: String
+    var group: String
+    var inviteCode: String?
+}
+
 enum BoardCredential {
     private static let key: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
@@ -1459,18 +1478,172 @@ enum BoardCredential {
         key.merging([kSecAttrAccount as String: "invite-code"]) { _, new in new }
     }
 
-    // Matches the shared entitlement in both Outwrk targets on the release team.
+    private static var membershipsKey: [String: Any] {
+        key.merging([kSecAttrAccount as String: "memberships-v1"]) { _, new in new }
+    }
+
     private static let insightsKey = key.merging([
         kSecAttrAccessGroup as String: "AU5DRK6LYG.com.cloudrouzan.outwrk.insights",
         kSecAttrAccount as String: "insights-membership",
     ]) { _, new in new }
 
+    private struct Memberships: Codable {
+        var entries: [OutwrkMembership]
+        var activeToken: String?
+        var legacyToken: String?
+    }
+
+    private struct GroupInfo: Decodable {
+        let group: String
+        let groupId: String
+    }
+
+    private static let preferenceKeys = [
+        BoardRecordSharing.dieselKey, BoardRecordSharing.appWideKey, BoardRecordSharing.groupKey,
+        OutwrkActivity.cursorKey, "lastGroupPublication", "sisyphusEnrolledDate", "sisyphusLastLoss",
+        "sisyphusRestartHistory", "sisyphusPortrait",
+    ]
+    private static let preferenceOwner = "groups.preferenceOwner"
+
     static func loadForInsights() throws -> String? { try read(insightsKey) }
     static func shareForInsights(_ token: String) throws { try write(token, for: insightsKey) }
 
-    static func load() throws -> String? { try read(key) }
-    static func loadInvite() throws -> String? { try read(inviteKey) }
-    static func saveInvite(_ code: String) throws { try write(code, for: inviteKey) }
+    private static func vault() throws -> Memberships {
+        if let encoded = try read(membershipsKey) {
+            return try JSONDecoder().decode(Memberships.self, from: Data(encoded.utf8))
+        }
+        let legacy = try read(key)
+        return Memberships(entries: try legacy.map {
+            [OutwrkMembership(id: "legacy", token: $0, group: "My Group", inviteCode: try read(inviteKey))]
+        } ?? [], activeToken: legacy, legacyToken: legacy)
+    }
+
+    private static func save(_ vault: Memberships) throws {
+        let json = try JSONEncoder().encode(vault)
+        try write(String(decoding: json, as: UTF8.self), for: membershipsKey)
+    }
+
+    static func load() throws -> String? {
+        let saved = try vault()
+        let defaults = UserDefaults.standard
+        if let owner = defaults.string(forKey: preferenceOwner), owner != saved.activeToken.map(preferenceID) {
+            restorePreferences(saved.activeToken)
+        } else if defaults.string(forKey: preferenceOwner) == nil, let active = saved.activeToken {
+            defaults.set(preferenceID(active), forKey: preferenceOwner)
+        }
+        return saved.activeToken
+    }
+
+    static func memberships() throws -> [OutwrkMembership] { try vault().entries }
+    static func activeMembership() throws -> OutwrkMembership? {
+        let stored = try vault()
+        return stored.entries.first { $0.token == stored.activeToken }
+    }
+    static func legacyMembership() throws -> OutwrkMembership? {
+        let stored = try vault()
+        return stored.entries.first { $0.token == stored.legacyToken }
+    }
+    static func primaryToken() throws -> String? { try vault().entries.first?.token }
+
+    static func loadInvite() throws -> String? { try activeMembership()?.inviteCode }
+
+    static func saveInvite(_ code: String) throws {
+        var stored = try vault()
+        guard let index = stored.entries.firstIndex(where: { $0.token == stored.activeToken }) else { return }
+        stored.entries[index].inviteCode = code
+        try save(stored)
+    }
+
+    @MainActor
+    static func updateGroup(for token: String) async throws {
+        let data = try await sendGroupRequest("profile", token: token)
+        let info = try JSONDecoder().decode(GroupInfo.self, from: data)
+        var stored = try vault()
+        guard let index = stored.entries.firstIndex(where: { $0.token == token }) else { return }
+        guard stored.entries[index].id != info.groupId || stored.entries[index].group != info.group else { return }
+        stored.entries[index].id = info.groupId
+        stored.entries[index].group = info.group
+        try save(stored)
+    }
+
+    @MainActor
+    static func join(name: String, code: String) async throws -> OutwrkMembership {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let code = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let owner = try load()
+        if let owner {
+            try await updateGroup(for: owner)
+            let body = try JSONEncoder().encode(["code": code])
+            let data = try await sendGroupRequest("group-invite", token: owner, method: "PUT", body: body)
+            let group = try JSONDecoder().decode(GroupInfo.self, from: data)
+            if try memberships().contains(where: { $0.id == group.groupId }) {
+                throw BoardError.message("You’re already a member of \(group.group). Switch to it in Me → Groups.")
+            }
+        }
+        let body = try JSONEncoder().encode(JoinGroup(name: name, code: code))
+        let data = try await sendGroupRequest("join", token: nil, method: "POST", body: body)
+        let joined = try JSONDecoder().decode(JoinedGroup.self, from: data)
+        var stored = try vault()
+        let membership = OutwrkMembership(id: joined.groupId ?? UUID().uuidString, token: joined.token,
+                                         group: joined.group, inviteCode: code)
+        stored.entries.append(membership)
+        try changeActive(membership.token, in: &stored)
+        return membership
+    }
+
+    @MainActor
+    static func select(_ token: String) throws {
+        var stored = try vault()
+        guard stored.entries.contains(where: { $0.token == token }) else {
+            throw BoardError.message("This membership is unavailable.")
+        }
+        try changeActive(token, in: &stored)
+    }
+
+    @MainActor
+    static func leave(token: String) async throws -> String? {
+        _ = try await sendGroupRequest("membership", token: token, method: "DELETE")
+        var stored = try vault()
+        stored.entries.removeAll { $0.token == token }
+        let active = stored.activeToken == token ? stored.entries.first?.token : stored.activeToken
+        try changeActive(active, in: &stored)
+        UserDefaults.standard.removeObject(forKey: preferenceStorageKey(token))
+        return active
+    }
+
+    private static func changeActive(_ token: String?, in stored: inout Memberships) throws {
+        let previous = stored.activeToken
+        if previous != token {
+            if let previous {
+                let defaults = UserDefaults.standard
+                let values = preferenceKeys.reduce(into: [String: Any]()) { $0[$1] = defaults.object(forKey: $1) }
+                defaults.set(values, forKey: preferenceStorageKey(previous))
+                defaults.set(preferenceID(previous), forKey: preferenceOwner)
+            }
+            stored.activeToken = token
+        }
+        try save(stored)
+        if previous != token { restorePreferences(token) }
+        #if !OUTWRK_ADMIN
+        if let token { try? shareForInsights(token) }
+        else { SecItemDelete(insightsKey as CFDictionary) }
+        #endif
+    }
+
+    private static func restorePreferences(_ token: String?) {
+        let defaults = UserDefaults.standard
+        let values = token.flatMap { defaults.dictionary(forKey: preferenceStorageKey($0)) } ?? [:]
+        for key in preferenceKeys { defaults.set(values[key], forKey: key) }
+        defaults.set(token.map(preferenceID), forKey: preferenceOwner)
+    }
+
+    static func preferenceID(_ token: String) -> String {
+        SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func preferenceStorageKey(_ token: String) -> String {
+        "groups.preferences." + preferenceID(token)
+    }
 
     private static func read(_ key: [String: Any]) throws -> String? {
         var result: CFTypeRef?
@@ -1478,11 +1651,6 @@ enum BoardCredential {
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let bytes = result as? Data else { throw BoardError.message("Couldn’t read your group membership.") }
         return String(data: bytes, encoding: .utf8)
-    }
-
-    static func save(_ token: String) throws {
-        clearSharing()
-        try write(token, for: key)
     }
 
     private static func write(_ value: String, for key: [String: Any]) throws {
@@ -1497,24 +1665,7 @@ enum BoardCredential {
         }
     }
 
-    private static func clearSharing() {
-        for key in [BoardRecordSharing.dieselKey, BoardRecordSharing.appWideKey, BoardRecordSharing.groupKey] {
-            UserDefaults.standard.removeObject(forKey: key)
-        }
-        UserDefaults.standard.removeObject(forKey: OutwrkActivity.cursorKey)
-        SecItemDelete(inviteKey as CFDictionary)
-    }
 
-    static func remove() throws {
-        clearSharing()
-        #if !OUTWRK_ADMIN
-        SecItemDelete(insightsKey as CFDictionary)
-        #endif
-        let status = SecItemDelete(key as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw BoardError.message("Couldn’t clear your local membership.")
-        }
-    }
 }
 
 

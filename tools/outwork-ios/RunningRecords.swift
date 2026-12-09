@@ -1349,6 +1349,30 @@ private struct LocalWorkoutAttachment: Codable {
     var secondPhoto: Data?
     var shared = false
     var hasUnpublishedChanges: Bool?
+    var groupPublications: [String: EvidencePublication]?
+
+    struct EvidencePublication: Codable {
+        let id: UUID
+        var pending: Bool
+    }
+
+    mutating func markPublicationsPending() {
+        groupPublications = groupPublications?.mapValues {
+            EvidencePublication(id: $0.id, pending: true)
+        }
+    }
+
+    mutating func migrateLegacyPublication(_ original: OutwrkMembership?) {
+        guard shared else { return }
+        if let original {
+            let key = BoardCredential.preferenceID(original.token)
+            groupPublications = (groupPublications ?? [:]).merging([
+                key: EvidencePublication(id: id, pending: hasUnpublishedChanges ?? false)
+            ]) { saved, _ in saved }
+        }
+        shared = false
+        hasUnpublishedChanges = nil
+    }
 
 }
 
@@ -1415,9 +1439,19 @@ private struct WorkoutMetricEditor: View {
     @State private var working = false
     @State private var confirmShare = false
     @State private var message: String?
-    @State private var evidenceHasLocalChanges = false
+    @State private var sharingGroup: OutwrkMembership?
+    @State private var availableGroups: [OutwrkMembership] = []
     @AppStorage("lastGroupPublication") private var lastGroupPublication: Double = 0
     @State private var attachmentReady = false
+
+    private var groupKey: String? { sharingGroup.map { BoardCredential.preferenceID($0.token) } }
+    private var groupLabel: String { sharingGroup?.group ?? "Group" }
+    private var currentPublication: LocalWorkoutAttachment.EvidencePublication? {
+        groupKey.flatMap { attachment?.groupPublications?[$0] }
+    }
+    private var sharedGroupNames: [String] {
+        availableGroups.filter { attachment?.groupPublications?[BoardCredential.preferenceID($0.token)] != nil }.map(\.group)
+    }
 
     private var date: Date { target.workout?.date ?? recordDate }
 
@@ -1461,10 +1495,9 @@ private struct WorkoutMetricEditor: View {
                 }
                 Section("Evidence") {
                     if let attachment {
-                        Label(attachment.shared
-                              ? (evidenceHasLocalChanges ? "Changes ready to share" : "Shared with group")
-                              : "Private on this iPhone",
-                              systemImage: attachment.shared && !evidenceHasLocalChanges ? "person.2.fill" : "lock")
+                        Label(currentPublication?.pending == true ? "Changes ready for " + groupLabel
+                              : sharedGroupNames.isEmpty ? "Private on this iPhone" : "Shared with " + sharedGroupNames.joined(separator: ", "),
+                              systemImage: sharedGroupNames.isEmpty ? "lock" : "person.2.fill")
                             .font(.subheadline.weight(.semibold))
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 12) { attachmentPreviews(attachment) }
@@ -1481,17 +1514,20 @@ private struct WorkoutMetricEditor: View {
                             }
                             .disabled(working)
                         }
-                        if attachment.shared {
-                            Button("Stop Sharing with Group", role: .destructive) { Task { await updateSharing(false) } }
+                        if currentPublication != nil {
+                            Button("Stop Sharing with " + groupLabel, role: .destructive) { Task { await updateSharing(false) } }
                                 .disabled(working)
-                        } else {
+                        }
+                        if sharedGroupNames.isEmpty {
                             Button("Remove Attachment", role: .destructive) { removeAttachment() }
                                 .disabled(working)
                         }
-                        Button(attachment.shared ? "Update Shared Result" : "Share Evidence with Group") { confirmShare = true }
-                            .disabled(working || amount == nil || duration == nil)
+                        if sharingGroup != nil {
+                            Button(currentPublication == nil ? "Share with " + groupLabel : "Update in " + groupLabel) { confirmShare = true }
+                                .disabled(working || amount == nil || duration == nil)
+                        }
                     }
-                    if attachment?.shared != true {
+                    if sharedGroupNames.isEmpty {
                         PhotosPicker(selection: $picker, matching: attachment?.secondPhoto == nil ? .any(of: [.images, .videos]) : .images) {
                             Label(attachment == nil ? "Attach Photo or Video" : "Replace Attachment", systemImage: "paperclip")
                         }
@@ -1528,8 +1564,15 @@ private struct WorkoutMetricEditor: View {
                     durationInput = record.duration > 0 ? (record.duration / 60).formatted(.number.grouping(.never)) : ""
                 }
                 do {
-                    attachment = try RecordStorage.load(LocalWorkoutAttachment.self, from: target.filename)
-                    evidenceHasLocalChanges = attachment?.hasUnpublishedChanges == true
+                    sharingGroup = try BoardCredential.activeMembership()
+                    availableGroups = try BoardCredential.memberships()
+                    var saved = try RecordStorage.load(LocalWorkoutAttachment.self, from: target.filename)
+                    if saved?.shared == true, var legacy = saved {
+                        legacy.migrateLegacyPublication(try BoardCredential.legacyMembership())
+                        try RecordStorage.save(legacy, to: target.filename)
+                        saved = legacy
+                    }
+                    attachment = saved
                     attachmentReady = true
                 } catch { self.error = "Saved evidence could not be opened." }
             }
@@ -1541,10 +1584,10 @@ private struct WorkoutMetricEditor: View {
                 guard let item else { return }
                 Task { await attachSecondPhoto(item) }
             }
-            .confirmationDialog("Share this result and attachment with your group?", isPresented: $confirmShare, titleVisibility: .visible) {
-                Button("Share with Group") { Task { await updateSharing(true) } }
+            .confirmationDialog("Share this result and attachment with " + groupLabel + "?", isPresented: $confirmShare, titleVisibility: .visible) {
+                Button("Share with " + groupLabel) { Task { await updateSharing(true) } }
             } message: {
-                Text("Group members can view the attachment and your manually entered result.")
+                Text("Members of \(groupLabel) can view the attachment and your entered result.")
             }
             .interactiveDismissDisabled(working)
         }
@@ -1624,12 +1667,11 @@ private struct WorkoutMetricEditor: View {
 
     private func saveSecondPhotoChange(_ entry: LocalWorkoutAttachment) throws {
         var entry = entry
-        entry.hasUnpublishedChanges = entry.shared ? true : nil
+        entry.markPublicationsPending()
         try RecordStorage.save(entry, to: target.filename)
         attachment = entry
-        evidenceHasLocalChanges = entry.shared
         error = nil
-        message = entry.shared ? "Tap Update Shared Result to apply this change to the group." : nil
+        message = currentPublication == nil ? nil : "Tap Update in " + groupLabel + " to publish this change."
     }
 
     private func removeAttachment() {
@@ -1646,37 +1688,40 @@ private struct WorkoutMetricEditor: View {
         working = true
         defer { working = false }
         do {
-            guard let token = try BoardCredential.load() else {
-                error = "Join a group before sharing evidence."
+            guard let group = sharingGroup, let groupKey, group.token == (try BoardCredential.load()) else {
+                error = "Reopen this entry with the group you want to share it with."
                 return
             }
-            let path = "workout-evidence/" + entry.id.uuidString.lowercased()
+            let publication = entry.groupPublications?[groupKey] ??
+                LocalWorkoutAttachment.EvidencePublication(id: UUID(), pending: true)
+            let path = "workout-evidence/" + publication.id.uuidString.lowercased()
             if share, let amount, let duration {
                 try onSave(amount, date, duration)
+                if amount != currentValue || (target.record.map { $0.date != date || $0.duration != duration } ?? false) {
+                    entry.markPublicationsPending()
+                }
                 let result = WorkoutEvidenceSubmission(activity: target.key,
                     achieved: BoardRecordSharing.boardDate(date), amount: amount, duration: duration,
                     type: entry.evidence.type, data: entry.evidence.data, secondPhoto: entry.secondPhoto)
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = .withoutEscapingSlashes
                 let body = try encoder.encode(result)
-                entry.shared = true
+                if entry.groupPublications == nil { entry.groupPublications = [:] }
+                entry.groupPublications?[groupKey] = .init(id: publication.id, pending: true)
                 try RecordStorage.save(entry, to: target.filename)
                 attachment = entry
-                _ = try await sendGroupRequest(path, token: token, method: "PUT", body: body)
-                entry.hasUnpublishedChanges = nil
+                _ = try await sendGroupRequest(path, token: group.token, method: "PUT", body: body)
+                entry.groupPublications?[groupKey]?.pending = false
                 try RecordStorage.save(entry, to: target.filename)
                 attachment = entry
-                evidenceHasLocalChanges = false
-                lastGroupPublication = Date().timeIntervalSince1970
-                message = "Shared with your group."
-            } else if !share {
-                _ = try await sendGroupRequest(path, token: token, method: "DELETE")
-                entry.shared = false
-                entry.hasUnpublishedChanges = nil
-                evidenceHasLocalChanges = false
+                if group.token == (try BoardCredential.load()) { lastGroupPublication = Date().timeIntervalSince1970 }
+                message = "Shared with " + group.group + "."
+            } else if !share, entry.groupPublications?[groupKey] != nil {
+                _ = try await sendGroupRequest(path, token: group.token, method: "DELETE")
+                entry.groupPublications?[groupKey] = nil
                 try RecordStorage.save(entry, to: target.filename)
                 attachment = entry
-                message = "Group access removed."
+                message = "Removed from " + group.group + "."
             }
             error = nil
         } catch { self.error = error.localizedDescription }
@@ -1685,9 +1730,9 @@ private struct WorkoutMetricEditor: View {
     private func save(_ value: Double?) {
         do {
             try onSave(value, date, duration ?? 0)
-            if var entry = attachment, entry.shared,
+            if var entry = attachment,
                value != currentValue || (target.record.map { $0.date != date || $0.duration != (duration ?? 0) } ?? false) {
-                entry.hasUnpublishedChanges = true
+                entry.markPublicationsPending()
                 try RecordStorage.save(entry, to: target.filename)
             }
             dismiss()

@@ -43,6 +43,9 @@ struct TodayView<Matchup: View>: View {
     let healthStatus: String?
     let syncing: Bool
     let token: String?
+    let memberships: [OutwrkMembership]
+    let selectGroup: (OutwrkMembership) -> Void
+    let manageGroups: () -> Void
     let onSync: () async -> Void
     let openGroup: () -> Void
     let readGoal: (PersonalGoal) async throws -> Double?
@@ -128,6 +131,12 @@ struct TodayView<Matchup: View>: View {
             }
             .background(OutwrkPalette.background(scheme))
             .navigationTitle("Today")
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    GroupSwitcher(memberships: memberships, activeToken: token, select: selectGroup, manage: manageGroups)
+                        .disabled(syncing)
+                }
+            }
             .task(id: RefreshKey(token: token, date: syncedAt, publication: publishedAt)) { await refresh() }
             .refreshable {
                 await onSync()
@@ -224,5 +233,139 @@ struct TodayView<Matchup: View>: View {
         } catch {
             if !Task.isCancelled { groupUnavailable = true }
         }
+    }
+}
+
+struct GroupSwitcher: View {
+    let memberships: [OutwrkMembership]
+    let activeToken: String?
+    let select: (OutwrkMembership) -> Void
+    let manage: () -> Void
+
+    var body: some View {
+        Menu {
+            ForEach(memberships) { group in
+                Button {
+                    select(group)
+                } label: {
+                    if group.token == activeToken {
+                        Label(group.group, systemImage: "checkmark")
+                    } else {
+                        Text(group.group)
+                    }
+                }
+            }
+            Button("Manage Groups", systemImage: "person.2") { manage() }
+        } label: {
+            Label(memberships.first { $0.token == activeToken }?.group ?? "Groups", systemImage: "person.2.fill")
+        }
+        .accessibilityHint("Switch the group shown in Today, Records, and Challenges")
+    }
+}
+
+struct OutwrkGroupsView: View {
+    let activeToken: String?
+    let onChange: (String?) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var memberships = (try? BoardCredential.memberships()) ?? []
+    @State private var name = ""
+    @State private var code = ""
+    @State private var working = false
+    @State private var error: String?
+    @State private var leaving: OutwrkMembership?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if !memberships.isEmpty {
+                    Section("My Groups") {
+                        ForEach(memberships) { group in
+                            HStack {
+                                Button {
+                                    do {
+                                        try BoardCredential.select(group.token)
+                                        onChange(group.token)
+                                    } catch { self.error = error.localizedDescription }
+                                } label: {
+                                    HStack {
+                                        Text(group.group)
+                                        Spacer()
+                                        if group.token == activeToken {
+                                            Label("Active", systemImage: "checkmark.circle.fill")
+                                                .font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                Menu("Options for " + group.group, systemImage: "ellipsis.circle") {
+                                    Button("Leave " + group.group, role: .destructive) { leaving = group }
+                                }
+                                .labelsHidden()
+                            }
+                        }
+                    }
+                }
+                Section("Join a Group") {
+                    TextField("Display name in this group", text: $name)
+                        .textContentType(.nickname)
+                        .autocorrectionDisabled()
+                    SecureField("Invite code", text: $code)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button("Join With Invite Code") { Task { await join() } }
+                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                  code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                if working { ProgressView() }
+                if let error { Text(error).foregroundStyle(.secondary) }
+            }
+            .disabled(working)
+            .navigationTitle("Groups")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }.disabled(working)
+                }
+            }
+            .interactiveDismissDisabled(working)
+            .confirmationDialog(leaving.map { "Leave " + $0.group + "?" } ?? "Leave Group?",
+                                isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }),
+                                titleVisibility: .visible, presenting: leaving) { group in
+                Button("Leave " + group.group, role: .destructive) {
+                    Task { await leave(group) }
+                }
+            } message: { group in
+                Text("Your membership and shared results for \\(group.group) will be removed.")
+            }
+        }
+    }
+
+    private func join() async {
+        guard !working else { return }
+        working = true
+        defer { working = false }
+        do {
+            let membership = try await BoardCredential.join(name: name, code: code)
+            name = ""
+            code = ""
+            error = nil
+            refresh(membership.token)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func leave(_ group: OutwrkMembership) async {
+        guard !working else { return }
+        working = true
+        defer { working = false }
+        do {
+            let token = try await BoardCredential.leave(token: group.token)
+            error = nil
+            refresh(token)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func refresh(_ token: String?) {
+        memberships = (try? BoardCredential.memberships()) ?? []
+        onChange(token)
     }
 }

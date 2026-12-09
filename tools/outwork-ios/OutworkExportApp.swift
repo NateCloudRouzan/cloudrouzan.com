@@ -18,6 +18,9 @@ struct OutworkExportApp: App {
     @State private var showingPersonalGoals = false
     @State private var calorieStandingsRequest = 0
     @State private var groupToken = try? BoardCredential.load()
+    @State private var memberships = (try? BoardCredential.memberships()) ?? []
+    @State private var managingGroups = false
+    @State private var groupError: String?
     @State private var challengeDates: ChallengeAPI.Schedule?
     @State private var editingChallengeDates = false
     @StateObject private var exporter = WorkoutExporter()
@@ -45,6 +48,7 @@ struct OutworkExportApp: App {
                 TodayView(weeklyCalories: healthSync.currentWeekCalories,
                           syncedAt: healthSync.lastSync, publishedAt: lastGroupPublicationDate,
                           healthStatus: healthSync.message, syncing: syncingAllData, token: groupToken,
+                          memberships: memberships, selectGroup: selectGroup, manageGroups: { managingGroups = true },
                           onSync: { await syncAll() }, openGroup: openWeeklyStandings,
                           readGoal: { try await exporter.personalGoalProgress($0) },
                           openGoals: { selectedTab = .challenges; showingPersonalGoals = true }) {
@@ -64,7 +68,7 @@ struct OutworkExportApp: App {
                         }
                     } else {
                         recordsBoard(global: recordsScope == .everyone)
-                            .id(recordsScope)
+                            .id(RecordsIdentity(scope: recordsScope, token: groupToken))
                     }
                 }
                 .tabItem { Label("Records", systemImage: "trophy.fill") }
@@ -120,6 +124,9 @@ struct OutworkExportApp: App {
                         .padding()
                     }
                     .navigationTitle("Challenges")
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) { groupSwitcher }
+                    }
                     .navigationDestination(isPresented: $showingPersonalGoals) {
                         PersonalGoalsView(refreshID: lastDataSync,
                                           readProgress: { try await exporter.personalGoalProgress($0) },
@@ -150,10 +157,12 @@ struct OutworkExportApp: App {
                         ChallengeDateEditor(schedule: challengeDates) { await refreshChallengeDates() }
                     }
                 }
+                .id(groupToken)
                 .tabItem { Label("Challenges", systemImage: "flag.checkered") }
                 .tag(Tab.challenges)
                 OutwrkMeView(token: groupToken, records: { personalRecords() },
-                   openGroupRecords: openGroupRecords, unreadActivity: unreadActivity,
+                   openGroupRecords: openGroupRecords, manageGroups: { managingGroups = true },
+                   activeGroupName: activeGroupName, primaryMembership: isPrimaryMembership, unreadActivity: unreadActivity,
                    activityRead: { latest in
                        lastReadActivity = max(lastReadActivity, latest)
                        unreadActivity = 0
@@ -162,6 +171,7 @@ struct OutworkExportApp: App {
                    lastSync: healthSync.lastSync, groupPublishedAt: lastGroupPublicationDate, healthMessage: healthSync.message,
                    weightEnabled: healthSync.weightEnabled, shareStatus: automaticShareStatus,
                    dieselStatus: comparison.automaticWeightShareStatus)
+                    .id(groupToken)
                     .tabItem { Label("Me", systemImage: "person.crop.circle") }
                     .badge(unreadActivity)
                     .tag(Tab.me)
@@ -172,6 +182,14 @@ struct OutworkExportApp: App {
                 #endif
             }
             .modifier(OutwrkTint())
+            .sheet(isPresented: $managingGroups) {
+                OutwrkGroupsView(activeToken: groupToken, onChange: didChangeMembership)
+            }
+            .alert("Couldn’t switch groups", isPresented: Binding(
+                get: { groupError != nil }, set: { if !$0 { groupError = nil } }
+            )) { Button("OK", role: .cancel) {} } message: {
+                Text(groupError ?? "")
+            }
             .task {
                 #if OUTWRK_ADMIN
                 exporter.observe()
@@ -179,10 +197,15 @@ struct OutworkExportApp: App {
                 if OutworkGroupBoard.hasSavedMembership || wasAutoRefreshing || healthSync.weightEnabled { await syncAll() }
             }
             .task(id: groupToken) {
-                if groupToken == nil { lastGroupPublication = 0 }
-                #if !OUTWRK_ADMIN
-                if let groupToken { try? BoardCredential.shareForInsights(groupToken) }
-                #endif
+                let selected = groupToken
+                if let selected {
+                    try? await BoardCredential.updateGroup(for: selected)
+                    guard !Task.isCancelled, selected == groupToken else { return }
+                    #if !OUTWRK_ADMIN
+                    try? BoardCredential.shareForInsights(selected)
+                    #endif
+                }
+                memberships = (try? BoardCredential.memberships()) ?? []
                 await refreshActivityCount()
             }
             .onChange(of: scenePhase) { _, phase in
@@ -199,6 +222,40 @@ struct OutworkExportApp: App {
                 }
             }
         }
+    }
+
+    private struct RecordsIdentity: Hashable {
+        let scope: RecordsScope
+        let token: String?
+    }
+
+    private var activeGroupName: String { memberships.first { $0.token == groupToken }?.group ?? "My Group" }
+    private var isPrimaryMembership: Bool { groupToken != nil && groupToken == memberships.first?.token }
+
+    private var groupSwitcher: some View {
+        GroupSwitcher(memberships: memberships, activeToken: groupToken,
+                      select: selectGroup, manage: { managingGroups = true })
+            .disabled(syncingAllData)
+    }
+
+    private func selectGroup(_ membership: OutwrkMembership) {
+        guard !syncingAllData, groupToken != membership.token else { return }
+        do {
+            try BoardCredential.select(membership.token)
+            didChangeMembership(membership.token)
+        } catch { groupError = error.localizedDescription }
+    }
+
+    private func didChangeMembership(_ token: String?) {
+        memberships = (try? BoardCredential.memberships()) ?? []
+        guard token != groupToken else { return }
+        challengeDates = nil
+        editingChallengeDates = false
+        showingPersonalGoals = false
+        automaticShareStatus = nil
+        unreadActivity = 0
+        comparison.clearGroup()
+        groupToken = token
     }
 
     private var lastGroupPublicationDate: Date? {
@@ -231,8 +288,10 @@ struct OutworkExportApp: App {
 
     private func recordsBoard(global: Bool) -> some View {
         OutworkGroupBoard(
-            globalRecords: global, token: $groupToken, scopeSelection: $recordsScope,
-            categorySelection: $recordCategory, workoutSelection: workoutSelection,
+            globalRecords: global, token: Binding(get: { groupToken }, set: didChangeMembership),
+            scopeSelection: $recordsScope, categorySelection: $recordCategory, workoutSelection: workoutSelection,
+            activeGroupName: activeGroupName, memberships: memberships, selectGroup: selectGroup,
+            manageGroups: { managingGroups = true },
             published: {
                 if !global { lastGroupPublication = Date().timeIntervalSince1970 }
             },
@@ -257,12 +316,11 @@ struct OutworkExportApp: App {
     }
 
     private func refreshChallengeDates() async {
-        guard OutworkGroupBoard.hasSavedMembership else {
+        guard let token = groupToken else {
             challengeDates = nil
             return
         }
-        let token = groupToken
-        if let refreshed: ChallengeAPI.Schedule = try? await ChallengeAPI.request("challenge-dates"),
+        if let refreshed: ChallengeAPI.Schedule = try? await ChallengeAPI.request("challenge-dates", token: token),
            !Task.isCancelled, token == groupToken {
             challengeDates = refreshed
         }
@@ -375,6 +433,7 @@ struct OutworkExportApp: App {
 
     private func syncAll(automaticallyShare: Bool = true, includeExport: Bool = false) async {
         guard !syncingAllData else { return }
+        let syncMembership = groupToken
         syncingAllData = true
         defer {
             syncingAllData = false
@@ -385,7 +444,8 @@ struct OutworkExportApp: App {
         #if OUTWRK_ADMIN
         if includeExport { await exporter.refreshIfConfigured() }
         #endif
-        guard automaticallyShare, let token = try? BoardCredential.load() else { return }
+        guard automaticallyShare, let token = syncMembership, token == groupToken,
+              token == (try? BoardCredential.load()) else { return }
         if autoShareWeightLoss, healthSync.weightEnabled {
             await comparison.shareLatestWeightLoss(using: exporter)
         }
@@ -394,7 +454,8 @@ struct OutworkExportApp: App {
             (BoardRecordSharing.groupKey, false, "Group Records"),
             (BoardRecordSharing.appWideKey, true, "All-Time Leaderboard"),
         ] {
-            guard UserDefaults.standard.bool(forKey: key), token == (try? BoardCredential.load()) else { continue }
+            guard UserDefaults.standard.bool(forKey: key), token == (try? BoardCredential.load()),
+                  !global || token == (try? BoardCredential.primaryToken()) else { continue }
             do {
                 let count = try await BoardRecordSharing.publish(token: token, global: global, saved: healthSync.cached,
                     weight: healthSync.weightEnabled ? healthSync.cached.weightLoss ?? [:] : [:],
@@ -1536,6 +1597,14 @@ private enum CardioFormat: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+private struct ChallengeGroupContext {
+    let token = try? BoardCredential.load()
+
+    func check() throws {
+        guard !Task.isCancelled, token == (try BoardCredential.load()) else { throw CancellationError() }
+    }
+}
+
 private enum ChallengeAPI {
     struct DateRange: Codable {
         let start: String
@@ -1615,8 +1684,11 @@ private enum ChallengeAPI {
     struct Saved: Decodable { let saved: Bool }
     private struct Failure: Decodable { let error: String }
 
-    static func request<Result: Decodable>(_ route: String, body: Data? = nil) async throws -> Result {
-        guard let token = try BoardCredential.load() else {
+    static func request<Result: Decodable>(_ route: String, body: Data? = nil,
+                                            token suppliedToken: String? = nil,
+                                            context: ChallengeGroupContext? = nil) async throws -> Result {
+        try context?.check()
+        guard let token = try suppliedToken ?? context?.token ?? BoardCredential.load() else {
             throw NSError(domain: "OutwrkChallenge", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "Join a private group in Records first."])
         }
@@ -1638,6 +1710,7 @@ private enum ChallengeAPI {
 }
 
 private struct ChallengeSignupView: View {
+    @State private var groupContext = ChallengeGroupContext()
     let game: ChallengeGame
     let dates: ChallengeAPI.DateRange
     let exporter: WorkoutExporter
@@ -1722,7 +1795,7 @@ private struct ChallengeSignupView: View {
             }
             let signup = Signup(challenge: game.rawValue, join: join, start: dates.start, end: dates.end,
                                 goal: dates.goal, averageCalories: baseline, cardioFormat: dates.cardioFormat)
-            let _: ChallengeAPI.Saved = try await ChallengeAPI.request("challenge-signup", body: JSONEncoder().encode(signup))
+            let _: ChallengeAPI.Saved = try await ChallengeAPI.request("challenge-signup", body: JSONEncoder().encode(signup), context: groupContext)
             await refreshStatus()
             await updated()
         } catch { message = error.localizedDescription }
@@ -1730,7 +1803,7 @@ private struct ChallengeSignupView: View {
 
     private func refreshStatus() async {
         do {
-            let schedule: ChallengeAPI.Schedule = try await ChallengeAPI.request("challenge-dates")
+            let schedule: ChallengeAPI.Schedule = try await ChallengeAPI.request("challenge-dates", context: groupContext)
             latest = schedule.lifecycle?[game.rawValue]
         } catch { message = error.localizedDescription }
     }
@@ -1768,6 +1841,7 @@ private enum ChallengePickerSection: String, CaseIterable, Identifiable {
 }
 
 private struct ChallengeDateEditor: View {
+    @State private var groupContext = ChallengeGroupContext()
     let schedule: ChallengeAPI.Schedule?
     let updated: () async -> Void
 
@@ -1919,7 +1993,7 @@ private struct ChallengeDateEditor: View {
         do {
             let archive = Archive(challenge: game.rawValue, start: dates.start, end: dates.end,
                                   goal: dates.goal, cardioFormat: dates.cardioFormat)
-            let _: ChallengeAPI.Saved = try await ChallengeAPI.request("challenge-dates", body: JSONEncoder().encode(archive))
+            let _: ChallengeAPI.Saved = try await ChallengeAPI.request("challenge-dates", body: JSONEncoder().encode(archive), context: groupContext)
             await updated()
             dismiss()
         } catch {
@@ -1950,7 +2024,7 @@ private struct ChallengeDateEditor: View {
                                 climber: game == .sisyphus ? climber : nil,
                                 balanceByCalories: game == .armyNavy ? balanceByCalories : nil,
                                 cardioFormat: game == .cardio ? cardioFormat : nil)
-            let _: ChallengeAPI.Saved = try await ChallengeAPI.request("challenge-dates", body: JSONEncoder().encode(update))
+            let _: ChallengeAPI.Saved = try await ChallengeAPI.request("challenge-dates", body: JSONEncoder().encode(update), context: groupContext)
             await updated()
             dismiss()
         } catch { self.error = error.localizedDescription }
@@ -1999,6 +2073,7 @@ struct ChallengeStandingName: View {
 }
 
 private struct DailyStepsChallenge: View {
+    @State private var groupContext = ChallengeGroupContext()
     let exporter: WorkoutExporter
 
     private struct Standing: Decodable, Identifiable {
@@ -2092,9 +2167,9 @@ private struct DailyStepsChallenge: View {
                     return
                 }
                 let score = Score(start: dates.start, end: dates.end, goal: goal, points: points)
-                let _: ChallengeAPI.Saved = try await ChallengeAPI.request("daily-steps", body: JSONEncoder().encode(score))
+                let _: ChallengeAPI.Saved = try await ChallengeAPI.request("daily-steps", body: JSONEncoder().encode(score), context: groupContext)
             }
-            board = try await ChallengeAPI.request("daily-steps")
+            board = try await ChallengeAPI.request("daily-steps", context: groupContext)
         } catch {
             message = error.localizedDescription
         }
@@ -2102,6 +2177,7 @@ private struct DailyStepsChallenge: View {
 }
 
 private struct CardioPointsChallenge: View {
+    @State private var groupContext = ChallengeGroupContext()
     let exporter: WorkoutExporter
 
     private struct Standing: Decodable, Identifiable {
@@ -2202,14 +2278,15 @@ private struct CardioPointsChallenge: View {
                     return
                 }
                 let score = Score(start: dates.start, end: dates.end, format: format, points: points)
-                let _: ChallengeAPI.Saved = try await ChallengeAPI.request("cardio-points", body: JSONEncoder().encode(score))
+                let _: ChallengeAPI.Saved = try await ChallengeAPI.request("cardio-points", body: JSONEncoder().encode(score), context: groupContext)
             }
-            board = try await ChallengeAPI.request("cardio-points")
+            board = try await ChallengeAPI.request("cardio-points", context: groupContext)
         } catch { message = error.localizedDescription }
     }
 }
 
 private struct GroupWeightChallenge: View {
+    @State private var groupContext = ChallengeGroupContext()
     let exporter: WorkoutExporter
 
     private struct Board: Decodable {
@@ -2310,14 +2387,15 @@ private struct GroupWeightChallenge: View {
         defer { working = false }
         do {
             if let sharing {
-                let _: ChallengeAPI.Saved = try await ChallengeAPI.request("group-weight", body: JSONEncoder().encode(sharing))
+                let _: ChallengeAPI.Saved = try await ChallengeAPI.request("group-weight", body: JSONEncoder().encode(sharing), context: groupContext)
             }
-            board = try await ChallengeAPI.request("group-weight")
+            board = try await ChallengeAPI.request("group-weight", context: groupContext)
         } catch { message = error.localizedDescription }
     }
 }
 
 private struct ArmyNavyChallenge: View {
+    @State private var groupContext = ChallengeGroupContext()
     let exporter: WorkoutExporter
 
     private enum Side: String, CaseIterable, Decodable, Identifiable {
@@ -2444,14 +2522,15 @@ private struct ArmyNavyChallenge: View {
                     calories = total.total
                 }
                 let submission = Submission(action: action, start: dates.start, end: dates.end, calories: calories)
-                let _: ChallengeAPI.Saved = try await ChallengeAPI.request("army-navy", body: JSONEncoder().encode(submission))
+                let _: ChallengeAPI.Saved = try await ChallengeAPI.request("army-navy", body: JSONEncoder().encode(submission), context: groupContext)
             }
-            board = try await ChallengeAPI.request("army-navy")
+            board = try await ChallengeAPI.request("army-navy", context: groupContext)
         } catch { message = error.localizedDescription }
     }
 }
 
 private struct CalorieEventView: View {
+    @State private var groupContext = ChallengeGroupContext()
     let exporter: WorkoutExporter
 
     private struct Standing: Decodable, Identifiable {
@@ -2520,9 +2599,9 @@ private struct CalorieEventView: View {
                     return
                 }
                 let score = Submission(start: dates.start, end: dates.end, calories: total.total)
-                let _: ChallengeAPI.Saved = try await ChallengeAPI.request("calorie-event", body: JSONEncoder().encode(score))
+                let _: ChallengeAPI.Saved = try await ChallengeAPI.request("calorie-event", body: JSONEncoder().encode(score), context: groupContext)
             }
-            board = try await ChallengeAPI.request("calorie-event")
+            board = try await ChallengeAPI.request("calorie-event", context: groupContext)
         } catch { message = error.localizedDescription }
     }
 }
@@ -2785,7 +2864,7 @@ private struct WeakLinkChallenge: View {
         do {
             guard let token = try BoardCredential.load() else {
                 board = nil
-                message = "Join your private group in Leaderboard to play Weak Link."
+                message = "Join a private group in Records to play Weak Link."
                 return
             }
             if submit, let board, let selected = board.partner ?? partner {
@@ -3046,6 +3125,7 @@ private struct SisyphusChallenge: View {
             }
             let now = Date()
             await exporter.refreshChallengeStairs(requestAccess: enrolling)
+            guard token == (try BoardCredential.load()), !Task.isCancelled else { return }
             let start = enrolling ? dateKey(now) : enrolledDate
             let midnight = challengeCalendar.startOfDay(for: now)
             let scoreDates = (0..<14).reversed().compactMap {
@@ -3060,9 +3140,11 @@ private struct SisyphusChallenge: View {
                 // A blank HealthKit result can mean access was denied.
                 return summaries.isEmpty ? nil : DailyScore(date: key, calories: 0)
             }
+            guard token == (try BoardCredential.load()), !Task.isCancelled else { return }
             _ = try await request(token: token, body: JSONEncoder().encode(ScoreBatch(days: days)))
-            if enrolling { enrolledDate = start }
             let result = try JSONDecoder().decode(Result.self, from: await request(token: token))
+            guard token == (try BoardCredential.load()), !Task.isCancelled else { return }
+            if enrolling { enrolledDate = start }
             if dates?.climber != nil {
                 sharedRestarts = result.restarts ?? []
             } else {
@@ -3168,6 +3250,11 @@ private struct CalorieChallenge: View {
         }
         .environment(\.timeZone, challengeCalendar.timeZone)
         .navigationTitle("Me vs Diesel")
+        .task(id: groupToken) {
+            if healthSync.authorized, healthSync.weightEnabled {
+                _ = await model.compare(using: exporter, requestAccess: false, includeWeight: true)
+            }
+        }
         .confirmationDialog("Share this week’s pounds lost?", isPresented: $confirmWeightShare, titleVisibility: .visible) {
             Button("Share with group") {
                 Task {
@@ -3341,6 +3428,11 @@ private final class ChallengeScores: ObservableObject {
         nateHeartRate = "—"
         result = nil
         note = nil
+    }
+
+    func clearGroup() {
+        clearWeight()
+        automaticWeightShareStatus = nil
     }
 
     func clearWeight() {
