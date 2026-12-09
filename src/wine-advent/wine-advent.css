@@ -117,3 +117,6 @@
 @media (max-width: 740px) {
   .wa-round { grid-row: 1; }
 }
+
+.wa-hint { border-left: 2px solid var(--gold); padding: 8px 12px; margin: 12px 0; }
+.wa-hint p { margin: 4px 0; }

@@ -24,10 +24,19 @@ type Round = {
   guesses: Partial<Record<Player, Guess>>;
   reveal?: Reveal;
   matches?: Record<Player, Matches>;
+  hintsUsed?: Partial<Record<Player, true>>;
   sharedReview?: Review;
   reviewWineName?: string;
   reviews?: Partial<Record<Player, Review>>;
 };
+
+const hintPenalty = 0.5;
+
+function pointsForMatches(matches: Matches, hinted = false) {
+  const major = Number(matches.major);
+  const minor = matches.minor.filter(Boolean).length;
+  return major * 2 + minor - (hinted ? hintPenalty * (major + minor) : 0);
+}
 
 const days = Array.from({ length: 24 }, (_, index) => index + 1);
 const lastCalendarDay = days.length;
@@ -131,7 +140,10 @@ export default function WineAdvent() {
       const latest = readRounds();
       const target = number ?? Math.max(lastCalendarDay, ...Object.keys(latest).map(Number).filter(Number.isSafeInteger)) + 1;
       // Apply only the fields this action changed so an older tab cannot erase a saved review.
-      const updated = { ...latest, [target]: { ...(latest[target] ?? emptyRound), ...changes } };
+      const previous = latest[target] ?? emptyRound;
+      const next = { ...previous, ...changes };
+      if (changes.hintsUsed) next.hintsUsed = { ...previous.hintsUsed, ...changes.hintsUsed };
+      const updated = { ...latest, [target]: next };
       localStorage.setItem(storageKey, JSON.stringify(updated));
       setRounds(updated);
       setStorageError(false);
@@ -229,10 +241,14 @@ export default function WineAdvent() {
                   const matches = played.map(number => rounds[number]!.matches![player]);
                   const major = matches.filter(match => match.major).length;
                   const minor = matches.reduce((sum, match) => sum + match.minor.filter(Boolean).length, 0);
-                  return <tr key={player}><th scope="row">{playerNames[player]}</th><td>{major}</td><td>{minor}</td><td>{major * 2 + minor}</td></tr>;
+                  const points = played.reduce((total, number) => {
+                    const round = rounds[number]!;
+                    return total + pointsForMatches(round.matches![player], round.hintsUsed?.[player]);
+                  }, 0);
+                  return <tr key={player}><th scope="row">{playerNames[player]}</th><td>{major}</td><td>{minor}</td><td>{points}</td></tr>;
                 })}</tbody>
               </table>
-              <p className="wa-muted">Major notes earn 2 points. Each minor note earns 1.</p>
+              <p className="wa-muted">Major matches earn 2 points and minor matches earn 1. A hint reduces each correct guess by 0.5 points.</p>
             </section>}
           </aside>
           <section className="wa-panel wa-round" id="wa-round" aria-labelledby="wa-door">
@@ -280,7 +296,13 @@ function RoundContent({ round, day, update }: { round: Round; day: number; updat
   const [scoreDraft, setScoreDraft] = useState<Record<Player, Matches>>();
   const nextPlayer = players.find(player => !round.guesses[player]);
   if (nextPlayer) {
-    return <GuessForm key={nextPlayer} player={nextPlayer} noteCount={(pantryWine?.notes ?? cardNotes[day])?.length} includePantry={isExtra}
+    const reference = pantryWine?.notes ?? cardNotes[day];
+    return <GuessForm key={nextPlayer} player={nextPlayer} noteCount={reference?.length} includePantry={isExtra}
+      hint={reference ? {
+        categories: reference.map(flavorCategory),
+        used: Boolean(round.hintsUsed?.[nextPlayer]),
+        use: () => update({ hintsUsed: { [nextPlayer]: true } }),
+      } : undefined}
       lock={guess => update({ guesses: { ...round.guesses, [nextPlayer]: guess } })} />;
   }
 
@@ -354,10 +376,12 @@ function RoundContent({ round, day, update }: { round: Round; day: number; updat
               minor: guess.minor.map(note => minorNotes.includes(normalize(note))),
             };
             const selected = scoreDraft?.[player] ?? initial;
-            const points = Number(selected.major) * 2 + selected.minor.filter(Boolean).length;
+            const hinted = round.hintsUsed?.[player];
+            const points = pointsForMatches(selected, hinted);
             return <fieldset key={player}>
               <legend>{playerNames[player]}</legend>
               <p className="wa-points" aria-live="polite">{points} {points === 1 ? "point" : "points"}</p>
+              {hinted && <p className="wa-muted">Hint used · 0.5 points off each match</p>}
               <label className="wa-check"><input type="checkbox" name={`${player}-major`} defaultChecked={initial.major} /> Major · {guess.major}</label>
               {guess.minor.map((note, index) => <label className="wa-check" key={note}>
                 <input type="checkbox" name={`${player}-minor-${index}`} defaultChecked={initial.minor[index]} /> Minor · {note}
@@ -419,7 +443,20 @@ const flavorGroups = [
 const groupedFlavors = new Set(flavorGroups.flatMap(group => group.flavors));
 
 
-function GuessForm({ player, noteCount, includePantry, lock }: { player: Player; noteCount?: number; includePantry: boolean; lock: (guess: Guess) => void }) {
+function flavorCategory(note: string) {
+  const label = homeFlavorLabels.get(normalize(note));
+  return flavorGroups.find(group => label && group.flavors.includes(label))?.label ?? "Other flavors";
+}
+
+type GuessHint = { categories: string[]; used: boolean; use: () => void };
+
+function GuessForm({ player, noteCount, includePantry, hint, lock }: {
+  player: Player;
+  noteCount?: number;
+  includePantry: boolean;
+  hint?: GuessHint;
+  lock: (guess: Guess) => void;
+}) {
   const limit = noteCount ?? 3;
   const [selected, setSelected] = useState<string[]>([]);
   const [major, setMajor] = useState("");
@@ -441,6 +478,22 @@ function GuessForm({ player, noteCount, includePantry, lock }: { player: Player;
     }}>
       <h3>{playerNames[player]}’s turn</h3>
       <p>{player === "Nate" ? "Taste the wine before checking the bottle or guide." : `${playerNames.Nate}’s guesses are locked. Hand the device to ${playerNames.Hallie}.`}</p>
+      {hint && (
+        <div className="wa-hint">
+          {hint.used ? (
+            <div role="status">
+              <p><strong>Major category</strong> · {hint.categories[0]}</p>
+              <p><strong>Minor categories</strong> · {hint.categories.slice(1).join(" · ")}</p>
+              <p className="wa-muted">Each correct guess is worth 0.5 points less this turn.</p>
+            </div>
+          ) : (
+            <>
+              <button type="button" onClick={hint.use} aria-describedby="wa-hint-cost">Show category hint</button>
+              <p id="wa-hint-cost" className="wa-muted">Costs 0.5 points per correct guess this turn.</p>
+            </>
+          )}
+        </div>
+      )}
       <fieldset className="wa-flavor-picker">
         <legend>Choose tasting notes</legend>
         <p className="wa-muted">{noteCount ? `The tasting sheet lists ${noteCount} notes for this wine.` : `Choose up to ${limit} notes.`}</p>
