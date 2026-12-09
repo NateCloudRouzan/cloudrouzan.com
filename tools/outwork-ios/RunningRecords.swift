@@ -151,7 +151,7 @@ enum WorkoutRecordActivity: String, CaseIterable, Codable, Identifiable {
         case .basketball: "Basketball"
         case .tennis: "Tennis"
         case .hiit: "HIIT"
-        case .indoorRowing: "Indoor Rowing"
+        case .indoorRowing: "Rowing"
         case .yoga: "Yoga"
         }
     }
@@ -231,20 +231,7 @@ struct EditableWorkout: Codable, Identifiable {
     let measuredValue: Double?
     let measuredDuration: Double?
     var measuredSpeed: WorkoutPerformance? = nil
-    var rowingNeedsConfirmation: Bool? = nil
-    var rowingConfirmedByUser: Bool? = nil
-
-    private static let confirmedRowsFile = "confirmed-indoor-rows.json"
-
-    static func confirmedIndoorRows() throws -> Set<UUID> {
-        try RecordStorage.load(Set<UUID>.self, from: confirmedRowsFile) ?? []
-    }
-
-    func setIndoorRowingConfirmed(_ confirmed: Bool) throws {
-        var ids = try Self.confirmedIndoorRows()
-        if confirmed { ids.insert(id) } else { ids.remove(id) }
-        try RecordStorage.save(ids, to: Self.confirmedRowsFile)
-    }
+    var activeCalories: Double? = nil
 
     var field: String { activity == .stairmaster ? "Floors climbed" : "Distance (meters)" }
 
@@ -539,9 +526,10 @@ struct RunningRecordsView: View {
     private var currentWorkout: WorkoutBoardCategory { workoutSelection?.wrappedValue ?? workoutCategory }
     @State private var manualStoreReady = false
     @State private var manualRecords: [String: ManualRunRecord] = [:]
-    @State private var updatingRowing = false
+    @State private var refreshingWorkouts = false
+    @State private var needsReviewOnly = false
     @State private var refreshedWorkoutLog: [EditableWorkout]?
-    @State private var pendingRowingConfirmation: EditableWorkout?
+    @State private var refreshedHealthRecords: CachedHealthRecords?
     @State private var workoutEdits: [UUID: Double] = [:]
     @State private var workoutEditsReady = false
     @State private var evidenceRecords: [EvidenceRecordEntry] = []
@@ -630,13 +618,7 @@ struct RunningRecordsView: View {
         }
         .onChange(of: currentWorkout) { _, _ in workoutLogLimit = 25 }
         .onAppear(perform: restoreRecords)
-        .confirmationDialog("Count this session as indoor rowing?", isPresented: Binding(
-            get: { pendingRowingConfirmation != nil }, set: { if !$0 { pendingRowingConfirmation = nil } }
-        ), titleVisibility: .visible, presenting: pendingRowingConfirmation) { workout in
-            Button("Count as Indoor Rowing") { Task { await confirmRowing(workout, confirmed: true) } }
-        } message: { _ in
-            Text("Confirm that you did this workout indoors. Outwrk will recalculate your indoor rowing records.")
-        }
+
     }
 
     @ViewBuilder
@@ -766,12 +748,22 @@ struct RunningRecordsView: View {
                                 recordLine(metric.title, date: record.date, result: result)
                             }
                         } else {
-                            LabeledContent(metric.title, value: "No record")
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(metric.title)
+                                Text(workoutEmptyMessage(metric, activity: activity))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
                 if activity == .stairmaster || activity == .indoorRowing {
                     workoutLog(for: activity)
+                } else if refreshWorkoutLog != nil,
+                          !activity.metrics.contains(where: { workoutBest(WorkoutPerformanceKey(activity: activity, metric: $0)) != nil }) {
+                    Button(refreshingWorkouts ? "Syncing Apple Health…" : "Sync Apple Health", systemImage: "arrow.clockwise") {
+                        Task { await refreshRecords() }
+                    }
+                    .disabled(refreshingWorkouts)
                 }
             }
         case .calories:
@@ -831,12 +823,20 @@ struct RunningRecordsView: View {
         }
     }
 
+    private func workoutEmptyMessage(_ metric: WorkoutRecordMetric, activity: WorkoutRecordActivity) -> String {
+        if metric.minimumDuration != nil { return "A recorded value from a workout of at least 30 minutes is required." }
+        if metric == .distance, activity == .indoorRowing { return "Add distance in My Workout Log or sync recorded distance from Apple Health." }
+        if metric == .floors || metric == .floorRate { return "Add floors in My Workout Log or sync recorded floors from Apple Health." }
+        return "Sync Apple Health to check for qualifying workouts."
+    }
+
     private func workoutBest(_ key: WorkoutPerformanceKey) -> (WorkoutPerformance, Bool)? {
+        let cached = refreshedHealthRecords ?? self.cached
         let editable = (key.activity == .stairmaster && [.floors, .floorRate].contains(key.metric)) ||
             (key.activity == .indoorRowing && [.distance, .speed].contains(key.metric))
         let start = period.start(at: Date())
         guard editable, !workoutEdits.isEmpty,
-              let log = cached.editableWorkouts?.filter({ $0.activity == key.activity && $0.rowingNeedsConfirmation != true && $0.date >= start }),
+              let log = cached.editableWorkouts?.filter({ $0.activity == key.activity && $0.date >= start }),
               log.contains(where: { workoutEdits[$0.id] != nil }) else {
             return best(in: cached.recentWorkouts?[key],
                     allTime: cached.workoutHistory?[key]?.first, date: \.date).map { ($0, false) }
@@ -850,64 +850,57 @@ struct RunningRecordsView: View {
 
     private func workoutLog(for activity: WorkoutRecordActivity) -> some View {
         let entries = (refreshedWorkoutLog ?? cached.editableWorkouts ?? []).filter { $0.activity == activity }
+        let shown = needsReviewOnly ? entries.filter { workoutEdits[$0.id] == nil && $0.measuredValue == nil } : entries
         let metric: WorkoutRecordMetric = activity == .stairmaster ? .floors : .distance
+        let missing = activity == .stairmaster ? "Add floors" : "Add distance"
         return Section("Workout Log") {
-            if entries.isEmpty {
-                Text("Sync All Data to load your workouts.")
+            if !entries.isEmpty {
+                Toggle("Needs review only", isOn: $needsReviewOnly)
+                    .onChange(of: needsReviewOnly) { _, _ in workoutLogLimit = 25 }
+            }
+            if shown.isEmpty {
+                Text(entries.isEmpty ? "No \(activity.title.lowercased()) workouts in this log yet." : "Every workout has a value.")
                     .foregroundStyle(.secondary)
             }
-            ForEach(entries.prefix(workoutLogLimit)) { workout in
+            ForEach(shown.prefix(workoutLogLimit)) { workout in
                 let edited = workoutEdits[workout.id]
                 let value = edited ?? workout.measuredValue
-                if workout.rowingNeedsConfirmation == true {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(workout.date.formatted(date: .abbreviated, time: .shortened))
-                        Text(WorkoutRecordMetric.duration.display(workout.duration) + " · Indoor status unconfirmed")
+                Button {
+                    editingWorkout = workout
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(workout.date.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.primary)
+                        Text([WorkoutRecordMetric.duration.display(workout.duration),
+                              workout.activeCalories.map(WorkoutRecordMetric.calories.display)]
+                            .compactMap { $0 }.joined(separator: " · "))
                             .font(.subheadline).foregroundStyle(.secondary)
-                        Button("Count as Indoor Rowing") { pendingRowingConfirmation = workout }
-                            .disabled(updatingRowing || refreshWorkoutLog == nil)
-                    }
-                } else {
-                    Button {
-                        editingWorkout = workout
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(workout.date.formatted(date: .abbreviated, time: .shortened))
-                                .foregroundStyle(.primary)
-                            Text([WorkoutRecordMetric.duration.display(workout.duration),
-                                  value.map(metric.display) ?? "Add " + (activity == .stairmaster ? "floors" : "distance"),
-                                  edited == nil ? nil : "Manual"].compactMap { $0 }.joined(separator: " · "))
-                                .font(.subheadline).foregroundStyle(.secondary)
-                        }
-                    }
-                    .disabled(!workoutEditsReady)
-                    if workout.rowingConfirmedByUser == true {
-                        Button("Undo indoor confirmation") { Task { await confirmRowing(workout, confirmed: false) } }
-                            .disabled(updatingRowing || refreshWorkoutLog == nil)
+                        Label(value.map(metric.display) ?? missing,
+                              systemImage: value == nil ? "exclamationmark.circle" : "pencil")
+                            .font(.caption)
                     }
                 }
+                .buttonStyle(.plain)
+                .disabled(!workoutEditsReady)
             }
-            if updatingRowing { ProgressView("Rechecking rowing records…") }
-            if entries.count > workoutLogLimit {
+            if shown.count > workoutLogLimit {
                 Button("Show older workouts") { workoutLogLimit += 25 }
             }
-            if !entries.isEmpty {
-                Text("Edits update Personal Records on this iPhone.")
-                    .font(.footnote).foregroundStyle(.secondary)
+            if refreshWorkoutLog != nil {
+                Button(refreshingWorkouts ? "Syncing Apple Health…" : "Sync Apple Health", systemImage: "arrow.clockwise") {
+                    Task { await refreshRecords() }
+                }
+                .disabled(refreshingWorkouts)
             }
         }
     }
 
-    private func confirmRowing(_ workout: EditableWorkout, confirmed: Bool) async {
-        guard !updatingRowing, let refreshWorkoutLog else { return }
-        updatingRowing = true
-        defer { updatingRowing = false }
-        do {
-            try workout.setIndoorRowingConfirmed(confirmed)
-            refreshedWorkoutLog = await refreshWorkoutLog().editableWorkouts
-        } catch {
-            errorMessage = "The rowing classification could not be saved."
-        }
+    private func refreshRecords() async {
+        guard !refreshingWorkouts, let refreshWorkoutLog else { return }
+        refreshingWorkouts = true
+        defer { refreshingWorkouts = false }
+        let refreshed = await refreshWorkoutLog()
+        refreshedWorkoutLog = refreshed.editableWorkouts
+        refreshedHealthRecords = refreshed
     }
 
     private func editEvidence(_ metric: EvidenceRecordMetric, value: Double?, date: Date, duration: Double = 0) {
@@ -1005,7 +998,10 @@ struct RunningRecordsView: View {
                 else if let date { LabeledContent("Date", value: recordDate(date, pacific: CaloriePeriod.allCases.contains { $0.title == title })) }
             }
             if let source {
-                Section("Source") {
+                if result != nil {
+                Section { Label("Saved on this iPhone", systemImage: "iphone") }
+            }
+            Section("Source") {
                     Text(source)
                     if let method, !method.hasSuffix(" · entered manually") { Text(method).foregroundStyle(.secondary) }
                 }

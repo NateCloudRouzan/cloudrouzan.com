@@ -439,7 +439,16 @@ struct OutworkGroupBoard: View {
         if loading { ProgressView("Loading standings") }
         if let board {
             if board.period != "all" { Text("Period starts \(board.period) · Pacific time") }
-            if board.rows.isEmpty { Text("No scores shared yet.") }
+            if board.rows.isEmpty {
+                Text(globalRecords ? "No results published to Everyone for this record yet."
+                     : "No results shared with \(activeGroupName) for this record yet.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            if board.rows.contains(where: { $0.mine == 1 }) {
+                Label(globalRecords ? "Published to Everyone" : "Shared with " + activeGroupName,
+                      systemImage: globalRecords ? "globe" : "person.2.fill")
+                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            }
             ForEach(board.rows) { row in
                 if row.rank > 25 { Text("Your rank").font(.caption).foregroundStyle(.secondary) }
                 NavigationLink {
@@ -476,8 +485,26 @@ struct OutworkGroupBoard: View {
                 }
             }
         }
-        Button("Share \(metric.title)") { confirmShare = true }
+        if !hasLocalWorkoutResult(metric), case .workout(let key) = metric {
+            if key.metric.minimumDuration != nil {
+                Text("A recorded value from a workout of at least 30 minutes is required.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("Sync Apple Health to look for a personal result.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Button("Sync Apple Health", systemImage: "arrow.clockwise") {
+                Task { await syncHealthData() }
+            }
             .disabled(healthSyncInProgress)
+        }
+        Button(globalRecords ? "Publish to Everyone" : "Share with " + activeGroupName) { confirmShare = true }
+            .disabled(healthSyncInProgress || !hasLocalWorkoutResult(metric))
+    }
+
+    private func hasLocalWorkoutResult(_ metric: BoardMetric) -> Bool {
+        if case .workout(let key) = metric { return history().workoutHistory?[key]?.first != nil }
+        return true
     }
 
     private func standingName(_ row: BoardRow) -> some View {
@@ -492,6 +519,12 @@ struct OutworkGroupBoard: View {
     private func resultDetail(_ row: BoardRow, category: BoardMetric) -> some View {
         let localEvidence = matchingEvidence(for: row, category: category)
         return List {
+            if row.mine == 1 {
+                Section {
+                    Label(globalRecords ? "Published to Everyone" : "Shared with " + activeGroupName,
+                          systemImage: globalRecords ? "globe" : "person.2.fill")
+                }
+            }
             Section("Result") {
                 LabeledContent("Athlete", value: row.mine == 1 ? "You" : row.name)
                 LabeledContent("Rank", value: row.rank.formatted())

@@ -72,6 +72,7 @@ struct TodayView<Matchup: View>: View {
     @State private var standing: Standing?
     @State private var groupName: String?
     @State private var groupUnavailable = false
+    @State private var justImported = false
 
     private struct Standing: Decodable {
         let rank: Int
@@ -89,6 +90,15 @@ struct TodayView<Matchup: View>: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     weeklyCard
+                    if justImported {
+                        Label("Workouts imported from Apple Health", systemImage: "checkmark.circle.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(OutwrkPalette.accent(scheme))
+                    }
+                    if syncedAt == nil {
+                        Text("You can start a goal or join a group at any time.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     Button(action: openGoals) {
                         card("Personal Goals", symbol: "scope") {
                             if let goal = activeGoal {
@@ -145,6 +155,9 @@ struct TodayView<Matchup: View>: View {
             }
             .background(OutwrkPalette.background(scheme))
             .navigationTitle("Today")
+            .onChange(of: weeklyCalories) { before, after in
+                if before == nil, after != nil { justImported = true }
+            }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     GroupSwitcher(memberships: memberships, activeToken: token, select: selectGroup, manage: manageGroups)

@@ -49,7 +49,7 @@ struct OutworkExportApp: App {
                           syncedAt: healthSync.lastSync, publishedAt: lastGroupPublicationDate,
                           healthStatus: healthSync.message, syncing: syncingAllData, token: groupToken,
                           memberships: memberships, selectGroup: selectGroup, manageGroups: { managingGroups = true },
-                          onSync: { await syncAll() }, openGroup: openWeeklyStandings,
+                          onSync: { await syncAll(automaticallyShare: false) }, openGroup: openWeeklyStandings,
                           readGoal: { try await exporter.personalGoalProgress($0) },
                           openGoals: { selectedTab = .challenges; showingPersonalGoals = true }) {
                     CalorieChallenge(exporter: exporter, model: comparison, healthSync: healthSync,
@@ -1181,13 +1181,9 @@ private final class WorkoutExporter: ObservableObject {
         let steps = HKQuantityType(.stepCount)
         var records = WorkoutRecordSet<WorkoutPerformanceKey, WorkoutPerformance>()
         var log: [EditableWorkout] = []
-        let confirmedRows = try EditableWorkout.confirmedIndoorRows()
         for group in groups {
             try Task.checkCancellation()
             guard let first = group.first, let activity = activities[first.workoutActivityType] else { continue }
-            let manualIndoor = activity == .indoorRowing && confirmedRows.contains(first.uuid)
-            let needsConfirmation = activity == .indoorRowing && !manualIndoor
-                ? try await !qualifiesAsIndoorRowing(group) : false
             let ordered = group.sorted { $0.duration > $1.duration }
             let workout = ordered[0]
             let heartRate = workoutMeasurement(ordered, minimumDuration: WorkoutRecordMetric.heartRate.minimumDuration) {
@@ -1206,7 +1202,8 @@ private final class WorkoutExporter: ObservableObject {
                 })
                 log.append(EditableWorkout(id: first.uuid, activity: activity, date: first.startDate,
                                            duration: workout.duration, measuredValue: floors?.value,
-                                           measuredDuration: floors?.duration))
+                                           measuredDuration: floors?.duration,
+                                           activeCalories: values.first { $0.0 == .calories }?.1))
                 if let floors {
                     values.append((.floors, floors.value, floors.duration))
                     values.append((.floorRate, floors.value * 60 / floors.duration, floors.duration))
@@ -1227,8 +1224,7 @@ private final class WorkoutExporter: ObservableObject {
                     log.append(EditableWorkout(id: first.uuid, activity: activity, date: first.startDate,
                                                duration: workout.duration, measuredValue: farthest?.value,
                                                measuredDuration: farthest?.duration, measuredSpeed: speed,
-                                               rowingNeedsConfirmation: needsConfirmation,
-                                               rowingConfirmedByUser: manualIndoor))
+                                               activeCalories: values.first { $0.0 == .calories }?.1))
                     if let speed {
                         values.append((.speed, speed.value, speed.duration))
                     }
@@ -1240,7 +1236,6 @@ private final class WorkoutExporter: ObservableObject {
             default:
                 break
             }
-            guard !needsConfirmation else { continue }
             for (metric, value, duration) in values {
                 guard let value, value.isFinite, value > 0 else { continue }
                 let candidate = WorkoutPerformance(value: value, date: first.startDate, duration: duration)
@@ -1267,46 +1262,6 @@ private final class WorkoutExporter: ObservableObject {
             }
         }
         return nil
-    }
-
-    private func qualifiesAsIndoorRowing(_ workouts: [HKWorkout]) async throws -> Bool {
-        let configurations: Set<Bool> = Set(workouts.flatMap(\.workoutActivities).compactMap { activity in
-            let configuration = activity.workoutConfiguration
-            guard configuration.activityType == .rowing else { return nil }
-            switch configuration.locationType {
-            case .indoor: return true
-            case .outdoor: return false
-            default: return nil
-            }
-        })
-        if !configurations.isEmpty { return configurations == [true] }
-
-        let metadataFlags = Set(workouts.compactMap { $0.metadata?[HKMetadataKeyIndoorWorkout] as? Bool })
-        if !metadataFlags.isEmpty { return metadataFlags == [true] }
-
-        // A location pin or GPS jitter does not indicate that the row moved outdoors.
-        let associations = workouts.map { HKQuery.predicateForObjects(from: $0) }
-        let predicate = associations.count == 1 ? associations[0] : NSCompoundPredicate(orPredicateWithSubpredicates: associations)
-        let query = HKSampleQueryDescriptor(predicates: [.workoutRoute(predicate)], sortDescriptors: [])
-        do {
-            let routes = try await query.result(for: store)
-            for route in routes where route.count > 1 {
-                var anchor: CLLocation?
-                for try await point in HKWorkoutRouteQueryDescriptor(route).results(for: store) {
-                    try Task.checkCancellation()
-                    guard (0...35).contains(point.horizontalAccuracy),
-                          CLLocationCoordinate2DIsValid(point.coordinate) else { continue }
-                    if let anchor {
-                        if point.distance(from: anchor) >= 75 { return false }
-                    } else {
-                        anchor = point
-                    }
-                }
-            }
-        } catch {
-            try Task.checkCancellation()
-        }
-        return true
     }
 
     private func workoutEnvironment(for workouts: [HKWorkout]) -> WorkoutEnvironment {
