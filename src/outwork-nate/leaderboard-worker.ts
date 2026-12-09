@@ -88,6 +88,20 @@ async function readPayload(request: Request, limit = 4096): Promise<Record<strin
   }
 }
 
+function validEvidenceData(data: unknown): data is string {
+  return typeof data === "string" && data.length >= 16 && data.length <= 5_592_408 &&
+    data.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(data);
+}
+
+function evidenceByteCount(data: string) {
+  return data.length / 4 * 3 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+}
+
+function isEvidenceJPEG(data: string) {
+  return atob(data.slice(0, 4)).startsWith("\xff\xd8\xff") &&
+    atob(data.slice(-8)).endsWith("\xff\xd9");
+}
+
 type Member = { id: string; name: string; group_id: string; group_name: string; avatar: string | null };
 type Score = { metric: string; value: number; achieved: string; source: string };
 
@@ -244,7 +258,8 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
         WHERE e.id = ? AND m.group_id = ? ORDER BY p.part`)
         .bind(evidenceID, member.group_id).all<{ type: string; data: string }>();
       if (!results.length) return reply({ error: "Evidence is unavailable." }, 404);
-      return reply({ type: results[0].type, data: results.map(part => part.data).join("") });
+      const [data, secondPhoto] = results.map(part => part.data).join("").split(".", 2);
+      return reply({ type: results[0].type, data, secondPhoto });
     }
 
     if (evidenceID && request.method === "DELETE") {
@@ -255,7 +270,7 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
 
     if (evidenceID && request.method === "PUT") {
       const payload = await readPayload(request, 5_600_000).catch(() => null);
-      const { activity, achieved, amount, duration, type, data } = payload ?? {};
+      const { activity, achieved, amount, duration, type, data, secondPhoto } = payload ?? {};
       if (typeof activity !== "string" ||
           (activity !== "stairmaster" && activity !== "indoor-rowing" && !recordEvidenceMetrics.has(activity)) ||
           !validDay(achieved) || achieved < "1900-01-01" || achieved > current.today ||
@@ -265,13 +280,14 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
           duration < (activity === "workout-cycling-heart-rate" ? 1800 : recordEvidenceMetrics.has(activity) ? 0 : 0.01) ||
           duration > 604800 ||
           (type !== "image/jpeg" && type !== "video/mp4" && type !== "video/quicktime") ||
-          typeof data !== "string" || data.length < 16 || data.length > 5_592_408 || data.length % 4 !== 0 ||
-          !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+          !validEvidenceData(data) ||
+          (secondPhoto !== undefined && (type !== "image/jpeg" || !validEvidenceData(secondPhoto) ||
+            evidenceByteCount(data) + evidenceByteCount(secondPhoto) > 4 * 1024 * 1024))) {
         return reply({ error: "Enter a valid result and attach a photo or video up to 4 MB." }, 400);
       }
       const header = atob(data.slice(0, 16));
       const validMedia = type === "image/jpeg"
-        ? header.startsWith("\xff\xd8\xff") && atob(data.slice(-4)).endsWith("\xff\xd9")
+        ? isEvidenceJPEG(data) && (secondPhoto === undefined || isEvidenceJPEG(secondPhoto))
         : header.slice(4, 8) === "ftyp";
       if (!validMedia) {
         return reply({ error: "Choose a valid JPEG photo, MP4 video, or QuickTime clip." }, 400);
@@ -287,9 +303,10 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
           .bind(member.id, evidenceID, activity, achieved, amount, duration, type, new Date().toISOString()),
         db.prepare("DELETE FROM outwork_workout_evidence_parts WHERE member_id = ? AND id = ?").bind(member.id, evidenceID),
       ];
-      for (let offset = 0; offset < data.length; offset += 90_000) {
+      const storedMedia = secondPhoto === undefined ? data : data + "." + secondPhoto;
+      for (let offset = 0; offset < storedMedia.length; offset += 90_000) {
         writes.push(db.prepare("INSERT INTO outwork_workout_evidence_parts VALUES (?, ?, ?, ?)")
-          .bind(member.id, evidenceID, offset / 90_000, data.slice(offset, offset + 90_000)));
+          .bind(member.id, evidenceID, offset / 90_000, storedMedia.slice(offset, offset + 90_000)));
       }
       await db.batch(writes);
       return reply({ shared: true });

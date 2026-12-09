@@ -1278,16 +1278,34 @@ struct WorkoutEvidencePreview: View {
     }
 }
 
+private struct SharedWorkoutEvidence: Decodable {
+    let type: String
+    let data: Data
+    let secondPhoto: Data?
+}
+
 struct SharedWorkoutEvidenceView: View {
     let id: String
     let token: String?
-    @State private var evidence: WorkoutEvidence?
+    @State private var evidence: SharedWorkoutEvidence?
     @State private var error: String?
 
     var body: some View {
         Group {
             if let evidence {
-                WorkoutEvidencePreview(evidence: evidence)
+                if let second = evidence.secondPhoto {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            Text("Photo 1").font(.headline)
+                            WorkoutEvidencePreview(evidence: WorkoutEvidence(type: evidence.type, data: evidence.data))
+                            Text("Photo 2").font(.headline)
+                            WorkoutEvidencePreview(evidence: WorkoutEvidence(type: "image/jpeg", data: second))
+                        }
+                        .padding()
+                    }
+                } else {
+                    WorkoutEvidencePreview(evidence: WorkoutEvidence(type: evidence.type, data: evidence.data))
+                }
             } else if let error {
                 Text(error).foregroundStyle(.secondary)
             } else {
@@ -1298,7 +1316,7 @@ struct SharedWorkoutEvidenceView: View {
         .task {
             do {
                 let data = try await sendGroupRequest("workout-evidence/" + id, token: token)
-                evidence = try JSONDecoder().decode(WorkoutEvidence.self, from: data)
+                evidence = try JSONDecoder().decode(SharedWorkoutEvidence.self, from: data)
             } catch { self.error = error.localizedDescription }
         }
     }
@@ -1306,7 +1324,8 @@ struct SharedWorkoutEvidenceView: View {
 
 private struct LocalWorkoutAttachment: Codable {
     let id: UUID
-    let evidence: WorkoutEvidence
+    var evidence: WorkoutEvidence
+    var secondPhoto: Data?
     var shared = false
 
 }
@@ -1318,6 +1337,7 @@ private struct WorkoutEvidenceSubmission: Encodable {
     let duration: Double
     let type: String
     let data: Data
+    let secondPhoto: Data?
 }
 
 private enum WorkoutEvidenceTarget {
@@ -1369,6 +1389,7 @@ private struct WorkoutMetricEditor: View {
     @State private var error: String?
     @State private var attachment: LocalWorkoutAttachment?
     @State private var picker: PhotosPickerItem?
+    @State private var secondPicker: PhotosPickerItem?
     @State private var working = false
     @State private var confirmShare = false
     @State private var message: String?
@@ -1420,8 +1441,26 @@ private struct WorkoutMetricEditor: View {
                             WorkoutEvidencePreview(evidence: attachment.evidence)
                                 .navigationTitle("Workout Evidence")
                         } label: {
-                            Label(attachment.evidence.type == "image/jpeg" ? "View photo" : "View video",
+                            Label(attachment.evidence.type == "image/jpeg"
+                                  ? (attachment.secondPhoto == nil ? "View photo" : "View photo 1") : "View video",
                                   systemImage: attachment.evidence.type == "image/jpeg" ? "photo" : "video")
+                        }
+                        if attachment.evidence.type == "image/jpeg" {
+                            if let second = attachment.secondPhoto {
+                                NavigationLink {
+                                    WorkoutEvidencePreview(evidence: WorkoutEvidence(type: "image/jpeg", data: second))
+                                        .navigationTitle("Photo 2")
+                                } label: {
+                                    Label("View photo 2", systemImage: "photo")
+                                }
+                                Button("Remove Second Photo", role: .destructive) { removeSecondPhoto() }
+                                    .disabled(working)
+                            }
+                            PhotosPicker(selection: $secondPicker, matching: .images) {
+                                Label(attachment.secondPhoto == nil ? "Add Second Photo" : "Replace Second Photo",
+                                      systemImage: "photo.badge.plus")
+                            }
+                            .disabled(working)
                         }
                         if attachment.shared {
                             Button("Stop Sharing with Group", role: .destructive) { Task { await updateSharing(false) } }
@@ -1434,11 +1473,11 @@ private struct WorkoutMetricEditor: View {
                             .disabled(working || amount == nil || duration == nil)
                     }
                     if attachment?.shared != true {
-                        PhotosPicker(selection: $picker, matching: .any(of: [.images, .videos])) {
+                        PhotosPicker(selection: $picker, matching: attachment?.secondPhoto == nil ? .any(of: [.images, .videos]) : .images) {
                             Label(attachment == nil ? "Attach Photo or Video" : "Replace Attachment", systemImage: "paperclip")
                         }
                         .disabled(working || !attachmentReady || (target.record != nil && (amount == nil || duration == nil)))
-                        Text("Photos and short clips up to 4 MB stay private until you share.")
+                        Text("Up to two photos or one short video. Attachments stay private until you share. The total limit is 4 MB.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     if working { ProgressView() }
@@ -1478,6 +1517,10 @@ private struct WorkoutMetricEditor: View {
                 guard let item else { return }
                 Task { await attach(item) }
             }
+            .onChange(of: secondPicker) { _, item in
+                guard let item else { return }
+                Task { await attachSecondPhoto(item) }
+            }
             .confirmationDialog("Share this result and attachment with your group?", isPresented: $confirmShare, titleVisibility: .visible) {
                 Button("Share with Group") { Task { await updateSharing(true) } }
             } message: {
@@ -1491,12 +1534,47 @@ private struct WorkoutMetricEditor: View {
         working = true
         defer { working = false; picker = nil }
         do {
-            let entry = LocalWorkoutAttachment(id: UUID(), evidence: try await WorkoutEvidence.pick(item))
+            let media = try await WorkoutEvidence.pick(item)
+            let second = attachment?.secondPhoto
+            guard media.data.count + (second?.count ?? 0) <= WorkoutEvidence.limit else {
+                self.error = "Both photos must fit within 4 MB total."
+                return
+            }
+            let entry = LocalWorkoutAttachment(id: attachment?.id ?? UUID(), evidence: media, secondPhoto: second)
             if target.record != nil, let amount, let duration { try onSave(amount, date, duration) }
             try RecordStorage.save(entry, to: target.filename)
             attachment = entry
             error = nil
         } catch { self.error = "Choose a photo or an MP4 or QuickTime clip under 4 MB." }
+    }
+
+    private func attachSecondPhoto(_ item: PhotosPickerItem) async {
+        guard var entry = attachment, entry.evidence.type == "image/jpeg" else { return }
+        working = true
+        defer { working = false; secondPicker = nil }
+        do {
+            let photo = try await WorkoutEvidence.pick(item)
+            guard photo.type == "image/jpeg", entry.evidence.data.count + photo.data.count <= WorkoutEvidence.limit else {
+                error = "Both photos must fit within 4 MB total."
+                return
+            }
+            entry.secondPhoto = photo.data
+            try saveSecondPhotoChange(entry)
+        } catch { self.error = "The second photo could not be saved." }
+    }
+
+    private func removeSecondPhoto() {
+        guard var entry = attachment else { return }
+        entry.secondPhoto = nil
+        do { try saveSecondPhotoChange(entry) }
+        catch { self.error = "The second photo could not be removed." }
+    }
+
+    private func saveSecondPhotoChange(_ entry: LocalWorkoutAttachment) throws {
+        try RecordStorage.save(entry, to: target.filename)
+        attachment = entry
+        error = nil
+        message = entry.shared ? "Tap Update Shared Result to apply this change to the group." : nil
     }
 
     private func removeAttachment() {
@@ -1522,7 +1600,7 @@ private struct WorkoutMetricEditor: View {
                 try onSave(amount, date, duration)
                 let result = WorkoutEvidenceSubmission(activity: target.key,
                     achieved: BoardRecordSharing.boardDate(date), amount: amount, duration: duration,
-                    type: entry.evidence.type, data: entry.evidence.data)
+                    type: entry.evidence.type, data: entry.evidence.data, secondPhoto: entry.secondPhoto)
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = .withoutEscapingSlashes
                 let body = try encoder.encode(result)
