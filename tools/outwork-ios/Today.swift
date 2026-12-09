@@ -22,16 +22,30 @@ struct OutwrkTint: ViewModifier {
 enum RecordsScope: String, CaseIterable, Identifiable {
     case personal = "Personal", group = "Group", everyone = "Everyone"
     var id: Self { self }
+
+    var description: String {
+        switch self {
+        case .personal: "Shows your records from Apple Health and entries you’ve added."
+        case .group: "Shows records shared by members of your selected group."
+        case .everyone: "Shows records from anyone on Outwrk who shared them with everyone."
+        }
+    }
 }
 
 struct RecordScopePicker: View {
     @Binding var selection: RecordsScope
 
     var body: some View {
-        Picker("Record scope", selection: $selection) {
-            ForEach(RecordsScope.allCases) { Text($0.rawValue).tag($0) }
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Record scope", selection: $selection) {
+                ForEach(RecordsScope.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            Text(selection.description)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .pickerStyle(.segmented)
         .listRowBackground(Color.clear)
     }
 }
