@@ -19,6 +19,8 @@
 		A00000000000000000000024 /* Privacy manifest in Resources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000016; };
 		A00000000000000000000025 /* PersonalGoals.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000027; };
 		A00000000000000000000026 /* PersonalGoals.swift in Outwrk Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000027; };
+		A00000000000000000000028 /* Today.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000002A; };
+		A00000000000000000000029 /* Today.swift in Outwrk Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000002A; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -33,6 +35,7 @@
 		A00000000000000000000016 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		A00000000000000000000017 /* OutwrkFriends.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = OutwrkFriends.entitlements; sourceTree = "<group>"; };
 		A00000000000000000000027 /* PersonalGoals.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersonalGoals.swift; sourceTree = "<group>"; };
+		A0000000000000000000002A /* Today.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Today.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -43,6 +46,7 @@
 				A00000000000000000000014 /* GroupLeaderboard.swift */,
 				A00000000000000000000012 /* RunningRecords.swift */,
 				A00000000000000000000027 /* PersonalGoals.swift */,
+				A0000000000000000000002A /* Today.swift */,
 				A00000000000000000000016 /* PrivacyInfo.xcprivacy */,
 				A00000000000000000000017 /* OutwrkFriends.entitlements */,
 				A00000000000000000000004 /* OutworkExport.entitlements */,
@@ -155,6 +159,7 @@
 				A00000000000000000000013 /* GroupLeaderboard.swift in Sources */,
 				A00000000000000000000011 /* RunningRecords.swift in Sources */,
 				A00000000000000000000025 /* PersonalGoals.swift in Sources */,
+				A00000000000000000000028 /* Today.swift in Sources */,
 				A00000000000000000000001 /* OutworkExportApp.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -162,7 +167,7 @@
 		A00000000000000000000019 /* Outwrk Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (A00000000000000000000020, A00000000000000000000021, A00000000000000000000022, A00000000000000000000026);
+			files = (A00000000000000000000020, A00000000000000000000021, A00000000000000000000022, A00000000000000000000026, A00000000000000000000029);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
@@ -203,7 +208,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = OutwrkFriends.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 51;
+				CURRENT_PROJECT_VERSION = 52;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Outwrk;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
