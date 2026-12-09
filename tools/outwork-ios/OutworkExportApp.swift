@@ -1180,7 +1180,9 @@ private final class WorkoutExporter: ObservableObject {
         for group in groups {
             try Task.checkCancellation()
             guard let first = group.first, let activity = activities[first.workoutActivityType] else { continue }
-            if activity == .indoorRowing && workoutEnvironment(for: group) != .indoor { continue }
+            if activity == .indoorRowing {
+                guard try await qualifiesAsIndoorRowing(group) else { continue }
+            }
             let ordered = group.sorted { $0.duration > $1.duration }
             let workout = ordered[0]
             let heartRate = workoutMeasurement(ordered, minimumDuration: WorkoutRecordMetric.heartRate.minimumDuration) {
@@ -1257,6 +1259,34 @@ private final class WorkoutExporter: ObservableObject {
             }
         }
         return nil
+    }
+
+    private func qualifiesAsIndoorRowing(_ workouts: [HKWorkout]) async throws -> Bool {
+        let metadataFlags = Set(workouts.compactMap { $0.metadata?[HKMetadataKeyIndoorWorkout] as? Bool })
+        if !metadataFlags.isEmpty { return metadataFlags == [true] }
+
+        let configurations: Set<Bool> = Set(workouts.flatMap(\.workoutActivities).compactMap { activity in
+            let configuration = activity.workoutConfiguration
+            guard configuration.activityType == .rowing else { return nil }
+            switch configuration.locationType {
+            case .indoor: return true
+            case .outdoor: return false
+            default: return nil
+            }
+        })
+        if !configurations.isEmpty { return configurations == [true] }
+
+        // A stationary workout can have a location pin without a recorded GPS track.
+        let associations = workouts.map { HKQuery.predicateForObjects(from: $0) }
+        let predicate = NSCompoundPredicate(orPredicateWithSubpredicates: associations)
+        let query = HKSampleQueryDescriptor(predicates: [.workoutRoute(predicate)], sortDescriptors: [])
+        do {
+            let routes = try await query.result(for: store)
+            return !routes.contains { $0.count > 1 }
+        } catch {
+            try Task.checkCancellation()
+            return false
+        }
     }
 
     private func workoutEnvironment(for workouts: [HKWorkout]) -> WorkoutEnvironment {
