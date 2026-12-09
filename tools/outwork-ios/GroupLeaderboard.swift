@@ -298,6 +298,16 @@ struct OutworkGroupBoard: View {
                                 }
                             }
                         }
+                        if workoutCategory == .running || workoutCategory == .biking {
+                            Section {
+                                NavigationLink {
+                                    RunningRecordsView(cached: history(), weightEnabled: false, syncMessage: nil,
+                                                       evidenceRunningOnly: workoutCategory == .running)
+                                } label: {
+                                    Label("My Evidence Entries", systemImage: "paperclip")
+                                }
+                            }
+                        }
                     } else if category == .calories {
                         Section(recordRange == .allTime ? "All-Time Calorie Records" : "Calorie Records") {
                             ForEach(CaloriePeriod.allCases) { period in

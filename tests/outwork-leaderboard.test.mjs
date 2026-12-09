@@ -801,3 +801,23 @@ test("workout evidence requires media, stays in the group, and can be withdrawn"
   await endpoint(path, { method: "DELETE", token: owner });
   assert.equal((await endpoint(path, { token: teammate })).status, 404);
 });
+
+test("running and biking evidence ranks in the group and accepts result corrections", async () => {
+  const { endpoint, join } = fixture();
+  const owner = await join("Athlete");
+  const reader = await join("Reader");
+  const path = "workout-evidence/00000000-0000-4000-8000-000000000002";
+  const share = (activity, amount, duration = 0) => endpoint(path, { method: "PUT", token: owner, data: {
+    activity, amount, duration, achieved: "2024-06-01", type: "video/mp4",
+    data: Buffer.from("0000ftypisom0000").toString("base64"),
+  } });
+  const scores = async (metric, scope = "") => (await endpoint("board?metric=" + metric + scope, { token: reader })).body.rows;
+  assert.equal((await share("5K", 1500)).status, 200);
+  assert.equal((await share("5K", 1550)).status, 200);
+  assert.deepEqual((await scores("5K")).map(row => [row.value, row.source]), [[1550, "manual-evidence"]]);
+  assert.deepEqual(await scores("5K", "&scope=all-users"), []);
+  assert.equal((await share("workout-cycling-heart-rate", 170, 1799)).status, 400);
+  assert.equal((await share("workout-cycling-heart-rate", 170, 1800)).status, 200);
+  assert.deepEqual((await scores("workout-cycling-heart-rate")).map(row => row.value), [170]);
+  assert.deepEqual(await scores("5K"), []);
+});

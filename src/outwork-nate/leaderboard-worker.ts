@@ -31,6 +31,10 @@ const metrics = new Set([
   "Farthest Ride", "Longest Ride", "Most Calories on a Ride",
   "Most in an hour", "Most in a day", "Most in a week", "Most in a month",
 ]);
+const recordEvidenceMetrics = new Set([
+  ...fastest, "Farthest Run", "Longest Run", "Farthest Ride", "Longest Ride",
+  "Most Calories on a Ride", "workout-cycling-heart-rate",
+]);
 const sources = new Set(["health", "gps", "screenshot", "whole-run"]);
 const reply = (value: unknown, status = 200) => Response.json(value, {
   status, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" },
@@ -252,11 +256,14 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
     if (evidenceID && request.method === "PUT") {
       const payload = await readPayload(request, 5_600_000).catch(() => null);
       const { activity, achieved, amount, duration, type, data } = payload ?? {};
-      if ((activity !== "stairmaster" && activity !== "indoor-rowing") ||
+      if (typeof activity !== "string" ||
+          (activity !== "stairmaster" && activity !== "indoor-rowing" && !recordEvidenceMetrics.has(activity)) ||
           !validDay(achieved) || achieved < "1900-01-01" || achieved > current.today ||
           typeof amount !== "number" || !Number.isFinite(amount) || amount < 0.01 || amount > 1_700_000 ||
           (activity === "stairmaster" && !Number.isInteger(amount)) ||
-          typeof duration !== "number" || !Number.isFinite(duration) || duration <= 0 || duration > 604800 ||
+          typeof duration !== "number" || !Number.isFinite(duration) ||
+          duration < (activity === "workout-cycling-heart-rate" ? 1800 : recordEvidenceMetrics.has(activity) ? 0 : 0.01) ||
+          duration > 604800 ||
           (type !== "image/jpeg" && type !== "video/mp4" && type !== "video/quicktime") ||
           typeof data !== "string" || data.length < 16 || data.length > 5_592_408 || data.length % 4 !== 0 ||
           !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
@@ -1111,7 +1118,7 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
         "workout-stairmaster-floors-per-minute": ["stairmaster", "e.amount * 60 / e.duration"],
         "workout-indoor-rowing-distance": ["indoor-rowing", "e.amount"],
         "workout-indoor-rowing-speed": ["indoor-rowing", "e.amount / e.duration"],
-      } as Record<string, string[]>)[metric];
+      } as Record<string, string[]>)[metric] || (!global && recordEvidenceMetrics.has(metric) ? [metric, "e.amount"] : null);
       const evidenceRows = evidenceMetric ? `UNION ALL
         SELECT m.id, m.name, m.avatar, round(${evidenceMetric[1]}, 2), e.achieved, 'manual-evidence', e.updated, e.id
         FROM outwork_workout_evidence e JOIN outwork_members m ON m.id = e.member_id
