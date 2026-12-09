@@ -282,7 +282,10 @@ struct OutworkExportApp: App {
 
     private func personalRecords(scope: Binding<RecordsScope>? = nil) -> some View {
         RunningRecordsView(cached: healthSync.cached, weightEnabled: healthSync.weightEnabled,
-                           syncMessage: healthSync.message, refreshWorkoutLog: { await syncAll(automaticallyShare: false) },
+                           syncMessage: healthSync.message, refreshWorkoutLog: {
+                               await syncAll(automaticallyShare: false)
+                               return healthSync.cached
+                           },
                            scopeSelection: scope,
                            categorySelection: $recordCategory, workoutSelection: workoutSelection)
     }

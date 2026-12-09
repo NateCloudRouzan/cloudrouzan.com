@@ -296,7 +296,10 @@ struct OutworkGroupBoard: View {
                             Section {
                                 NavigationLink {
                                     RunningRecordsView(cached: history(), weightEnabled: false, syncMessage: nil,
-                                                       workoutLogOnly: activity, refreshWorkoutLog: syncHealthData)
+                                                       workoutLogOnly: activity, refreshWorkoutLog: {
+                                                           await syncHealthData()
+                                                           return history()
+                                                       })
                                 } label: {
                                     Label("My Workout Log", systemImage: "list.bullet.clipboard")
                                 }

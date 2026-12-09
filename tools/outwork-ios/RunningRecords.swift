@@ -529,7 +529,7 @@ struct RunningRecordsView: View {
     let weightEnabled: Bool
     let syncMessage: String?
     var workoutLogOnly: WorkoutRecordActivity? = nil
-    var refreshWorkoutLog: (() async -> Void)? = nil
+    var refreshWorkoutLog: (() async -> CachedHealthRecords)? = nil
     var evidenceRunningOnly: Bool? = nil
     var scopeSelection: Binding<RecordsScope>? = nil
     var categorySelection: Binding<RecordBoardCategory>? = nil
@@ -540,6 +540,7 @@ struct RunningRecordsView: View {
     @State private var manualStoreReady = false
     @State private var manualRecords: [String: ManualRunRecord] = [:]
     @State private var updatingRowing = false
+    @State private var refreshedWorkoutLog: [EditableWorkout]?
     @State private var pendingRowingConfirmation: EditableWorkout?
     @State private var workoutEdits: [UUID: Double] = [:]
     @State private var workoutEditsReady = false
@@ -848,7 +849,7 @@ struct RunningRecordsView: View {
     }
 
     private func workoutLog(for activity: WorkoutRecordActivity) -> some View {
-        let entries = cached.editableWorkouts?.filter { $0.activity == activity } ?? []
+        let entries = (refreshedWorkoutLog ?? cached.editableWorkouts ?? []).filter { $0.activity == activity }
         let metric: WorkoutRecordMetric = activity == .stairmaster ? .floors : .distance
         return Section("Workout Log") {
             if entries.isEmpty {
@@ -903,7 +904,7 @@ struct RunningRecordsView: View {
         defer { updatingRowing = false }
         do {
             try workout.setIndoorRowingConfirmed(confirmed)
-            await refreshWorkoutLog()
+            refreshedWorkoutLog = await refreshWorkoutLog().editableWorkouts
         } catch {
             errorMessage = "The rowing classification could not be saved."
         }
