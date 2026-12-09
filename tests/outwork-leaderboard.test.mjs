@@ -821,3 +821,20 @@ test("running and biking evidence ranks in the group and accepts result correcti
   assert.deepEqual((await scores("workout-cycling-heart-rate")).map(row => row.value), [170]);
   assert.deepEqual(await scores("5K"), []);
 });
+
+test("two JPEG attachments round trip and can return to one attachment", async () => {
+  const { endpoint, join } = fixture();
+  const token = await join("Athlete");
+  const path = "workout-evidence/00000000-0000-4000-8000-000000000003";
+  const jpeg = (length) => Buffer.concat([Buffer.from([255, 216, 255]), Buffer.alloc(length),
+    Buffer.from([255, 217])]).toString("base64");
+  const first = jpeg(100_000);
+  const second = jpeg(200_001);
+  const result = { activity: "5K", amount: 1500, duration: 0, achieved: "2024-06-01", type: "image/jpeg", data: first };
+  const share = (data) => endpoint(path, { method: "PUT", token, data });
+  assert.equal((await share({ ...result, secondPhoto: second })).status, 200);
+  assert.deepEqual((await endpoint(path, { token })).body, { type: "image/jpeg", data: first, secondPhoto: second });
+  assert.equal((await share({ ...result, secondPhoto: "not-a-photo" })).status, 400);
+  assert.equal((await share(result)).status, 200);
+  assert.deepEqual((await endpoint(path, { token })).body, { type: "image/jpeg", data: first });
+});
