@@ -89,7 +89,7 @@ struct OutworkExportApp: App {
                                 .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 14))
                             }
                             let activeGames = challengeGames(in: .inProgress)
-                            let availableGames = activeGames.filter { $0 == .sisyphus && sisyphusEnrolledDate.isEmpty }
+                            let availableGames = activeGames.filter { $0 == .sisyphus && !sisyphusJoined }
                             let joinedGames = activeGames.filter { !availableGames.contains($0) }
                             if joinedGames.isEmpty {
                                 ContentUnavailableView("No active group challenges", systemImage: "flag.checkered")
@@ -332,6 +332,12 @@ struct OutworkExportApp: App {
         }
     }
 
+    private var sisyphusJoined: Bool {
+        guard let dates = challengeDates?.dates["sisyphus"] else { return false }
+        return challengeDates?.lifecycle?["sisyphus"]?.joined == true
+            || (isPrimaryMembership && dates.start <= sisyphusEnrolledDate && sisyphusEnrolledDate <= dates.end)
+    }
+
     private func challengeGames(in stage: ChallengeAPI.Stage) -> [ChallengeGame] {
         ChallengeGame.allCases.filter { challengeStage(for: $0) == stage }
     }
@@ -403,7 +409,7 @@ struct OutworkExportApp: App {
             Text(game.title).font(.headline)
             Text(dates?.label ?? defaultSchedule(for: game)).font(.caption).foregroundStyle(.secondary)
             let joined = game == .sisyphus && stage == .inProgress
-                ? !sisyphusEnrolledDate.isEmpty
+                ? sisyphusJoined
                 : challengeDates?.lifecycle?[game.rawValue]?.joined == true
             if joined {
                 Label("Joined", systemImage: "checkmark.circle.fill").font(.caption.weight(.medium))
@@ -497,7 +503,11 @@ struct OutworkExportApp: App {
             Section {
                 Text("One climber vs everyone. Each weekday, if a challenger beats the climber’s active workout calories, the climb restarts.")
                     .foregroundStyle(.secondary)
-                SisyphusChallenge(exporter: exporter, dates: challengeDates?.dates["sisyphus"])
+                SisyphusChallenge(exporter: exporter, dates: challengeDates?.dates["sisyphus"],
+                                  signup: challengeDates?.lifecycle?["sisyphus"],
+                                  useLegacyEnrollment: isPrimaryMembership,
+                                  refreshSchedule: refreshChallengeDates)
+                    .id(groupToken)
                 Text(exporter.status)
                 if exporter.stairSessions.isEmpty {
                     Button("Allow Health access and refresh") {
@@ -525,12 +535,12 @@ struct OutworkExportApp: App {
                             HStack {
                                 Text(session.start.formatted(date: .abbreviated, time: .omitted))
                                 Spacer()
-                                Text(session.consoleFloors?.formatted() ?? "Pending")
+                                Text(session.challengeFloors?.formatted() ?? "Pending")
                                     .monospacedDigit()
                                     .foregroundStyle(.secondary)
                             }
                             .accessibilityElement(children: .ignore)
-                            .accessibilityLabel("\(session.start.formatted(date: .abbreviated, time: .omitted)), \(session.consoleFloors.map { "\($0) floors" } ?? "floors pending")")
+                            .accessibilityLabel("\(session.start.formatted(date: .abbreviated, time: .omitted)), \(session.challengeFloors.map { "\($0) floors" } ?? "floors pending")")
                         }
                     }
                 }
@@ -615,8 +625,7 @@ private struct FloorEditor: View {
             Button("Save floors") {
                 guard let count = Int(floors), count > 0 else { return }
                 Task {
-                    await exporter.saveFloors(count, for: session)
-                    dismiss()
+                    if await exporter.saveFloors(count, for: session) { dismiss() }
                 }
             }
             .disabled((Int(floors) ?? 0) <= 0)
@@ -656,6 +665,7 @@ private struct EverestExport: Encodable {
         let end: Date
         let flights: Double?
         let consoleFloors: Int?
+        var challengeFloors: Double? { consoleFloors.map(Double.init) ?? flights }
         let durationSeconds: Double
         let activeCalories: Double?
         let averageHeartRate: Double?
@@ -684,15 +694,22 @@ private final class WorkoutExporter: ObservableObject {
     @Published var status = "Sync stair workouts to log floors."
     #endif
 
-    func saveFloors(_ count: Int, for session: EverestExport.Session) async {
-        var floors = UserDefaults.standard.dictionary(forKey: floorKey) as? [String: Int] ?? [:]
-        floors[session.id] = count
-        UserDefaults.standard.set(floors, forKey: floorKey)
+    func saveFloors(_ count: Int, for session: EverestExport.Session) async -> Bool {
+        guard let id = UUID(uuidString: session.id) else { return false }
+        do {
+            var edits = try EditableWorkout.loadEdits()
+            edits[id] = Double(count)
+            try EditableWorkout.saveEdits(edits)
+        } catch {
+            status = "Couldn’t save floors. Try again."
+            return false
+        }
         #if OUTWRK_ADMIN
         await refresh()
         #else
         await refreshChallengeStairs()
         #endif
+        return true
     }
 
     func refreshChallengeStairs(requestAccess: Bool = false) async {
@@ -708,7 +725,7 @@ private final class WorkoutExporter: ObservableObject {
                 try await store.requestAuthorization(toShare: [], read: [workoutType, heart, energy, flights])
             }
             let start = challengeCalendar.date(from: DateComponents(year: 2026, month: 8, day: 10))!
-            let sessions = try await workoutSessions(from: start, until: Date())
+            let sessions = try await workoutSessions(from: start, until: Date(), activities: [.stairs, .stairClimbing])
             stairSessions = stairRecords(sessions)
             #if !OUTWRK_ADMIN
             status = stairSessions.isEmpty ? "No stair workouts were visible in Apple Health." : "Stair workouts synced."
@@ -1344,6 +1361,7 @@ private final class WorkoutExporter: ObservableObject {
     private func stairRecords(_ sessions: [[HKWorkout]]) -> [EverestExport.Session] {
         let bpm = HKUnit.count().unitDivided(by: .minute())
         let floors = UserDefaults.standard.dictionary(forKey: floorKey) as? [String: Int] ?? [:]
+        let edits = (try? EditableWorkout.loadEdits()) ?? [:]
         return sessions.compactMap { group -> EverestExport.Session? in
             let type = group[0].workoutActivityType
             guard type == .stairClimbing || type == .stairs else { return nil }
@@ -1353,12 +1371,14 @@ private final class WorkoutExporter: ObservableObject {
             }
             let workout = ordered[0]
             guard workout.endDate > workout.startDate else { return nil }
-            let count = ordered.lazy.compactMap {
-                $0.statistics(for: self.flights)?.sumQuantity()?.doubleValue(for: .count())
-            }.first { $0.isFinite && $0 > 0 }
+            let count = workoutMeasurement(group.sorted { $0.duration > $1.duration }) {
+                ($0.statistics(for: self.flights)?.sumQuantity() ?? $0.totalFlightsClimbed)?.doubleValue(for: .count())
+            }?.value
+            let editedFloors = ordered.lazy.compactMap { edits[$0.uuid] }.first
+                .flatMap { Int(exactly: $0) }
             return EverestExport.Session(id: workout.uuid.uuidString, start: workout.startDate,
                                          end: workout.endDate, flights: count,
-                                         consoleFloors: ordered.lazy.compactMap { floors[$0.uuid.uuidString] }.first,
+                                         consoleFloors: editedFloors ?? ordered.lazy.compactMap { floors[$0.uuid.uuidString] }.first,
                                          durationSeconds: group.map(\.duration).max() ?? workout.duration,
                                          activeCalories: activeCalories(group),
                                          averageHeartRate: ordered.lazy.compactMap {
@@ -1674,6 +1694,7 @@ private enum ChallengeAPI {
         let phase: Stage
         let joined: Bool
         let members: Int
+        let joinedOn: String?
     }
 
     struct GroupMember: Codable, Identifiable {
@@ -1724,7 +1745,7 @@ private struct ChallengeSignupView: View {
     let status: ChallengeAPI.Lifecycle?
     let updated: () async -> Void
 
-    private struct Signup: Encodable {
+    fileprivate struct Signup: Encodable {
         let challenge: String
         let join: Bool
         let start: String
@@ -1764,6 +1785,10 @@ private struct ChallengeSignupView: View {
                         else { Task { await changeSignup(join: !joined) } }
                     }
                     .disabled(working)
+                    if game == .sisyphus {
+                        Text("Joining allows Outwrk to share your completed weekday workout calorie totals with this group during the event. Floor totals stay on your device.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 } else {
                     Text("Return to Challenges to open the event.")
                 }
@@ -2915,6 +2940,10 @@ private struct WeakLinkChallenge: View {
 private struct SisyphusChallenge: View {
     @ObservedObject var exporter: WorkoutExporter
     let dates: ChallengeAPI.DateRange?
+    let signup: ChallengeAPI.Lifecycle?
+    let useLegacyEnrollment: Bool
+    let refreshSchedule: () async -> Void
+    @State private var joinedLocally: Bool?
     @AppStorage("sisyphusEnrolledDate") private var enrolledDate = ""
     @AppStorage("sisyphusLastLoss") private var lastLoss = ""
     @AppStorage("sisyphusRestartHistory") private var storedRestarts = Data()
@@ -2947,13 +2976,20 @@ private struct SisyphusChallenge: View {
     }
 
     private var isClimber: Bool { dates?.isClimber ?? true }
+    private var legacyDate: String? {
+        useLegacyEnrollment && !enrolledDate.isEmpty && matchesEvent(enrolledDate) ? enrolledDate : nil
+    }
+
+    private var joined: Bool { joinedLocally ?? (signup?.joined == true || legacyDate != nil) }
+    private var canSync: Bool { dates?.archivedOn == nil }
 
     private var restartHistory: [Restart] {
-        if dates?.climber != nil { return sharedRestarts }
+        if dates?.climber != nil || !useLegacyEnrollment { return sharedRestarts }
         var entries = (try? JSONDecoder().decode([Restart].self, from: storedRestarts)) ?? []
         if !lastLoss.isEmpty && !entries.contains(where: { $0.date == lastLoss }) {
             entries.append(Restart(date: lastLoss, challenger: nil))
         }
+        for restart in sharedRestarts where !entries.contains(where: { $0.date == restart.date }) { entries.append(restart) }
         return entries.filter { matchesEvent($0.date) }.sorted { $0.date > $1.date }
     }
 
@@ -2981,13 +3017,13 @@ private struct SisyphusChallenge: View {
     }
 
     private var feet: Double {
-        guard isClimber, !enrolledDate.isEmpty else { return 0 }
-        let effectiveLoss = dates?.climber == nil ? lastLoss : sharedRestarts.first?.date ?? ""
+        guard isClimber, let start = dates?.start ?? (joined ? enrolledDate : nil) else { return 0 }
+        let effectiveLoss = restartHistory.first?.date ?? ""
         return exporter.stairSessions.filter {
             let day = dateKey($0.start)
-            return day >= enrolledDate && matchesEvent(day) && (!matchesEvent(effectiveLoss) || day > effectiveLoss)
-                && Self.isWeekday($0.start)
-        }.reduce(0) { $0 + Double($1.consoleFloors ?? 0) * 10 }
+            return day >= start && matchesEvent(day) && (!matchesEvent(effectiveLoss) || day > effectiveLoss)
+                && (dates?.archivedOn.map { day <= $0 } ?? true) && Self.isWeekday($0.start)
+        }.reduce(0) { $0 + ($1.challengeFloors ?? 0) * 10 }
     }
 
     private static func isWeekday(_ date: Date) -> Bool {
@@ -3026,7 +3062,11 @@ private struct SisyphusChallenge: View {
                 }
                 Text("\(feet.formatted(.number.precision(.fractionLength(0)))) ft · \(progress.formatted(.percent.precision(.fractionLength(1)))) of Everest")
                     .font(.headline)
-                Text("Weekday console floors move the boulder. A higher active workout calorie score from a group challenger sends it back to base the next challenge day. Ties keep your progress.")
+                if !joined && dates != nil {
+                    Text("Preview from your logged workouts. Join to sync scores with the group.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Text("Weekday floors from your workout log move the boulder. A higher active workout calorie score from a group challenger sends it back to base the next challenge day. Ties keep your progress.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Text("Monday–Friday · Pacific time · Estimated at 10 ft per floor")
@@ -3047,7 +3087,7 @@ private struct SisyphusChallenge: View {
             }
             if dates?.archivedOn != nil {
                 Text("This challenge is archived.").foregroundStyle(.secondary)
-            } else if enrolledDate.isEmpty {
+            } else if !joined {
                 Button("Join Sisyphus Challenge") { confirming = true }
                     .disabled(!matchesEvent(dateKey(Date())))
             } else {
@@ -3061,16 +3101,14 @@ private struct SisyphusChallenge: View {
         .confirmationDialog("Share weekday calorie totals with your private group?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Join and share") { Task { await sync(enrolling: true) } }
         } message: {
-            Text("Outwrk shares completed weekdays’ active workout calories after you join. Console floors are kept separately from group scores.")
+            Text("Outwrk shares completed weekdays’ active workout calories after you join. Floor totals stay on your device.")
         }
         .confirmationDialog("Leave Sisyphus Challenge?", isPresented: $confirmingLeave, titleVisibility: .visible) {
             Button("Leave challenge", role: .destructive) {
-                enrolledDate = ""
-                lastLoss = ""
-                status = nil
+                Task { await leaveChallenge() }
             }
         } message: {
-            Text("Future scores stop syncing. Previously shared results stay with the group, and rejoining starts a new climb.")
+            Text("Future scores stop syncing. Previously shared results stay with the group, and you can rejoin during the event.")
         }
         .task(id: portraitSelection) {
             guard let selection = portraitSelection else { return }
@@ -3088,15 +3126,15 @@ private struct SisyphusChallenge: View {
             }
         }
         .task {
-            if dates?.archivedOn == nil && !enrolledDate.isEmpty { await sync() }
-            else if dates?.climber != nil, let token = try? BoardCredential.load(),
+            if canSync && joined { await sync() }
+            else if joined, let token = try? BoardCredential.load(),
                     let data = try? await request(token: token),
                     let result = try? JSONDecoder().decode(Result.self, from: data) {
                 sharedRestarts = result.restarts ?? []
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active && dates?.archivedOn == nil && !enrolledDate.isEmpty { Task { await sync() } }
+            if phase == .active && canSync && joined { Task { await sync() } }
         }
     }
 
@@ -3122,7 +3160,7 @@ private struct SisyphusChallenge: View {
 
     @MainActor
     private func sync(enrolling: Bool = false) async {
-        guard !syncing else { return }
+        guard !syncing, canSync, enrolling || joined else { return }
         syncing = true
         defer { syncing = false }
         do {
@@ -3133,7 +3171,13 @@ private struct SisyphusChallenge: View {
             let now = Date()
             await exporter.refreshChallengeStairs(requestAccess: enrolling)
             guard token == (try BoardCredential.load()), !Task.isCancelled else { return }
-            let start = enrolling ? dateKey(now) : enrolledDate
+            if enrolling, let dates {
+                try await setSignup(true, dates: dates, token: token)
+                guard token == (try BoardCredential.load()), !Task.isCancelled else { return }
+                joinedLocally = true
+                await refreshSchedule()
+            }
+            let start = enrolling ? dateKey(now) : (signup?.joinedOn ?? legacyDate ?? dateKey(now))
             let midnight = challengeCalendar.startOfDay(for: now)
             let scoreDates = (0..<14).reversed().compactMap {
                 challengeCalendar.date(byAdding: .day, value: -$0, to: midnight)
@@ -3151,8 +3195,8 @@ private struct SisyphusChallenge: View {
             _ = try await request(token: token, body: JSONEncoder().encode(ScoreBatch(days: days)))
             let result = try JSONDecoder().decode(Result.self, from: await request(token: token))
             guard token == (try BoardCredential.load()), !Task.isCancelled else { return }
-            if enrolling { enrolledDate = start }
-            if dates?.climber != nil {
+            if enrolling && dates == nil { enrolledDate = start }
+            if dates?.climber != nil || !useLegacyEnrollment {
                 sharedRestarts = result.restarts ?? []
             } else {
                 var entries = Dictionary(uniqueKeysWithValues: restartHistory.map { ($0.date, $0) })
@@ -3168,6 +3212,30 @@ private struct SisyphusChallenge: View {
         } catch {
             status = "Couldn’t sync challenge scores. Try again when Apple Health and the leaderboard are available."
         }
+    }
+
+    private func setSignup(_ join: Bool, dates: ChallengeAPI.DateRange, token: String) async throws {
+        let signup = ChallengeSignupView.Signup(challenge: "sisyphus", join: join, start: dates.start,
+                                               end: dates.end, goal: dates.goal, averageCalories: nil, cardioFormat: nil)
+        let _: ChallengeAPI.Saved = try await ChallengeAPI.request("challenge-signup",
+            body: JSONEncoder().encode(signup), token: token)
+    }
+
+    private func leaveChallenge() async {
+        guard !syncing else { return }
+        syncing = true
+        defer { syncing = false }
+        do {
+            if let dates {
+                guard let token = try BoardCredential.load() else { return }
+                try await setSignup(false, dates: dates, token: token)
+                guard token == (try BoardCredential.load()), !Task.isCancelled else { return }
+            }
+            joinedLocally = false
+            if useLegacyEnrollment { enrolledDate = "" }
+            status = nil
+            await refreshSchedule()
+        } catch { status = error.localizedDescription }
     }
 
     private func request(token: String, body: Data? = nil) async throws -> Data {
