@@ -460,6 +460,24 @@ test("scheduled Sisyphus uses the chosen group member’s score for everyone", a
   }
 });
 
+test("Sisyphus signup and withdrawal work during the event and stay scoped to the group", async ({ mock }) => {
+  mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-09T20:00:00Z") });
+  const { endpoint, join, grantOrganizer, otherCode } = fixture();
+  const owner = await join("Organizer"), member = await join("Climber"), outsider = await join("Other", otherCode);
+  grantOrganizer(owner);
+  const event = { challenge: "sisyphus", start: "2026-12-07", end: "2026-12-11" };
+  const signup = (token, join) => endpoint("challenge-signup", { method: "PUT", token, data: { ...event, join } });
+  const state = async () => (await endpoint("challenge-dates", { token: member })).body.lifecycle.sisyphus;
+  assert.equal((await endpoint("challenge-dates", { method: "PUT", token: owner, data: event })).status, 200);
+  assert.equal((await signup(outsider, true)).status, 409);
+  assert.equal((await signup(member, true)).status, 200);
+  assert.deepEqual(await state(), { phase: "in-progress", joined: true, members: 1, joinedOn: "2026-12-09" });
+  assert.equal((await signup(member, false)).status, 200);
+  assert.deepEqual(await state(), { phase: "in-progress", joined: false, members: 0 });
+  mock.timers.setTime(new Date("2026-12-12T20:00:00Z").getTime());
+  assert.equal((await signup(member, true)).status, 409);
+});
+
 test("Army vs Navy alternates ranked signups when the event starts", async ({ mock }) => {
   mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-07T20:00:00Z") });
   const { endpoint, join, grantOrganizer } = fixture();

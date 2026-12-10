@@ -549,12 +549,13 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       const lifecycle = await Promise.all(entries.map(async ([challenge, dates]) => {
         const phase = challengePhase(current.today, dates);
         if (!dates) return [challenge, { phase, joined: false, members: 0 }] as const;
-        const roster = await db.prepare(`SELECT count(*) AS members, coalesce(max(s.member_id = ?), 0) AS joined
+        const roster = await db.prepare(`SELECT count(*) AS members, max(CASE WHEN s.member_id = ? THEN s.achieved END) AS joinedOn
           FROM outwork_scores s JOIN outwork_members m ON m.id = s.member_id
           WHERE m.group_id = ? AND s.metric = ? AND s.period = ?`)
           .bind(member.id, member.group_id, "challenge-signup:" + challenge, challengeKey(dates))
-          .first<{ joined: number; members: number }>();
-        return [challenge, { phase, joined: roster?.joined === 1, members: roster?.members ?? 0 }] as const;
+          .first<{ joinedOn: string | null; members: number }>();
+        return [challenge, { phase, joined: !!roster?.joinedOn, members: roster?.members ?? 0,
+          ...(challenge === "sisyphus" && roster?.joinedOn ? { joinedOn: roster.joinedOn } : {}) }] as const;
       }));
       const group = owner ? await db.prepare(`SELECT json_group_array(json_object('id', id, 'name', name)) AS members
         FROM (SELECT id, name FROM outwork_members WHERE group_id = ? ORDER BY name COLLATE NOCASE)`)
@@ -574,9 +575,11 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
         return reply({ error: "Choose a valid challenge." }, 400);
       }
       const dates = await challengeDates(db, member.group_id, challenge);
-      if (!dates || challengePhase(current.today, dates) !== "proposed" ||
+      const phase = challengePhase(current.today, dates);
+      const signupOpen = phase === "proposed" || (challenge === "sisyphus" && phase === "in-progress");
+      if (!dates || !signupOpen ||
           start !== dates.start || end !== dates.end || goal !== dates.goal || cardioFormat !== dates.cardioFormat) {
-        return reply({ error: "Signup is open before the scheduled start. Refresh the challenge dates." }, 409);
+        return reply({ error: "Signup is closed for these challenge dates. Refresh and try again." }, 409);
       }
       const eventKey = challengeKey(dates);
       const metric = "challenge-signup:" + challenge;
