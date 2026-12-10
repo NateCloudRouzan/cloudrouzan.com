@@ -103,6 +103,13 @@ function isEvidenceJPEG(data: string) {
 }
 
 type Member = { id: string; name: string; group_id: string; group_name: string; group_description: string | null; avatar: string | null };
+const rowingRecordMinimumSeconds = 15 * 60;
+
+function minimumWorkoutSeconds(metric: string) {
+  return metric === "workout-indoor-rowing-speed" || metric === "workout-indoor-rowing-heart-rate"
+    ? rowingRecordMinimumSeconds : 30 * 60;
+}
+
 type Score = { metric: string; value: number; achieved: string; source: string };
 
 function scoreFrom(raw: unknown, current: ReturnType<typeof periods>): Score {
@@ -121,7 +128,7 @@ function scoreFrom(raw: unknown, current: ReturnType<typeof periods>): Score {
     if (source !== "health") throw new Error();
     const duration = (raw as { workoutDuration?: unknown }).workoutDuration;
     if (timedWorkoutMetrics.has(metric) &&
-        (typeof duration !== "number" || !Number.isFinite(duration) || duration < 1800)) throw new Error();
+        (typeof duration !== "number" || !Number.isFinite(duration) || duration < minimumWorkoutSeconds(metric))) throw new Error();
   }
   return { metric, value: Math.round(value * 100) / 100, achieved, source };
 }
@@ -1191,7 +1198,7 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       const evidenceRows = evidenceMetric ? `UNION ALL
         SELECT m.id, m.name, m.avatar, round(${evidenceMetric[1]}, 2), e.achieved, 'manual-evidence', e.updated, e.id
         FROM outwork_workout_evidence e JOIN outwork_members m ON m.id = e.member_id
-        WHERE m.group_id = ? AND e.activity = ?${metric.endsWith("-speed") ? " AND e.duration >= 1800" : ""}
+        WHERE m.group_id = ? AND e.activity = ?${metric.endsWith("-speed") ? ` AND e.duration >= ${rowingRecordMinimumSeconds}` : ""}
         ${cutoff ? " AND e.achieved BETWEEN ? AND ?" : ""}` : "";
       const board = await db.prepare(`WITH results AS (
         SELECT m.id, m.name, ${global ? "NULL" : "m.avatar"} AS avatar, s.value, s.achieved, s.source, s.updated, NULL AS evidence
