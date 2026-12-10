@@ -858,6 +858,7 @@ struct OutwrkMeView<Records: View>: View {
     let weightEnabled: Bool
     let shareStatus: String?
     let dieselStatus: String?
+    @ObservedObject var workoutPush: OutwrkPushDelegate
 
     @AppStorage(BoardRecordSharing.appWideKey) private var autoAppWide = false
     @AppStorage(BoardRecordSharing.groupKey) private var autoGroup = false
@@ -956,6 +957,15 @@ struct OutwrkMeView<Records: View>: View {
                             if unreadActivity > 0 { Text(unreadActivity.formatted()).foregroundStyle(.secondary) }
                         }
                     }
+                    #if !OUTWRK_ADMIN
+                    if let token {
+                        NavigationLink {
+                            OutwrkWorkoutAlertSettings(token: token, group: activeGroupName, push: workoutPush)
+                        } label: {
+                            Label("Workout Alerts", systemImage: "bell.badge")
+                        }
+                    }
+                    #endif
                     sharingSettings
                     inviteSettings
                 }

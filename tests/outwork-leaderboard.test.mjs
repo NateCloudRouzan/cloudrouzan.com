@@ -7,13 +7,14 @@ import { outworkLeaderboard } from "../src/outwork-nate/leaderboard-worker.ts";
 
 const migration = readFileSync(new URL("../migrations/0002_outwork_leaderboard.sql", import.meta.url), "utf8");
 
-function fixture() {
+function fixture(push) {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec(migration);
   sqlite.exec(readFileSync(new URL("../migrations/0003_outwork_profile_photos.sql", import.meta.url), "utf8"));
   sqlite.exec(readFileSync(new URL("../migrations/0004_outwork_activity.sql", import.meta.url), "utf8"));
   sqlite.exec(readFileSync(new URL("../migrations/0005_outwork_workout_evidence.sql", import.meta.url), "utf8"));
   sqlite.exec(readFileSync(new URL("../migrations/0006_outwork_group_creation.sql", import.meta.url), "utf8"));
+  sqlite.exec(readFileSync(new URL("../migrations/0007_outwork_workout_alerts.sql", import.meta.url), "utf8"));
   const insertGroup = sqlite.prepare("INSERT INTO outwork_groups (id, name, invite_hash) VALUES (?, ?, ?)");
   const code = "1".repeat(32);
   const otherCode = "2".repeat(32);
@@ -44,7 +45,7 @@ function fixture() {
         ...(data && { "Content-Type": "application/json" }),
       },
       body: data && JSON.stringify(data),
-    }), url, db);
+    }), url, db, push);
     return { status: response.status, body: await response.json() };
   }
 
@@ -917,4 +918,39 @@ test("group creation limits return a retryable error after the daily allowance",
     } });
     assert.equal(made.status, index === 5 ? 429 : 201);
   }
+});
+
+
+test("workout alerts respect opt-ins, group boundaries, and workout identity", async ({ mock }) => {
+  const now = new Date("2026-12-10T20:00:00Z");
+  mock.timers.enable({ apis: ["Date"], now });
+  const key = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const pem = Buffer.from(await crypto.subtle.exportKey("pkcs8", key.privateKey)).toString("base64");
+  const sends = mock.method(globalThis, "fetch", async () => new Response(null, { status: 200 }));
+  const { endpoint, join, otherCode } = fixture({
+    OUTWRK_APNS_KEY: pem, OUTWRK_APNS_KEY_ID: "test-key", OUTWRK_APNS_TEAM_ID: "test-team",
+  });
+  const actor = await join("Diesel"), teammate = await join("Teammate"), outsider = await join("Outsider", otherCode);
+  const quiet = await join("Quiet");
+  const settings = (token, data) => endpoint("workout-alert-settings", { method: "PUT", token, data });
+  const publish = (id, endedAt) => endpoint("workout-alerts", {
+    method: "POST", token: actor, data: { id, endedAt, kind: "rowing" },
+  });
+  assert.equal((await settings(teammate, { deviceToken: "b".repeat(64) })).status, 200);
+  assert.equal((await settings(outsider, { deviceToken: "c".repeat(64) })).status, 200);
+  assert.equal((await settings(actor, { deviceToken: "d".repeat(64) })).status, 200);
+  assert.equal((await settings(quiet, { deviceToken: null })).status, 200);
+  assert.equal((await publish("0".repeat(64), +now / 1000 - 1)).body.saved, false);
+  assert.equal((await settings(actor, { share: true })).status, 200);
+  mock.timers.setTime(+now + 60_000);
+  assert.equal((await publish("1".repeat(64), +now / 1000 - 1)).body.saved, false);
+  assert.equal((await publish("2".repeat(64), +now / 1000 + 30)).body.saved, true);
+  assert.equal((await publish("2".repeat(64), +now / 1000 + 30)).body.saved, false);
+  assert.equal(sends.mock.callCount(), 1);
+  const [url, request] = sends.mock.calls[0].arguments;
+  assert.equal(url, "https://api.push.apple.com/3/device/" + "b".repeat(64));
+  assert.deepEqual(JSON.parse(request.body), { aps: { alert: { title: "Diesel finished a workout", body: "Rowing" }, sound: "default" } });
+  assert.equal((await settings(actor, { share: false })).status, 200);
+  assert.equal((await publish("3".repeat(64), +now / 1000 + 45)).body.saved, false);
+  assert.equal(sends.mock.callCount(), 1);
 });

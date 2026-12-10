@@ -1,4 +1,6 @@
 import CoreLocation
+import CryptoKit
+import UserNotifications
 import HealthKit
 import ImageIO
 import PhotosUI
@@ -9,6 +11,8 @@ import UniformTypeIdentifiers
 
 @main
 struct OutworkExportApp: App {
+    @UIApplicationDelegateAdaptor(OutwrkPushDelegate.self) private var pushDelegate
+
     private enum Tab { case today, records, challenges, me, insights }
 
     @State private var selectedTab = Tab.today
@@ -170,7 +174,7 @@ struct OutworkExportApp: App {
                    }, sync: { await syncAll(includeExport: true) }, syncing: syncingAllData,
                    lastSync: healthSync.lastSync, groupPublishedAt: lastGroupPublicationDate, healthMessage: healthSync.message,
                    weightEnabled: healthSync.weightEnabled, shareStatus: automaticShareStatus,
-                   dieselStatus: comparison.automaticWeightShareStatus)
+                   dieselStatus: comparison.automaticWeightShareStatus, workoutPush: pushDelegate)
                     .id(groupToken)
                     .tabItem { Label("Me", systemImage: "person.crop.circle") }
                     .badge(unreadActivity)
@@ -207,11 +211,13 @@ struct OutworkExportApp: App {
                 }
                 memberships = (try? BoardCredential.memberships()) ?? []
                 await refreshActivityCount()
+                await exporter.publishWorkoutAlerts(memberships: memberships)
             }
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active else { return }
                 Task {
                     await refreshActivityCount()
+                    await exporter.publishWorkoutAlerts(memberships: memberships)
                     if (autoShareWeightLoss || autoShareAppWide || autoShareGroup),
                        healthSync.lastSync.map({ Date().timeIntervalSince($0) > 900 }) ?? true {
                         await syncAll()
@@ -452,6 +458,7 @@ struct OutworkExportApp: App {
             lastDataSync = Date()
         }
         await healthSync.refresh(using: exporter, comparison: comparison)
+        await exporter.publishWorkoutAlerts(memberships: memberships)
         await refreshActivityCount()
         #if OUTWRK_ADMIN
         if includeExport { await exporter.refreshIfConfigured() }
@@ -1291,6 +1298,47 @@ private final class WorkoutExporter: ObservableObject {
         group.sorted { $0.duration > $1.duration }.lazy.compactMap {
             ($0.statistics(for: self.energy)?.sumQuantity() ?? $0.totalEnergyBurned)?.doubleValue(for: .kilocalorie())
         }.first { $0.isFinite && $0 >= 0 }
+    }
+
+    private var publishingWorkoutAlerts = false
+
+    func publishWorkoutAlerts(memberships: [OutwrkMembership]) async {
+        guard !publishingWorkoutAlerts, !memberships.isEmpty else { return }
+        publishingWorkoutAlerts = true
+        defer { publishingWorkoutAlerts = false }
+        var groups: [(String, Int)] = []
+        for membership in memberships {
+            guard UserDefaults.standard.bool(forKey: OutwrkWorkoutPush.shareKey(membership.token)),
+                  let state = try? await OutwrkWorkoutPush.settings(membership.token),
+                  let since = state.shareSince else { continue }
+            groups.append((membership.token, since))
+        }
+        guard !groups.isEmpty else { return }
+        let now = Date()
+        guard let sessions = try? await workoutSessions(from: now.addingTimeInterval(-172_800), until: now) else { return }
+        let recentCutoff = Int(now.timeIntervalSince1970) - 86_400
+        for (token, since) in groups {
+            let sentKey = "workoutAlertsPublished." + BoardCredential.preferenceID(token)
+            var sent = UserDefaults.standard.dictionary(forKey: sentKey) as? [String: Int] ?? [:]
+            sent = sent.filter { $0.value > recentCutoff }
+            for workout in sessions.compactMap(\.first) {
+                guard !Task.isCancelled, UserDefaults.standard.bool(forKey: OutwrkWorkoutPush.shareKey(token)),
+                      ((try? BoardCredential.memberships()) ?? []).contains(where: { $0.token == token }) else { break }
+                let endedAt = Int(workout.endDate.timeIntervalSince1970)
+                guard endedAt > max(since, recentCutoff), workout.duration > 0 else { continue }
+                let id = SHA256.hash(data: Data(workout.uuid.uuidString.utf8))
+                    .map { String(format: "%02x", $0) }.joined()
+                guard sent[id] == nil else { continue }
+                let kind = OutwrkWorkoutPush.kind(workout.workoutActivityType)
+                let alert = OutwrkWorkoutPush.Workout(id: id, endedAt: endedAt, kind: kind)
+                do {
+                    _ = try await sendGroupRequest("workout-alerts", token: token, method: "POST",
+                                                   body: JSONEncoder().encode(alert))
+                    sent[id] = endedAt
+                } catch { break }
+            }
+            UserDefaults.standard.set(sent, forKey: sentKey)
+        }
     }
 
     private func workoutSessions(from start: Date, until end: Date, activities: [HKWorkoutActivityType] = []) async throws -> [[HKWorkout]] {
@@ -3878,5 +3926,253 @@ private final class HealthSync: ObservableObject {
         }
         lastSync = checkedAt
         message = problems.isEmpty ? "Health data synced." : problems.joined(separator: " ")
+    }
+}
+
+@MainActor
+final class OutwrkPushDelegate: NSObject, UIApplicationDelegate, ObservableObject {
+    @Published var registration: Result<String, Error>?
+    private let health = HKHealthStore()
+    private let exporter = WorkoutExporter()
+    private var workoutObserver: HKObserverQuery?
+
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        #if !OUTWRK_ADMIN
+        if !sharingMemberships().isEmpty {
+            installWorkoutObserver()
+        }
+        if !receivingMemberships().isEmpty {
+            application.registerForRemoteNotifications()
+        }
+        #endif
+        return true
+    }
+
+    private func sharingMemberships() -> [OutwrkMembership] {
+        ((try? BoardCredential.memberships()) ?? []).filter {
+            UserDefaults.standard.bool(forKey: OutwrkWorkoutPush.shareKey($0.token))
+        }
+    }
+
+    private func receivingMemberships() -> [OutwrkMembership] {
+        ((try? BoardCredential.memberships()) ?? []).filter {
+            UserDefaults.standard.bool(forKey: OutwrkWorkoutPush.receiveKey($0.token))
+        }
+    }
+
+    func updateBackgroundDelivery() async throws {
+        guard HKHealthStore.isHealthDataAvailable() else { return }
+        let type = HKObjectType.workoutType()
+        if sharingMemberships().isEmpty {
+            if let workoutObserver { health.stop(workoutObserver) }
+            workoutObserver = nil
+            _ = try await health.disableBackgroundDelivery(for: type)
+        } else {
+            try await health.requestAuthorization(toShare: [], read: [type])
+            installWorkoutObserver()
+            _ = try await health.enableBackgroundDelivery(for: type, frequency: .immediate)
+        }
+    }
+
+    private func installWorkoutObserver() {
+        guard workoutObserver == nil, HKHealthStore.isHealthDataAvailable() else { return }
+        let observer = HKObserverQuery(sampleType: HKObjectType.workoutType(), predicate: nil) { [weak self] _, complete, error in
+            Task { @MainActor in
+                defer { complete() }
+                guard let self, error == nil else { return }
+                await self.exporter.publishWorkoutAlerts(memberships: self.sharingMemberships())
+            }
+        }
+        workoutObserver = observer
+        health.execute(observer)
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+        let device = token.map { String(format: "%02x", $0) }.joined()
+        registration = .success(device)
+        #if !OUTWRK_ADMIN
+        Task {
+            for membership in receivingMemberships() {
+                guard let settings = try? await OutwrkWorkoutPush.settings(membership.token), settings.receiving,
+                      UserDefaults.standard.bool(forKey: OutwrkWorkoutPush.receiveKey(membership.token)) else { continue }
+                _ = try? await sendGroupRequest("workout-alert-settings", token: membership.token, method: "PUT",
+                                               body: JSONEncoder().encode(OutwrkWorkoutPush.Device(deviceToken: device)))
+            }
+        }
+        #endif
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        registration = .failure(error)
+    }
+}
+
+enum OutwrkWorkoutPush {
+    struct Settings: Decodable {
+        let shareSince: Int?
+        let receiving: Bool
+    }
+    struct Workout: Encodable {
+        let id: String
+        let endedAt: Int
+        let kind: String
+    }
+    struct Device: Encodable {
+        let deviceToken: String?
+        enum CodingKeys: CodingKey { case deviceToken }
+        func encode(to encoder: Encoder) throws {
+            var fields = encoder.container(keyedBy: CodingKeys.self)
+            try fields.encode(deviceToken, forKey: .deviceToken)
+        }
+    }
+    struct Sharing: Encodable { let share: Bool }
+
+    static func shareKey(_ token: String) -> String {
+        "workoutAlertsShare." + BoardCredential.preferenceID(token)
+    }
+
+    static func receiveKey(_ token: String) -> String {
+        "workoutAlertsReceive." + BoardCredential.preferenceID(token)
+    }
+
+    static func settings(_ token: String) async throws -> Settings {
+        try JSONDecoder().decode(Settings.self, from: await sendGroupRequest("workout-alert-settings", token: token))
+    }
+
+    static func kind(_ activity: HKWorkoutActivityType) -> String {
+        switch activity {
+        case .running: "running"
+        case .cycling: "cycling"
+        case .rowing: "rowing"
+        case .swimming: "swimming"
+        case .walking: "walking"
+        case .hiking: "hiking"
+        case .stairClimbing, .stairs: "stairs"
+        case .elliptical: "elliptical"
+        case .traditionalStrengthTraining, .functionalStrengthTraining: "strength"
+        case .yoga: "yoga"
+        case .highIntensityIntervalTraining: "hiit"
+        default: "workout"
+        }
+    }
+}
+
+struct OutwrkWorkoutAlertSettings: View {
+    let token: String
+    let group: String
+    @ObservedObject var push: OutwrkPushDelegate
+    @State private var settings: OutwrkWorkoutPush.Settings?
+    @State private var working = false
+    @State private var waitingForDevice = false
+    @State private var message: String?
+    @AppStorage private var shareOnThisPhone: Bool
+
+    init(token: String, group: String, push: OutwrkPushDelegate) {
+        self.token = token
+        self.group = group
+        self.push = push
+        _shareOnThisPhone = AppStorage(wrappedValue: false, OutwrkWorkoutPush.shareKey(token))
+    }
+
+    var body: some View {
+        Form {
+            if let settings {
+                Section {
+                    Toggle("Share my completed workouts", isOn: Binding(get: {
+                        shareOnThisPhone && settings.shareSince != nil
+                    }, set: { enabled in
+                        Task { await setSharing(enabled) }
+                    }))
+                    Toggle("Receive workout alerts", isOn: Binding(get: {
+                        settings.receiving
+                    }, set: { enabled in
+                        Task { await setReceiving(enabled) }
+                    }))
+                } header: {
+                    Text(group)
+                } footer: {
+                    Text("When this iPhone syncs a new workout, members who opted in may see your display name and workout type. Alerts start with workouts completed after you turn on sharing.")
+                }
+                .disabled(working)
+            }
+            if let message { Text(message).foregroundStyle(.secondary) }
+            if working { ProgressView() }
+        }
+        .navigationTitle("Workout Alerts")
+        .task { await reload() }
+        .onReceive(push.$registration) { registration in
+            guard waitingForDevice, let registration else { return }
+            waitingForDevice = false
+            Task {
+                switch registration {
+                case let .success(device): await saveDevice(device)
+                case .failure:
+                    working = false
+                    message = "Couldn’t register this iPhone for alerts. Try again."
+                }
+            }
+        }
+        .onDisappear {
+            waitingForDevice = false
+            working = false
+        }
+    }
+
+    private func reload() async {
+        do { settings = try await OutwrkWorkoutPush.settings(token) }
+        catch { message = error.localizedDescription }
+    }
+
+    private func setSharing(_ enabled: Bool) async {
+        working = true
+        message = nil
+        defer { working = false }
+        if !enabled { shareOnThisPhone = false }
+        do {
+            _ = try await sendGroupRequest("workout-alert-settings", token: token, method: "PUT",
+                                           body: JSONEncoder().encode(OutwrkWorkoutPush.Sharing(share: enabled)))
+            shareOnThisPhone = enabled
+            await reload()
+            do { try await push.updateBackgroundDelivery() }
+            catch {
+                if enabled { message = "Workout alerts will share when Outwrk opens or syncs. Background delivery is unavailable." }
+            }
+        } catch { message = error.localizedDescription }
+    }
+
+    private func setReceiving(_ enabled: Bool) async {
+        working = true
+        message = nil
+        if !enabled {
+            await saveDevice(nil)
+            return
+        }
+        do {
+            guard try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) else {
+                working = false
+                message = "Allow Outwrk notifications in iPhone Settings, then try again."
+                return
+            }
+            guard (try? BoardCredential.load()) == token else { working = false; return }
+            push.registration = nil
+            waitingForDevice = true
+            UIApplication.shared.registerForRemoteNotifications()
+        } catch {
+            working = false
+            message = error.localizedDescription
+        }
+    }
+
+    private func saveDevice(_ device: String?) async {
+        defer { working = false }
+        guard (try? BoardCredential.load()) == token else { return }
+        if device == nil { UserDefaults.standard.set(false, forKey: OutwrkWorkoutPush.receiveKey(token)) }
+        do {
+            _ = try await sendGroupRequest("workout-alert-settings", token: token, method: "PUT",
+                                           body: JSONEncoder().encode(OutwrkWorkoutPush.Device(deviceToken: device)))
+            UserDefaults.standard.set(device != nil, forKey: OutwrkWorkoutPush.receiveKey(token))
+            await reload()
+        } catch { message = error.localizedDescription }
     }
 }
