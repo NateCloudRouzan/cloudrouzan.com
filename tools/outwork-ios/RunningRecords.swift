@@ -163,9 +163,21 @@ enum WorkoutRecordMetric: String, Codable, Identifiable {
 
     var minimumDuration: Double? {
         switch self {
-        case .heartRate, .speed, .stepRate: 1800
+        case .speed: 900
+        case .heartRate, .stepRate: 1800
         default: nil
         }
+    }
+
+    func minimumDuration(for activity: WorkoutRecordActivity) -> Double? {
+        activity == .indoorRowing && self == .heartRate ? 900 : minimumDuration
+    }
+
+    func method(for activity: WorkoutRecordActivity) -> String {
+        if activity == .indoorRowing && self == .heartRate {
+            return "The recorded average heart rate of a rowing workout lasting at least 15 minutes."
+        }
+        return method
     }
 
     var id: Self { self }
@@ -191,7 +203,7 @@ enum WorkoutRecordMetric: String, Codable, Identifiable {
         case .floors: "Flights climbed recorded during one workout."
         case .floorRate: "Recorded flights climbed divided by active workout minutes."
         case .distance: "Total distance recorded during one workout."
-        case .speed: "Recorded distance divided by active time for a workout lasting at least 30 minutes."
+        case .speed: "Recorded distance divided by active time for a rowing workout lasting at least 15 minutes."
         case .stepRate: "Recorded workout steps divided by active minutes for a workout lasting at least 30 minutes."
         }
     }
@@ -239,7 +251,7 @@ struct EditableWorkout: Codable, Identifiable {
         if metric == .speed, override == nil { return measuredSpeed }
         guard let amount = override ?? measuredValue else { return nil }
         let seconds = override == nil ? (measuredDuration ?? duration) : duration
-        guard seconds > 0, seconds >= (metric.minimumDuration ?? 0) else { return nil }
+        guard seconds > 0, seconds >= (metric.minimumDuration(for: activity) ?? 0) else { return nil }
         let value: Double
         switch metric {
         case .floors, .distance: value = amount
@@ -739,8 +751,8 @@ struct RunningRecordsView: View {
                             NavigationLink {
                                 detail(title: activity.title + " · " + metric.title, date: record.date,
                                        result: result, source: manual ? "Manually entered workout metric" : "Apple Health",
-                                       method: manual ? "Calculated using the value you entered for this workout." : metric.method) {
-                                    if metric.minimumDuration != nil {
+                                       method: manual ? "Calculated using the value you entered for this workout." : metric.method(for: activity)) {
+                                    if metric.minimumDuration(for: activity) != nil {
                                         LabeledContent("Workout duration", value: WorkoutRecordMetric.duration.display(record.duration))
                                     }
                                 }
@@ -824,7 +836,9 @@ struct RunningRecordsView: View {
     }
 
     private func workoutEmptyMessage(_ metric: WorkoutRecordMetric, activity: WorkoutRecordActivity) -> String {
-        if metric.minimumDuration != nil { return "A recorded value from a workout of at least 30 minutes is required." }
+        if let duration = metric.minimumDuration(for: activity) {
+            return "A recorded value from a workout of at least \(Int(duration / 60)) minutes is required."
+        }
         if metric == .distance, activity == .indoorRowing { return "Add distance in My Workout Log or sync recorded distance from Apple Health." }
         if metric == .floors || metric == .floorRate { return "Add floors in My Workout Log or sync recorded floors from Apple Health." }
         return "Sync Apple Health to check for qualifying workouts."

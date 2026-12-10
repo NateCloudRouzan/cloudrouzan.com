@@ -1203,7 +1203,7 @@ private final class WorkoutExporter: ObservableObject {
             guard let first = group.first, let activity = activities[first.workoutActivityType] else { continue }
             let ordered = group.sorted { $0.duration > $1.duration }
             let workout = ordered[0]
-            let heartRate = workoutMeasurement(ordered, minimumDuration: WorkoutRecordMetric.heartRate.minimumDuration) {
+            let heartRate = workoutMeasurement(ordered, minimumDuration: WorkoutRecordMetric.heartRate.minimumDuration(for: activity)) {
                 $0.statistics(for: self.heart)?.averageQuantity()?.doubleValue(for: bpm)
             }
             var values: [(WorkoutRecordMetric, Double?, Double)] = [

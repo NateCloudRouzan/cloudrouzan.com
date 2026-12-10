@@ -486,8 +486,8 @@ struct OutworkGroupBoard: View {
             }
         }
         if !hasLocalWorkoutResult(metric), case .workout(let key) = metric {
-            if key.metric.minimumDuration != nil {
-                Text("A recorded value from a workout of at least 30 minutes is required.")
+            if let duration = key.metric.minimumDuration(for: key.activity) {
+                Text("A recorded value from a workout of at least \(Int(duration / 60)) minutes is required.")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 Text("Sync Apple Health to look for a personal result.")
@@ -536,7 +536,7 @@ struct OutworkGroupBoard: View {
             Section("Source") {
                 Text(localEvidence?.sourceName ?? row.sourceLabel)
                 if case .workout(let key) = category {
-                    Text(key.metric.method).font(.footnote).foregroundStyle(.secondary)
+                    Text(key.metric.method(for: key.activity)).font(.footnote).foregroundStyle(.secondary)
                 } else if case .bike(.heartRate) = category {
                     Text(CyclingMetric.heartRate.method).font(.footnote).foregroundStyle(.secondary)
                 }
@@ -806,7 +806,7 @@ enum BoardRecordSharing {
 
     fileprivate static func workoutScore(_ record: WorkoutPerformance, key: WorkoutPerformanceKey) -> BoardScore {
         BoardScore(metric: key.boardKey, value: record.value, achieved: boardDate(record.date), source: "health",
-                   workoutDuration: key.metric.minimumDuration != nil ? record.duration : nil)
+                   workoutDuration: key.metric.minimumDuration(for: key.activity) != nil ? record.duration : nil)
     }
 
     static func source(for record: RunningRecord) -> String {

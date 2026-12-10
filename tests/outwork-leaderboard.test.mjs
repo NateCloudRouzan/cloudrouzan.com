@@ -747,7 +747,7 @@ test("group participation only reports the signed-in member's private leaderboar
   assert.deepEqual((await read()).body, { shared: true });
 });
 
-test("workout boards accept each activity and require 30 minutes for average heart rate", async () => {
+test("workout boards require 15 minutes for rowing heart rate and 30 for other activities", async () => {
   const { endpoint, join, otherCode } = fixture();
   const member = await join("Player");
   const outsider = await join("Other group", otherCode);
@@ -756,7 +756,7 @@ test("workout boards accept each activity and require 30 minutes for average hea
   const scores = activities.flatMap(activity => [
     { metric: `workout-${activity}-duration`, value: 1200, achieved, source: "health" },
     { metric: `workout-${activity}-calories`, value: 300, achieved, source: "health" },
-    { metric: `workout-${activity}-heart-rate`, value: 155, achieved, source: "health", workoutDuration: 1800 },
+    { metric: `workout-${activity}-heart-rate`, value: 155, achieved, source: "health", workoutDuration: activity === "indoor-rowing" ? 900 : 1800 },
   ]);
   const publish = (scores, scope) => endpoint("scores", { method: "PUT", token: member, data: { scores, scope } });
   assert.equal((await publish([{ ...scores[2], workoutDuration: 1799.99 }])).status, 400);
@@ -768,6 +768,7 @@ test("workout boards accept each activity and require 30 minutes for average hea
   }
   const path = "board?metric=workout-indoor-rowing-heart-rate";
   assert.deepEqual((await endpoint(path, { token: outsider })).body.rows, []);
+  assert.equal((await publish([{ ...scores[17], workoutDuration: 899.99 }], "all-users")).status, 400);
   assert.equal((await publish([scores[17]], "all-users")).status, 200);
   assert.deepEqual((await endpoint(path + "&scope=all-users", { token: outsider })).body.rows.map(row => row.value), [155]);
 });
@@ -783,9 +784,10 @@ test("equipment-specific records enforce their workout duration rules", async ()
     scores: [{ metric, value: 20, achieved: "2024-06-01", source: "health", workoutDuration }],
   } });
   for (const metric of timed) {
-    assert.equal((await publish(metric, 1799.99)).status, 400);
+    const minimum = metric === "workout-indoor-rowing-speed" ? 900 : 1800;
+    assert.equal((await publish(metric, minimum - 0.01)).status, 400);
     assert.equal((await publish(metric)).status, 400);
-    assert.equal((await publish(metric, 1800)).status, 200);
+    assert.equal((await publish(metric, minimum)).status, 200);
   }
   for (const metric of unrestricted) assert.equal((await publish(metric)).status, 200);
   assert.equal((await publish("workout-yoga-speed", 1800)).status, 400);
@@ -802,7 +804,7 @@ test("workout evidence requires media, stays in the group, and can be withdrawn"
   const outsider = await join("Outsider", otherCode);
   const id = "00000000-0000-4000-8000-000000000001";
   const path = "workout-evidence/" + id;
-  const data = { activity: "indoor-rowing", achieved: "2024-06-01", amount: 7000, duration: 1800,
+  const data = { activity: "indoor-rowing", achieved: "2024-06-01", amount: 7000, duration: 900,
     type: "image/jpeg", data: Buffer.concat([Buffer.from([255, 216, 255]), Buffer.alloc(100_000), Buffer.from([255, 217])]).toString("base64") };
   assert.equal((await endpoint(path, { method: "PUT", token: owner, data: { ...data, data: "" } })).status, 400);
   assert.equal((await endpoint(path, { method: "PUT", token: owner, data })).status, 200);
@@ -811,11 +813,11 @@ test("workout evidence requires media, stays in the group, and can be withdrawn"
   assert.equal((await endpoint(path, { token: teammate })).body.data, data.data);
   const board = "board?metric=workout-indoor-rowing-speed";
   const result = await endpoint(board, { token: teammate });
-  assert.deepEqual(result.body.rows.map(row => [row.value, row.evidence, row.source]), [[3.89, id, "manual-evidence"]]);
+  assert.deepEqual(result.body.rows.map(row => [row.value, row.evidence, row.source]), [[7.78, id, "manual-evidence"]]);
   assert.deepEqual((await endpoint(board + "&scope=all-users", { token: teammate })).body.rows, []);
   await endpoint(path, { method: "DELETE", token: teammate });
   assert.equal((await endpoint(path, { token: teammate })).status, 200);
-  assert.equal((await endpoint(path, { method: "PUT", token: owner, data: { ...data, duration: 1799 } })).status, 200);
+  assert.equal((await endpoint(path, { method: "PUT", token: owner, data: { ...data, duration: 899 } })).status, 200);
   assert.deepEqual((await endpoint(board, { token: teammate })).body.rows, []);
   await endpoint(path, { method: "DELETE", token: owner });
   assert.equal((await endpoint(path, { token: teammate })).status, 404);
