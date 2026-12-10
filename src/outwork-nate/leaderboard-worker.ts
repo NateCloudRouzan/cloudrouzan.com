@@ -1,3 +1,5 @@
+import { workoutAlerts, type WorkoutPushEnvironment } from "./workout-alerts.ts";
+
 type Value = string | number;
 type Statement = {
   bind: (...values: Value[]) => Statement;
@@ -218,7 +220,7 @@ async function dieselMember(db: LeaderboardDatabase, group: string) {
     ORDER BY role.member_id IS NULL LIMIT 1`).bind(group).first<{ id: string }>();
 }
 
-export async function outworkLeaderboard(request: Request, url: URL, db?: LeaderboardDatabase): Promise<Response> {
+export async function outworkLeaderboard(request: Request, url: URL, db?: LeaderboardDatabase, push: WorkoutPushEnvironment = {}): Promise<Response> {
   if (url.hostname !== "cloudrouzan.com" && url.hostname !== "localhost" && url.hostname !== "127.0.0.1") {
     return reply({ error: "Not found" }, 404);
   }
@@ -295,6 +297,10 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       FROM outwork_members m JOIN outwork_groups g ON g.id = m.group_id WHERE m.token_hash = ?`)
       .bind(await hash(token)).first<Member>();
     if (!member) return reply({ error: "Group membership is unavailable." }, 401);
+
+    if (route === "workout-alert-settings" || route === "workout-alerts") {
+      return await workoutAlerts(route, request, db, member, push);
+    }
 
     const current = periods();
     const evidenceID = /^workout-evidence\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(route)?.[1];
