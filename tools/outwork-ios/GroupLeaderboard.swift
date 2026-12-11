@@ -103,13 +103,14 @@ private enum BoardMetric: Hashable, Identifiable {
     case bike(CyclingMetric)
     case workout(WorkoutPerformanceKey)
     case calorie(CaloriePeriod)
+    case moveRings(MoveRingPeriod, current: Bool)
     case weightLoss(WeightLossPeriod)
     case week
     case month
     case year
 
     static let records = RecordCategory.allCases.map(Self.run) + CyclingMetric.allCases.map(Self.bike)
-        + CaloriePeriod.allCases.map(Self.calorie) + workoutRecords
+        + CaloriePeriod.allCases.map(Self.calorie) + MoveRingPeriod.allCases.map { .moveRings($0, current: false) } + workoutRecords
 
     static func workouts(for activity: WorkoutRecordActivity) -> [Self] {
         activity.metrics.map { .workout(WorkoutPerformanceKey(activity: activity, metric: $0)) }
@@ -125,12 +126,14 @@ private enum BoardMetric: Hashable, Identifiable {
         }
     }
     static let currentPeriods: [Self] = [.week, .month, .year]
+        + MoveRingPeriod.allCases.map { .moveRings($0, current: true) }
 
     var calendarPeriod: Calendar.Component? {
         switch self {
         case .week: .weekOfYear
         case .month: .month
         case .year: .year
+        case .moveRings(let period, current: true): period.component
         default: nil
         }
     }
@@ -141,6 +144,7 @@ private enum BoardMetric: Hashable, Identifiable {
         case .bike(let metric): metric.rawValue
         case .workout(let key): "\(key.activity.title) · \(key.metric.title)"
         case .calorie(let period): period.title
+        case .moveRings(let period, let current): current ? period.currentTitle : period.recordTitle
         case .weightLoss(let period): period.title
         case .week: "Calories This Week"
         case .month: "Calories This Month"
@@ -156,6 +160,7 @@ private enum BoardMetric: Hashable, Identifiable {
         case .bike(let metric): metric.boardKey
         case .workout(let key): key.boardKey
         case .calorie(let period): period.rawValue
+        case .moveRings(let period, let current): (current ? "move-rings-current-" : "move-rings-record-") + period.rawValue
         case .weightLoss(let period): period.key
         case .week: "week-calories"
         case .month: "month-calories"
@@ -164,6 +169,10 @@ private enum BoardMetric: Hashable, Identifiable {
     }
 
     func dateLabel(_ key: String) -> String {
+        if case .moveRings(let period, _) = self {
+            let style = Date.ISO8601FormatStyle(timeZone: leaderboardCalendar.timeZone).year().month().day().dateSeparator(.dash)
+            return (try? style.parse(key)).map(period.dateLabel) ?? key
+        }
         let quarter: Bool
         switch self {
         case .weightLoss(.quarter): quarter = true
@@ -184,6 +193,8 @@ private enum BoardMetric: Hashable, Identifiable {
             key.metric.display(value)
         case .weightLoss:
             WeightLossRecord.display(value)
+        case .moveRings:
+            value.formatted(.number.precision(.fractionLength(0))) + (value == 1 ? " ring" : " rings")
         default:
             value.formatted(.number.precision(.fractionLength(0))) + " kcal"
         }
@@ -328,6 +339,9 @@ struct OutworkGroupBoard: View {
                         Section(recordRange == .allTime ? "All-Time Calorie Records" : "Calorie Records") {
                             ForEach(CaloriePeriod.allCases) { period in
                                 boardDisclosure(.calorie(period))
+                            }
+                            ForEach(MoveRingPeriod.allCases) { period in
+                                boardDisclosure(.moveRings(period, current: false))
                             }
                         }
                     } else {
@@ -537,6 +551,8 @@ struct OutworkGroupBoard: View {
                 Text(localEvidence?.sourceName ?? row.sourceLabel)
                 if case .workout(let key) = category {
                     Text(key.metric.method(for: key.activity)).font(.footnote).foregroundStyle(.secondary)
+                } else if case .moveRings = category {
+                    Text("Counts days you met your Apple Health Move goal for that day.").font(.footnote).foregroundStyle(.secondary)
                 } else if case .bike(.heartRate) = category {
                     Text(CyclingMetric.heartRate.method).font(.footnote).foregroundStyle(.secondary)
                 }
@@ -697,6 +713,11 @@ struct OutworkGroupBoard: View {
         case .calorie(let period):
             guard let record = try await calories()[period] else { throw BoardError.message("No calorie result yet.") }
             return BoardScore(metric: metric.key, value: record.calories, achieved: BoardRecordSharing.boardDate(record.start), source: "health")
+        case .moveRings(let period, let current):
+            guard let record = history().ringCounts(period, current: current).first, record.count > 0 else {
+                throw BoardError.message("Use Sync All Data in Me to load your closed Move rings.")
+            }
+            return BoardRecordSharing.ringScore(record, key: metric.key)
         case .weightLoss(let period):
             guard let record = weightLoss()[period] else {
                 throw BoardError.message("Enable Apple Health weight in Me vs Diesel and sync at least two weigh-ins in the period.")
@@ -732,7 +753,13 @@ enum BoardRecordSharing {
         if !global {
             var totals: [BoardScore] = []
             for metric in BoardMetric.currentPeriods {
-                if let score = try? await periodScore(metric, calories: periodCalories) { totals.append(score) }
+                if case .moveRings(let period, _) = metric {
+                    if let record = saved.ringCounts(period, current: true).first, record.count > 0 {
+                        totals.append(ringScore(record, key: metric.key))
+                    }
+                } else if let score = try? await periodScore(metric, calories: periodCalories) {
+                    totals.append(score)
+                }
             }
             if !totals.isEmpty { pending.append(ScorePayload(scores: totals, scope: nil, history: nil)) }
         }
@@ -748,6 +775,10 @@ enum BoardRecordSharing {
             }
         }
         return shared
+    }
+
+    fileprivate static func ringScore(_ record: MoveRingCount, key: String) -> BoardScore {
+        BoardScore(metric: key, value: Double(record.count), achieved: boardDate(record.start), source: "health")
     }
 
     fileprivate static func periodScore(_ metric: BoardMetric,
@@ -794,6 +825,9 @@ enum BoardRecordSharing {
             return results.map {
                 BoardScore(metric: metric.key, value: $0.calories, achieved: boardDate($0.start), source: "health")
             }
+        case .moveRings(let period, let current):
+            return saved.ringCounts(period, current: current).filter { $0.count > 0 }.prefix(25)
+                .map { ringScore($0, key: metric.key) }
         case .weightLoss(let period):
             guard let best = weight[period] else { return [] }
             return (saved.weightLossHistory?[period] ?? [best]).map {

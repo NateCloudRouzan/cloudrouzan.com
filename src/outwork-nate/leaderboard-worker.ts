@@ -14,7 +14,9 @@ export type LeaderboardDatabase = {
 
 export const leaderboardPrefix = "/api/outwork/";
 const fastest = new Set(["1K", "Mile", "5K", "10K", "Half Marathon", "Marathon"]);
-const periodic = new Set(["week-calories", "month-calories", "year-calories"]);
+const currentMoveRings = new Set(["move-rings-current-month", "move-rings-current-year"]);
+const recordMoveRings = new Set(["move-rings-record-month", "move-rings-record-year"]);
+const periodic = new Set(["week-calories", "month-calories", "year-calories", ...currentMoveRings]);
 const weightLoss = new Set(["weight-loss-week", "weight-loss-month", "weight-loss-quarter"]);
 const workoutActivities = ["stairmaster", "elliptical", "basketball", "tennis", "hiit", "indoor-rowing", "yoga"];
 const timedWorkoutMetrics = new Set([
@@ -28,7 +30,7 @@ const workoutMetrics = new Set([
   "workout-indoor-rowing-distance", "workout-elliptical-distance",
 ]);
 const metrics = new Set([
-  ...workoutMetrics,
+  ...workoutMetrics, ...recordMoveRings,
   ...fastest, ...periodic, ...weightLoss, "Farthest Run", "Longest Run",
   "Farthest Ride", "Longest Ride", "Most Calories on a Ride",
   "Most in an hour", "Most in a day", "Most in a week", "Most in a month",
@@ -60,8 +62,8 @@ function periods(now = new Date()) {
 
 function periodFor(metric: string, current: ReturnType<typeof periods>) {
   if (metric === "week-calories") return current.week;
-  if (metric === "month-calories") return current.month;
-  if (metric === "year-calories") return current.year;
+  if (metric === "month-calories" || metric === "move-rings-current-month") return current.month;
+  if (metric === "year-calories" || metric === "move-rings-current-year") return current.year;
   return "all";
 }
 
@@ -126,6 +128,20 @@ function scoreFrom(raw: unknown, current: ReturnType<typeof periods>): Score {
   if (weightLoss.has(metric) && (source !== "health" || value > 1_000
       || Object.keys(raw).some((key) => !["metric", "value", "achieved", "source"].includes(key)))) throw new Error();
   if (periodic.has(metric) && (source !== "health" || achieved !== periodFor(metric, current))) throw new Error();
+  if (currentMoveRings.has(metric) || recordMoveRings.has(metric)) {
+    const monthly = metric.endsWith("-month");
+    const boundary = monthly ? current.month : current.year;
+    const start = new Date(achieved + "T00:00:00Z");
+    if (source !== "health" || !Number.isInteger(value) || start.getUTCDate() !== 1 ||
+        (!monthly && start.getUTCMonth() !== 0) || (recordMoveRings.has(metric) && achieved >= boundary)) throw new Error();
+    const end = new Date(start);
+    if (monthly) end.setUTCMonth(end.getUTCMonth() + 1);
+    else end.setUTCFullYear(end.getUTCFullYear() + 1);
+    const limit = currentMoveRings.has(metric)
+      ? Math.floor((Date.parse(current.today) - +start) / 86_400_000) + 1
+      : (+end - +start) / 86_400_000;
+    if (value > limit) throw new Error();
+  }
   if (workoutMetrics.has(metric)) {
     if (source !== "health") throw new Error();
     const duration = (raw as { workoutDuration?: unknown }).workoutDuration;
