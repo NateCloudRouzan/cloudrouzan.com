@@ -923,10 +923,48 @@ private final class WorkoutExporter: ObservableObject {
         guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
         var types: Set<HKObjectType> = [
             workoutType, energy, heart, HKQuantityType(.distanceWalkingRunning),
-            HKQuantityType(.distanceCycling), flights, HKQuantityType(.stepCount), HKSeriesType.workoutRoute()
+            HKQuantityType(.distanceCycling), flights, HKQuantityType(.stepCount), HKSeriesType.workoutRoute(),
+            HKObjectType.activitySummaryType()
         ]
         if let rowingDistance { types.insert(rowingDistance) }
         try await store.requestAuthorization(toShare: [], read: types)
+    }
+
+    func moveRingCounts() async throws -> [MoveRingPeriod: [MoveRingCount]] {
+        let calendar = leaderboardCalendar
+        let end = Date()
+        let start = calendar.date(from: DateComponents(year: 2015, month: 1, day: 1))!
+        let fields: Set<Calendar.Component> = [.calendar, .year, .month, .day]
+        let predicate = HKQuery.predicate(forActivitySummariesBetweenStart: calendar.dateComponents(fields, from: start),
+                                          end: calendar.dateComponents(fields, from: end))
+        let summaries: [HKActivitySummary] = try await withCheckedThrowingContinuation { continuation in
+            let query = HKActivitySummaryQuery(predicate: predicate) { _, summaries, error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume(returning: summaries ?? []) }
+            }
+            store.execute(query)
+        }
+        var closedByDate: [Date: Bool] = [:]
+        for summary in summaries {
+            let goal = summary.activeEnergyBurnedGoal.doubleValue(for: .kilocalorie())
+            let energy = summary.activeEnergyBurned.doubleValue(for: .kilocalorie())
+            guard goal.isFinite, goal > 0, energy.isFinite, energy >= 0,
+                  let day = calendar.date(from: summary.dateComponents(for: calendar)),
+                  day <= end else { continue }
+            closedByDate[calendar.startOfDay(for: day), default: false] =
+                closedByDate[calendar.startOfDay(for: day), default: false] || energy >= goal
+        }
+        guard !closedByDate.isEmpty else { return [:] }
+        return Dictionary(uniqueKeysWithValues: MoveRingPeriod.allCases.map { period in
+            let grouped = Dictionary(grouping: closedByDate) { day in
+                calendar.dateInterval(of: period.component, for: day.key)?.start
+            }
+            let counts = grouped.compactMap { start, days -> MoveRingCount? in
+                guard let start else { return nil }
+                return MoveRingCount(start: start, count: days.count(where: { $0.value }))
+            }.sorted { (-$0.count, $0.start) < (-$1.count, $1.start) }
+            return (period, counts)
+        })
     }
 
     func authorizeWeightLoss() async throws {
@@ -3817,6 +3855,7 @@ private final class HealthSync: ObservableObject {
 
         async let runningResults = exporter.runningRecordSet(requestAccess: false)
         async let calorieResults = exporter.calorieHistory(requestAccess: false)
+        async let ringResults = exporter.moveRingCounts()
         async let cyclingResults = exporter.cyclingRecords()
         async let workoutResults = exporter.workoutPerformanceRecords()
         async let periods = exporter.currentPeriodCalories(until: Date())
@@ -3871,6 +3910,8 @@ private final class HealthSync: ObservableObject {
                 next.recentCalories = refreshed.mapValues { $0.filter { $0.start >= cutoff } }
             }
         } catch { problems.append("Calorie records could not be refreshed.") }
+        do { next.moveRings = try await ringResults }
+        catch { problems.append("Move ring counts could not be refreshed.") }
         do {
             let refreshed = try await cyclingResults
             if refreshed.all.isEmpty, let previous = cached.cycling, !previous.isEmpty {

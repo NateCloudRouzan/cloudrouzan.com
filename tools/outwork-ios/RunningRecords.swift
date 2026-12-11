@@ -425,6 +425,27 @@ struct WorkoutRecordSet<Metric: Hashable, Record> {
     }
 }
 
+enum MoveRingPeriod: String, CaseIterable, Codable, Identifiable {
+    case month, year
+
+    var id: Self { self }
+    var component: Calendar.Component { self == .month ? .month : .year }
+    var recordTitle: String { self == .month ? "Move Rings Closed in a Month" : "Move Rings Closed in a Year" }
+    var currentTitle: String { self == .month ? "Move Rings Closed This Month" : "Move Rings Closed This Year" }
+
+    func dateLabel(_ date: Date) -> String {
+        if self == .month { return recordPeriodLabel(date) }
+        return leaderboardCalendar.component(.year, from: date).formatted(.number.grouping(.never))
+    }
+}
+
+struct MoveRingCount: Codable {
+    let start: Date
+    let count: Int
+
+    var label: String { count.formatted() + (count == 1 ? " ring" : " rings") }
+}
+
 struct CachedHealthRecords: Codable {
     private static let filename = "health-records.json"
     var lastHealthCheck: Date?
@@ -439,6 +460,7 @@ struct CachedHealthRecords: Codable {
     var recentWorkouts: [WorkoutPerformanceKey: [WorkoutPerformance]]?
     var cyclingHistory: [CyclingMetric: [CyclingRecord]]?
     var runningHistory: [RecordCategory: [RunningRecord]]?
+    var moveRings: [MoveRingPeriod: [MoveRingCount]]?
     var calorieHistory: [CaloriePeriod: [CalorieRecord]]?
     var weightLossHistory: [WeightLossPeriod: [WeightLossRecord]]?
     var recentRunning: [WorkoutEnvironment: [RecordCategory: [RunningRecord]]]?
@@ -448,6 +470,11 @@ struct CachedHealthRecords: Codable {
     var weightLoss: [WeightLossPeriod: WeightLossRecord]?
     var runningByEnvironment: [WorkoutEnvironment: [RecordCategory: RunningRecord]]?
     var cyclingByEnvironment: [WorkoutEnvironment: [CyclingMetric: CyclingRecord]]?
+
+    func ringCounts(_ period: MoveRingPeriod, current: Bool, at date: Date = Date()) -> [MoveRingCount] {
+        guard let boundary = leaderboardCalendar.dateInterval(of: period.component, for: date)?.start else { return [] }
+        return (moveRings?[period] ?? []).filter { current ? $0.start == boundary : $0.start < boundary }
+    }
 
     static func load() throws -> Self {
         try RecordStorage.load(Self.self, from: filename) ?? Self()
@@ -798,6 +825,22 @@ struct RunningRecordsView: View {
                                        dateLabel: period == .month ? recordPeriodLabel(record.start) : nil)
                         }
                     }
+                }
+            }
+            Section("Move Rings") {
+                ForEach(MoveRingPeriod.allCases) { ringPeriod in
+                    if let current = cached.ringCounts(ringPeriod, current: true).first {
+                        LabeledContent(ringPeriod.currentTitle, value: current.label)
+                    }
+                    if let record = cached.ringCounts(ringPeriod, current: false)
+                        .first(where: { $0.count > 0 && $0.start >= period.start(at: Date()) }) {
+                        recordLine(ringPeriod.recordTitle, date: record.start, result: record.label,
+                                   dateLabel: ringPeriod.dateLabel(record.start))
+                    }
+                }
+                if cached.moveRings?.isEmpty != false {
+                    Text("Use Sync All Data and allow Apple Health Activity access to load your Move rings.")
+                        .foregroundStyle(.secondary)
                 }
             }
         case .weight:

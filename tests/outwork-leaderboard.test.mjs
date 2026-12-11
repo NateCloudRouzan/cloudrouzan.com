@@ -954,3 +954,25 @@ test("workout alerts respect opt-ins, group boundaries, and workout identity", a
   assert.equal((await publish("3".repeat(64), +now / 1000 + 45)).body.saved, false);
   assert.equal(sends.mock.callCount(), 1);
 });
+
+test("Move ring standings use current Pacific periods and records require completed periods", async ({ mock }) => {
+  mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-11T20:00:00Z") });
+  const { endpoint, join, otherCode } = fixture();
+  const member = await join("Rings");
+  const outsider = await join("Other group", otherCode);
+  const publish = (metric, value, achieved, scope, history) => endpoint("scores", {
+    method: "PUT", token: member, data: { scores: [{ metric, value, achieved, source: "health" }], scope, history },
+  });
+  const current = "move-rings-current-month", month = "move-rings-record-month", year = "move-rings-record-year";
+  assert.equal((await publish(current, 11, "2026-12-01")).status, 200);
+  assert.equal((await publish(current, 12, "2026-12-01")).status, 400);
+  assert.equal((await publish(current, 1, "2026-11-01")).status, 400);
+  assert.equal((await publish(current, 11, "2026-12-01", "all-users")).status, 400);
+  assert.deepEqual((await endpoint("board?metric=" + current, { token: outsider })).body.rows, []);
+  assert.equal((await publish(month, 5, "2026-12-01")).status, 400);
+  assert.equal((await publish(month, 29, "2024-02-01", "all-users", true)).status, 200);
+  assert.equal((await publish(month, 30, "2024-02-01")).status, 400);
+  assert.equal((await publish(year, 366, "2024-01-01")).status, 200);
+  assert.equal((await publish(year, 366, "2025-01-01")).status, 400);
+  assert.deepEqual((await endpoint("board?metric=" + month + "&scope=all-users", { token: outsider })).body.rows.map(row => row.value), [29]);
+});
