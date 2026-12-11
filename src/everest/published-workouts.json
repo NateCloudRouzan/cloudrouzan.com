@@ -1,5 +1,11 @@
 [
   {
+    "date": "2026-12-11",
+    "durationSeconds": 4287,
+    "activeCalories": 1118,
+    "averageHeartRate": 164
+  },
+  {
     "date": "2026-12-09",
     "durationSeconds": 3622,
     "activeCalories": 1010,
