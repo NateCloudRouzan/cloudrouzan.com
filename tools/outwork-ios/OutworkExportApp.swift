@@ -3064,14 +3064,19 @@ private struct SisyphusChallenge: View {
         dates.map { $0.start <= date && date <= $0.end } ?? true
     }
 
-    private var feet: Double {
-        guard isClimber, let start = dates?.start ?? (joined ? enrolledDate : nil) else { return 0 }
-        let effectiveLoss = restartHistory.first?.date ?? ""
-        return exporter.stairSessions.filter {
-            let day = dateKey($0.start)
-            return day >= start && matchesEvent(day) && (!matchesEvent(effectiveLoss) || day > effectiveLoss)
-                && (dates?.archivedOn.map { day <= $0 } ?? true) && Self.isWeekday($0.start)
-        }.reduce(0) { $0 + ($1.challengeFloors ?? 0) * 10 }
+    private var floorTotals: (current: Double, total: Double) {
+        guard isClimber, let start = dates?.start ?? (joined ? enrolledDate : nil) else { return (0, 0) }
+        let lastRestart = restartHistory.first?.date ?? ""
+        var current = 0.0
+        var total = 0.0
+        for session in exporter.stairSessions {
+            let day = dateKey(session.start)
+            guard let floors = session.challengeFloors, day >= start, matchesEvent(day),
+                  dates?.archivedOn.map({ day <= $0 }) ?? true, Self.isWeekday(session.start) else { continue }
+            total += floors
+            if day > lastRestart { current += floors }
+        }
+        return (current, total)
     }
 
     private static func isWeekday(_ date: Date) -> Bool {
@@ -3079,6 +3084,8 @@ private struct SisyphusChallenge: View {
     }
 
     var body: some View {
+        let floors = floorTotals
+        let feet = floors.current * 10
         let progress = min(feet / (8848.86 / 0.3048), 1)
         VStack(alignment: .leading, spacing: 12) {
             if let climber = dates?.climber {
@@ -3110,6 +3117,8 @@ private struct SisyphusChallenge: View {
                 }
                 Text("\(feet.formatted(.number.precision(.fractionLength(0)))) ft · \(progress.formatted(.percent.precision(.fractionLength(1)))) of Everest")
                     .font(.headline)
+                LabeledContent("Floors on this climb", value: floors.current.formatted(.number.precision(.fractionLength(0...1))))
+                LabeledContent("Total challenge floors", value: floors.total.formatted(.number.precision(.fractionLength(0...1))))
                 if !joined && dates != nil {
                     Text("Preview from your logged workouts. Join to sync scores with the group.")
                         .font(.footnote).foregroundStyle(.secondary)
