@@ -3085,8 +3085,11 @@ private struct SisyphusChallenge: View {
 
     var body: some View {
         let floors = floorTotals
-        let feet = floors.current * 10
-        let progress = min(feet / (8848.86 / 0.3048), 1)
+        let feetPerFloor = 10.0
+        let summitFeet = 8848.86 / 0.3048
+        let floorsToVictory = Int(ceil(summitFeet / feetPerFloor))
+        let feet = floors.current * feetPerFloor
+        let progress = min(feet / summitFeet, 1)
         VStack(alignment: .leading, spacing: 12) {
             if let climber = dates?.climber {
                 LabeledContent("Sisyphus", value: isClimber ? "You" : climber.name)
@@ -3119,6 +3122,7 @@ private struct SisyphusChallenge: View {
                     .font(.headline)
                 LabeledContent("Floors on this climb", value: floors.current.formatted(.number.precision(.fractionLength(0...1))))
                 LabeledContent("Total challenge floors", value: floors.total.formatted(.number.precision(.fractionLength(0...1))))
+                LabeledContent("Floors to victory", value: floorsToVictory.formatted())
                 if !joined && dates != nil {
                     Text("Preview from your logged workouts. Join to sync scores with the group.")
                         .font(.footnote).foregroundStyle(.secondary)
