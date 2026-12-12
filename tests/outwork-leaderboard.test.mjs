@@ -976,3 +976,20 @@ test("Move ring standings use current Pacific periods and records require comple
   assert.equal((await publish(year, 366, "2025-01-01")).status, 400);
   assert.deepEqual((await endpoint("board?metric=" + month + "&scope=all-users", { token: outsider })).body.rows.map(row => row.value), [29]);
 });
+
+test("running boards retain walking-workout sources in private and app-wide results", async () => {
+  const { endpoint, join, otherCode } = fixture();
+  const member = await join("Run walker");
+  const teammate = await join("Teammate");
+  const outsider = await join("Other group", otherCode);
+  const publish = (metric, source, scope) => endpoint("scores", { method: "PUT", token: member, data: {
+    scope, scores: [{ metric, source, value: 600, achieved: "2024-06-01" }],
+  } });
+  assert.equal((await publish("Mile", "walk-gps")).status, 200);
+  assert.equal((await publish("Mile", "walk-health", "all-users")).status, 200);
+  assert.equal((await publish("Farthest Run", "walk-health")).status, 200);
+  assert.equal((await publish("Farthest Ride", "walk-health")).status, 400);
+  assert.deepEqual((await endpoint("board?metric=Mile", { token: teammate })).body.rows.map(row => row.source), ["walk-gps"]);
+  assert.deepEqual((await endpoint("board?metric=Mile", { token: outsider })).body.rows, []);
+  assert.deepEqual((await endpoint("board?metric=Mile&scope=all-users", { token: outsider })).body.rows.map(row => row.source), ["walk-health"]);
+});

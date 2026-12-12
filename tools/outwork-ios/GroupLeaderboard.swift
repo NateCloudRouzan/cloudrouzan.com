@@ -844,6 +844,7 @@ enum BoardRecordSharing {
     }
 
     static func source(for record: RunningRecord) -> String {
+        if record.loggedAsWalk { return record.method.hasPrefix("GPS") ? "walk-gps" : "walk-health" }
         if record.method.hasPrefix("GPS") { return "gps" }
         return record.method.hasPrefix("Full time") ? "whole-run" : "health"
     }
@@ -1204,6 +1205,8 @@ private struct OutwrkActivityView: View {
         case "gps": "GPS estimate"
             case "screenshot": "Manually entered"
             case "whole-run": "Whole-run time"
+            case "walk-gps": "GPS estimate from a walking workout"
+            case "walk-health": "Apple Health walking workout"
             default: "Apple Health"
             }
         }
@@ -1534,6 +1537,8 @@ private struct BoardRow: Decodable, Identifiable {
         case "gps": "GPS estimate"
         case "screenshot": "Screenshot on device"
         case "whole-run": "Whole-run time"
+            case "walk-gps": "GPS estimate from a walking workout"
+            case "walk-health": "Apple Health walking workout"
         default: "Apple Health"
         }
     }

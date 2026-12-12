@@ -904,7 +904,7 @@ private final class WorkoutExporter: ObservableObject {
     }
 
     func personalGoalRun(_ distance: RecordCategory, from start: Date?, until end: Date) async throws -> Double? {
-        let health = try await runningRecordSet(requestAccess: true, from: start, until: end, only: distance).all[distance]
+        let health = try await runningRecordSet(requestAccess: true, from: start, until: end, only: distance, includeWalks: false).all[distance]
         let entered = try personalEnteredRuns(for: distance).filter { record in
             record.date >= (start ?? .distantPast) && record.date < end
         }
@@ -1040,19 +1040,23 @@ private final class WorkoutExporter: ObservableObject {
     }
 
     func runningRecordSet(
-        requestAccess: Bool, from start: Date? = nil, until end: Date? = nil, only distanceGoal: RecordCategory? = nil
+        requestAccess: Bool, from start: Date? = nil, until end: Date? = nil,
+        only distanceGoal: RecordCategory? = nil, includeWalks: Bool = true
     ) async throws -> WorkoutRecordSet<RecordCategory, RunningRecord> {
         guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
         let distance = HKQuantityType(.distanceWalkingRunning)
         let routeType = HKSeriesType.workoutRoute()
         if requestAccess { try await store.requestAuthorization(toShare: [], read: [workoutType, distance, routeType]) }
         let running = HKQuery.predicateForWorkouts(with: .running)
+        let activities = includeWalks ? NSCompoundPredicate(orPredicateWithSubpredicates: [
+            running, HKQuery.predicateForWorkouts(with: .walking),
+        ]) : running
         let predicate: NSPredicate
         if start != nil || end != nil {
             let window = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
-            predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [running, window])
+            predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [activities, window])
         } else {
-            predicate = running
+            predicate = activities
         }
         let query = HKSampleQueryDescriptor(predicates: [.workout(predicate)], sortDescriptors: [])
         let workouts = try await query.result(for: store)
@@ -1064,16 +1068,18 @@ private final class WorkoutExporter: ObservableObject {
             guard workout.startDate >= (start ?? .distantPast), workout.startDate < (end ?? .distantFuture) else { continue }
             let elapsed = workout.endDate.timeIntervalSince(workout.startDate)
             guard elapsed > 0, workout.endDate <= min(end ?? .distantFuture, Date()) else { continue }
+            let walking = workout.workoutActivityType == .walking
+            let workoutLabel = walking ? " · logged as a walk" : ""
             let environment = workoutEnvironment(for: [workout])
             let day = leaderboardCalendar.startOfDay(for: workout.startDate)
             let total = (workout.statistics(for: distance)?.sumQuantity() ?? workout.totalDistance)?.doubleValue(for: .meter())
             if workout.duration.isFinite, workout.duration > 0, workout.duration <= elapsed {
-                let longest = RunningRecord(seconds: workout.duration, date: workout.startDate, method: "Recorded workout duration")
+                let longest = RunningRecord(seconds: workout.duration, date: workout.startDate, method: "Recorded workout duration" + workoutLabel)
                 records.consider(longest, for: .longest, environment: environment, day: day,
                                  ranksBefore: RecordCategory.longest.ranksBefore)
             }
             if let total, total.isFinite, total > 0, total / elapsed <= 13 {
-                let farthest = RunningRecord(seconds: elapsed, date: workout.startDate, method: "Whole run", meters: total)
+                let farthest = RunningRecord(seconds: elapsed, date: workout.startDate, method: walking ? "Whole walk" : "Whole run", meters: total)
                 records.consider(farthest, for: .farthest, environment: environment, day: day,
                                  ranksBefore: RecordCategory.farthest.ranksBefore)
             }
@@ -1096,18 +1102,18 @@ private final class WorkoutExporter: ObservableObject {
                 guard let meters = target.targetMeters, total.map({ $0 + 5 >= meters }) ?? true else { continue }
                 let candidate: RunningRecord
                 if let time = trace.fastest(meters) {
-                    candidate = RunningRecord(seconds: time, date: workout.startDate, method: "Estimated split")
+                    candidate = RunningRecord(seconds: time, date: workout.startDate, method: "Estimated split" + workoutLabel)
                 } else if let total, abs(total - meters) <= 5, total / elapsed <= 13 {
-                    candidate = RunningRecord(seconds: elapsed, date: workout.startDate, method: "Whole run")
+                    candidate = RunningRecord(seconds: elapsed, date: workout.startDate, method: walking ? "Whole walk" : "Whole run")
                 } else {
                     if routeTraces == nil {
                         routeTraces = try await runningRouteTraces(for: workout, associated: associated, elapsed: elapsed)
                     }
                     if let time = routeTraces?.compactMap({ $0.fastest(meters) }).min() {
-                        candidate = RunningRecord(seconds: time, date: workout.startDate, method: "GPS estimated split")
+                        candidate = RunningRecord(seconds: time, date: workout.startDate, method: "GPS estimated split" + workoutLabel)
                     } else if let total, (meters...(meters * 1.02)).contains(total), total / elapsed <= 13 {
                         candidate = RunningRecord(seconds: elapsed, date: workout.startDate,
-                                                  method: "Full time for a slightly longer run")
+                                                  method: walking ? "Full time for a slightly longer walk" : "Full time for a slightly longer run")
                     } else {
                         continue
                     }
