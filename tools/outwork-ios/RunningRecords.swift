@@ -54,6 +54,7 @@ struct RunningRecord: Codable {
     let date: Date
     let method: String
     var meters: Double? = nil
+    var loggedAsWalk: Bool { method.hasSuffix("logged as a walk") || method == "Whole walk" || method.hasSuffix("longer walk") }
 }
 
 enum CaloriePeriod: String, CaseIterable, Codable, Identifiable {
@@ -683,6 +684,7 @@ struct RunningRecordsView: View {
                             detail(
                                 title: distance.recordTitle, date: record?.date, result: result,
                                 source: record.map {
+                                    if $0.loggedAsWalk { return "Apple Health walking workout" }
                                     if $0.method == "Manual workout result" { return "Manual entry" }
                                     return $0.method.hasSuffix(" · entered manually") ? (manual?.sourceName ?? "Manual entry") : "Apple Health"
                                 },

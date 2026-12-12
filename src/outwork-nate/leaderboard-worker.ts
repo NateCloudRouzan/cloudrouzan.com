@@ -39,7 +39,7 @@ const recordEvidenceMetrics = new Set([
   ...fastest, "Farthest Run", "Longest Run", "Farthest Ride", "Longest Ride",
   "Most Calories on a Ride", "workout-cycling-heart-rate",
 ]);
-const sources = new Set(["health", "gps", "screenshot", "whole-run"]);
+const sources = new Set(["health", "gps", "screenshot", "whole-run", "walk-gps", "walk-health"]);
 const reply = (value: unknown, status = 200) => Response.json(value, {
   status, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" },
 });
@@ -125,6 +125,8 @@ function scoreFrom(raw: unknown, current: ReturnType<typeof periods>): Score {
       || !Number.isFinite(Date.parse(achieved)) || new Date(achieved).toISOString().slice(0, 10) !== achieved
       || achieved < "1900-01-01" || achieved > current.today
       || typeof source !== "string" || !sources.has(source)) throw new Error();
+  if ((source === "walk-gps" || source === "walk-health") &&
+      !fastest.has(metric) && metric !== "Farthest Run" && metric !== "Longest Run") throw new Error();
   if (weightLoss.has(metric) && (source !== "health" || value > 1_000
       || Object.keys(raw).some((key) => !["metric", "value", "achieved", "source"].includes(key)))) throw new Error();
   if (periodic.has(metric) && (source !== "health" || achieved !== periodFor(metric, current))) throw new Error();
