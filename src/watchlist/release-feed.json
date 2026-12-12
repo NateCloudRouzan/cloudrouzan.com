@@ -68,6 +68,17 @@
       "video": "wtUdmUTNbO4"
     },
     {
+      "id": "universal-resolution",
+      "title": "Resolution",
+      "date": "2028-01-28",
+      "companies": [
+        "Universal Pictures"
+      ],
+      "genres": [],
+      "summary": "",
+      "source": "https://www.universalpictures.com/movies/"
+    },
+    {
       "id": "universal-river",
       "title": "River",
       "date": "2027-01-15",
