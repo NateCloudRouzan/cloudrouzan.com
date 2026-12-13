@@ -75,7 +75,7 @@ function fixture(push) {
       FROM outwork_members WHERE token_hash = ?`).run(tokenHash);
   }
 
-  return { endpoint, join, share, otherCode, grantOrganizer, grantInsightsAdmin };
+  return { endpoint, join, share, otherCode, grantOrganizer, grantInsightsAdmin, sqlite };
 }
 
 test("invite-only standings return the top twenty-five plus the viewer and keep groups isolated", async () => {
@@ -87,7 +87,7 @@ test("invite-only standings return the top twenty-five plus the viewer and keep 
   for (let index = 0; index < 26; index += 1) {
     await share(await join("Runner " + index), "Mile", 350 + index);
   }
-  await share(await join("Outsider", otherCode), "Mile", 100);
+  await share(await join("Outsider", otherCode), "Mile", 250);
   const { body } = await endpoint("board?metric=Mile", { token: viewer });
   assert.equal(body.rows.length, 26);
   assert.equal(body.rows[0].value, 350);
@@ -992,4 +992,25 @@ test("running boards retain walking-workout sources in private and app-wide resu
   assert.deepEqual((await endpoint("board?metric=Mile", { token: teammate })).body.rows.map(row => row.source), ["walk-gps"]);
   assert.deepEqual((await endpoint("board?metric=Mile", { token: outsider })).body.rows, []);
   assert.deepEqual((await endpoint("board?metric=Mile&scope=all-users", { token: outsider })).body.rows.map(row => row.source), ["walk-health"]);
+});
+
+test("implausible automatic miles are hidden and can be corrected on the same day", async () => {
+  const { endpoint, join, sqlite } = fixture();
+  const token = await join("Walker");
+  const date = "2024-06-01";
+  const history = (value, source) => endpoint("scores", { method: "PUT", token, data: {
+    history: true, scores: [{ metric: "Mile", value, source, achieved: date }],
+  } });
+  assert.equal((await history(181, "walk-gps")).status, 400);
+  const memberHash = createHash("sha256").update(token).digest("hex");
+  for (const metric of ["Mile", "all-users:Mile"]) {
+    sqlite.prepare(`INSERT INTO outwork_scores
+      SELECT id, ?, ?, 181, ?, 'walk-gps', 'test' FROM outwork_members WHERE token_hash = ?`)
+      .run(metric, date, date, memberHash);
+  }
+  const board = () => endpoint("board?metric=Mile", { token });
+  assert.deepEqual((await board()).body.rows, []);
+  assert.deepEqual((await endpoint("board?metric=Mile&scope=all-users", { token })).body.rows, []);
+  assert.equal((await history(826, "walk-gps")).status, 200);
+  assert.deepEqual((await board()).body.rows.map(row => row.value), [826]);
 });

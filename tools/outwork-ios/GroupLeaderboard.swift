@@ -828,7 +828,7 @@ enum BoardRecordSharing {
                                           entered: RunningRecord?, since cutoff: Date? = nil) -> [BoardScore] {
         let allTime = saved.runningHistory?[category] ?? saved.running?[category].map { [$0] } ?? []
         let health = cutoff == nil ? allTime : (saved.recentRunning?[.all]?[category] ?? []) + allTime
-        var candidates = health.map { ($0, source(for: $0)) }
+        var candidates = health.filter { category.acceptsEstimatedTime($0.seconds) }.map { ($0, source(for: $0)) }
         if let entered { candidates.append((entered, "screenshot")) }
         var dates: Set<String> = []
         return candidates.filter { $0.0.date >= (cutoff ?? .distantPast) }

@@ -13,7 +13,12 @@ export type LeaderboardDatabase = {
 };
 
 export const leaderboardPrefix = "/api/outwork/";
-const fastest = new Set(["1K", "Mile", "5K", "10K", "Half Marathon", "Marathon"]);
+const runningDistances = { "1K": 1000, Mile: 1609.344, "5K": 5000, "10K": 10000, "Half Marathon": 21097.5, Marathon: 42195 };
+const fastest = new Set(Object.keys(runningDistances));
+function estimatedRunMinimum(metric: string) {
+  const distance = runningDistances[metric as keyof typeof runningDistances];
+  return fastest.has(metric) ? Math.floor(distance / 8 * 100) / 100 : 0;
+}
 const currentMoveRings = new Set(["move-rings-current-month", "move-rings-current-year"]);
 const recordMoveRings = new Set(["move-rings-record-month", "move-rings-record-year"]);
 const periodic = new Set(["week-calories", "month-calories", "year-calories", ...currentMoveRings]);
@@ -125,6 +130,7 @@ function scoreFrom(raw: unknown, current: ReturnType<typeof periods>): Score {
       || !Number.isFinite(Date.parse(achieved)) || new Date(achieved).toISOString().slice(0, 10) !== achieved
       || achieved < "1900-01-01" || achieved > current.today
       || typeof source !== "string" || !sources.has(source)) throw new Error();
+  if (source !== "screenshot" && value < estimatedRunMinimum(metric)) throw new Error();
   if ((source === "walk-gps" || source === "walk-health") &&
       !fastest.has(metric) && metric !== "Farthest Run" && metric !== "Longest Run") throw new Error();
   if (weightLoss.has(metric) && (source !== "health" || value > 1_000
@@ -1177,9 +1183,10 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
             SELECT s.member_id, s.value, dense_rank() OVER (ORDER BY s.value ${direction}) AS rank
             FROM outwork_scores s JOIN outwork_members m ON m.id = s.member_id
             WHERE s.metric = ? AND ${dateFilter} AND (? = 1 OR m.group_id = ?)
+            AND (s.source = 'screenshot' OR s.value >= ?)
           ) leader WHERE leader.rank = 1 AND leader.member_id != ? AND leader.value ${comparison} ?`)
           .bind(member.id, key, period, value, achieved, source, updated, key, period, global ? 1 : 0,
-            member.group_id, member.id, value);
+            member.group_id, estimatedRunMinimum(metric), member.id, value);
       });
       const writes = scores.map(({ metric, value, achieved, source }) => {
         const comparison = fastest.has(metric) ? "<" : ">";
@@ -1188,7 +1195,9 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
         return db.prepare(`INSERT INTO outwork_scores (member_id, metric, period, value, achieved, source, updated)
           VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (member_id, metric, period) DO UPDATE SET
           value = excluded.value, achieved = excluded.achieved, source = excluded.source, updated = excluded.updated
-          WHERE ${update}`).bind(member.id, global ? "all-users:" + metric : metric, history ? achieved : periodFor(metric, current), value, achieved, source, updated);
+          WHERE ${update} OR (outwork_scores.source != 'screenshot' AND outwork_scores.value < ?)`)
+          .bind(member.id, global ? "all-users:" + metric : metric, history ? achieved : periodFor(metric, current),
+            value, achieved, source, updated, estimatedRunMinimum(metric));
       });
       await db.batch([...notices, ...writes]);
       return reply({ saved: scores.length });
@@ -1227,7 +1236,8 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       const board = await db.prepare(`WITH results AS (
         SELECT m.id, m.name, ${global ? "NULL" : "m.avatar"} AS avatar, s.value, s.achieved, s.source, s.updated, NULL AS evidence
         FROM outwork_scores s JOIN outwork_members m ON m.id = s.member_id
-        WHERE ${groupScope}s.metric = ? AND ${dateCondition}${cutoff ? " AND s.achieved BETWEEN ? AND ?" : ""}
+        WHERE ${groupScope}s.metric = ? AND ${dateCondition}
+          AND (s.source = 'screenshot' OR s.value >= ?)${cutoff ? " AND s.achieved BETWEEN ? AND ?" : ""}
         ${evidenceRows}
       ), candidates AS (
         SELECT row_number() OVER (
@@ -1240,7 +1250,7 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       SELECT json_group_array(json_object('rank', rank, 'name', name, 'value', value,
         'avatar', avatar, 'achieved', achieved, 'source', source, 'evidence', evidence, 'updated', updated, 'mine', id = ?)) AS rows
       FROM (SELECT * FROM standings WHERE rank <= 25 OR rank = (SELECT min(rank) FROM standings WHERE id = ?) ORDER BY rank)`)
-        .bind(...filters, period, ...(cutoff ? [cutoff, current.today] : []),
+        .bind(...filters, period, estimatedRunMinimum(metric), ...(cutoff ? [cutoff, current.today] : []),
           ...(evidenceMetric ? [member.group_id, evidenceMetric[0], ...(cutoff ? [cutoff, current.today] : [])] : []),
           member.id, member.id).first<{ rows: string }>();
       return reply({ group: global ? "All Outwrk Users" : member.group_name, period, avatar: member.avatar, rows: JSON.parse(board?.rows ?? "[]") });

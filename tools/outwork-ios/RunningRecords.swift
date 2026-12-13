@@ -32,6 +32,12 @@ enum RecordCategory: String, CaseIterable, Codable, Identifiable {
         }
     }
 
+    func acceptsEstimatedTime(_ seconds: Double) -> Bool {
+        guard let meters = targetMeters else { return true }
+        // A generous ceiling for sustained speed filters vehicle travel and bad GPS fixes.
+        return seconds.isFinite && seconds >= meters / 8
+    }
+
     func ranksBefore(_ lhs: RunningRecord, _ rhs: RunningRecord) -> Bool {
         switch self {
         case .farthest: (-(lhs.meters ?? 0), lhs.date) < (-(rhs.meters ?? 0), rhs.date)
@@ -590,7 +596,12 @@ struct RunningRecordsView: View {
         let allTime = runningEnvironment == .all
             ? cached.running?[distance]
             : cached.runningByEnvironment?[runningEnvironment]?[distance]
-        let health = best(in: cached.recentRunning?[runningEnvironment]?[distance], allTime: allTime, date: \.date)
+        let eligibleAllTime = allTime.flatMap { distance.acceptsEstimatedTime($0.seconds) ? $0 : nil }
+            ?? (runningEnvironment == .all
+                ? cached.runningHistory?[distance]?.first { distance.acceptsEstimatedTime($0.seconds) }
+                : nil)
+        let recent = cached.recentRunning?[runningEnvironment]?[distance]?.filter { distance.acceptsEstimatedTime($0.seconds) }
+        let health = best(in: recent, allTime: eligibleAllTime, date: \.date)
         let manual = runningEnvironment == .all || runningEnvironment == .unspecified
             ? manualRecords[distance.title]?.record : nil
         let entered = runningEnvironment == .all || runningEnvironment == .unspecified
