@@ -1101,7 +1101,7 @@ private final class WorkoutExporter: ObservableObject {
             for target in targets {
                 guard let meters = target.targetMeters, total.map({ $0 + 5 >= meters }) ?? true else { continue }
                 let candidate: RunningRecord
-                if let time = trace.fastest(meters) {
+                if let time = trace.fastest(meters), target.acceptsEstimatedTime(time) {
                     candidate = RunningRecord(seconds: time, date: workout.startDate, method: "Estimated split" + workoutLabel)
                 } else if let total, abs(total - meters) <= 5, total / elapsed <= 13 {
                     candidate = RunningRecord(seconds: elapsed, date: workout.startDate, method: walking ? "Whole walk" : "Whole run")
@@ -1109,7 +1109,8 @@ private final class WorkoutExporter: ObservableObject {
                     if routeTraces == nil {
                         routeTraces = try await runningRouteTraces(for: workout, associated: associated, elapsed: elapsed)
                     }
-                    if let time = routeTraces?.compactMap({ $0.fastest(meters) }).min() {
+                    if let time = routeTraces?.compactMap({ $0.fastest(meters) })
+                        .filter(target.acceptsEstimatedTime).min() {
                         candidate = RunningRecord(seconds: time, date: workout.startDate, method: "GPS estimated split" + workoutLabel)
                     } else if let total, (meters...(meters * 1.02)).contains(total), total / elapsed <= 13 {
                         candidate = RunningRecord(seconds: elapsed, date: workout.startDate,
@@ -1118,6 +1119,7 @@ private final class WorkoutExporter: ObservableObject {
                         continue
                     }
                 }
+                guard target.acceptsEstimatedTime(candidate.seconds) else { continue }
                 records.consider(candidate, for: target, environment: environment, day: day, ranksBefore: target.ranksBefore)
             }
         }
