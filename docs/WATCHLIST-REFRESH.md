@@ -5,8 +5,9 @@
 Actions tab. It checks the Universal
 Pictures U.S. calendar and, when configured, JustWatch's U.S. upcoming movie feed.
 It writes a source-linked snapshot, runs the Vite build and TypeScript check,
-and opens or updates a pull request when the snapshot changes. Merging the pull
-request publishes the snapshot through the existing Cloudflare build.
+and commits only the changed release snapshot to main for the existing
+Cloudflare build to publish. If main advances during validation, the push fails
+safely. Rerun the workflow to refresh from the latest main commit.
 
 ## Activate JustWatch
 
@@ -16,13 +17,8 @@ request publishes the snapshot through the existing Cloudflare build.
 2. In GitHub repository settings, under **Secrets and variables → Actions**, add
    the repository secret `JUSTWATCH_PARTNER_TOKEN`. The workflow passes it only
    to the refresh script. Keep the token out of source, logs, and browser code.
-3. In **Settings → Actions → General → Workflow permissions**, enable
-   **Allow GitHub Actions to create and approve pull requests** if you want the
-   job to open its own PRs. The workflow itself never approves or merges a PR.
-   If the repository setting remains disabled, an owner can create the PR from
-   the `automation/watchlist-refresh` branch after the job pushes it.
-4. Run **Refresh movie release catalog** from the Actions tab and inspect the
-   proposed catalog changes before merging.
+3. Run **Refresh movie release catalog** from the Actions tab and check the
+   run log and Cloudflare deployment.
 
 The streaming importer looks 90 days ahead and records exact announced U.S.
 dates for supported services. JustWatch caps the upcoming endpoint at 25
