@@ -241,6 +241,14 @@ struct OutworkGroupBoard: View {
             case .pastYear: "past-year"
             }
         }
+
+        var personalPeriod: PersonalRecordPeriod {
+            switch self {
+            case .allTime: .allTime
+            case .year: .year
+            case .pastYear: .pastYear
+            }
+        }
     }
 
     private var category: RecordBoardCategory { categorySelection }
@@ -646,8 +654,10 @@ struct OutworkGroupBoard: View {
         do {
             let score = try await score(for: selected)
             guard membership == (try? BoardCredential.load()), !Task.isCancelled else { return }
+            let dailyResult: Bool
+            if case .run = selected { dailyResult = true } else { dailyResult = false }
             _ = try await sendGroupRequest("scores", token: membership, method: "PUT",
-                                           body: JSONEncoder().encode(ScorePayload(scores: [score], scope: scope, history: nil)))
+                                           body: JSONEncoder().encode(ScorePayload(scores: [score], scope: scope, history: dailyResult)))
             if membership == (try? BoardCredential.load()) { published() }
             await refresh()
         } catch { message = error.localizedDescription }
@@ -688,6 +698,14 @@ struct OutworkGroupBoard: View {
         switch metric {
         case .run(let category):
             let manual = try ManualRunRecord.load()[category.title]?.record
+            if !globalRecords, recordRange != .allTime {
+                let cutoff = recordRange.personalPeriod.start(at: Date())
+                guard let score = BoardRecordSharing.runningScores(category, saved: history(), entered: manual,
+                                                                  since: cutoff).first else {
+                    throw BoardError.message("Sync All Data in Me to load your running results for this period.")
+                }
+                return score
+            }
             let health: RunningRecord?
             do { health = try await running()[category] }
             catch {
@@ -746,9 +764,20 @@ enum BoardRecordSharing {
         let scope = global ? "all-users" : nil
         let manual = (try? ManualRunRecord.load()) ?? [:]
         let categories = BoardMetric.records + WeightLossPeriod.allCases.map(BoardMetric.weightLoss)
-        var pending = categories.compactMap { category -> ScorePayload? in
-            let scores = historyScores(for: category, saved: saved, manual: manual, weight: weight)
-            return scores.isEmpty ? nil : ScorePayload(scores: scores, scope: scope, history: true)
+        let now = Date()
+        var pending = categories.flatMap { category -> [ScorePayload] in
+            var scores = historyScores(for: category, saved: saved, manual: manual, weight: weight)
+            if !global, case .run(let distance) = category {
+                var dates = Set(scores.map(\.achieved))
+                for period in [PersonalRecordPeriod.year, .pastYear] {
+                    let recent = runningScores(distance, saved: saved, entered: manual[distance.title]?.record,
+                                               since: period.start(at: now))
+                    scores.append(contentsOf: recent.filter { dates.insert($0.achieved).inserted })
+                }
+            }
+            return stride(from: 0, to: scores.count, by: 25).map { offset in
+                ScorePayload(scores: Array(scores[offset..<min(offset + 25, scores.count)]), scope: scope, history: true)
+            }
         }
         if !global {
             var totals: [BoardScore] = []
@@ -795,23 +824,30 @@ enum BoardRecordSharing {
         return BoardScore(metric: metric.key, value: score.total, achieved: BoardRecordSharing.boardDate(interval.start), source: "health")
     }
 
+    fileprivate static func runningScores(_ category: RecordCategory, saved: CachedHealthRecords,
+                                          entered: RunningRecord?, since cutoff: Date? = nil) -> [BoardScore] {
+        let allTime = saved.runningHistory?[category] ?? saved.running?[category].map { [$0] } ?? []
+        let health = cutoff == nil ? allTime : (saved.recentRunning?[.all]?[category] ?? []) + allTime
+        var candidates = health.map { ($0, source(for: $0)) }
+        if let entered { candidates.append((entered, "screenshot")) }
+        var dates: Set<String> = []
+        return candidates.filter { $0.0.date >= (cutoff ?? .distantPast) }
+            .sorted { category.ranksBefore($0.0, $1.0) }
+            .compactMap { record, source -> BoardScore? in
+                let date = boardDate(record.date)
+                guard dates.insert(date).inserted else { return nil }
+                return BoardScore(metric: category.rawValue, value: category == .farthest ? record.meters ?? 0 : record.seconds,
+                                  achieved: date, source: source)
+            }.prefix(25).map { $0 }
+    }
+
     private static func historyScores(
         for metric: BoardMetric, saved: CachedHealthRecords, manual: [String: ManualRunRecord],
         weight: [WeightLossPeriod: WeightLossRecord]
     ) -> [BoardScore] {
         switch metric {
         case .run(let category):
-            let health = saved.runningHistory?[category] ?? saved.running?[category].map { [$0] } ?? []
-            let entered = manual[category.title].map { [$0.record] } ?? []
-            var dates: Set<String> = []
-            return (health.map { ($0, source(for: $0)) } + entered.map { ($0, "screenshot") })
-                .sorted { category.ranksBefore($0.0, $1.0) }
-                .compactMap { record, source in
-                    let date = boardDate(record.date)
-                    guard dates.insert(date).inserted else { return nil }
-                    return BoardScore(metric: metric.key, value: category == .farthest ? record.meters ?? 0 : record.seconds,
-                                      achieved: date, source: source)
-                }.prefix(25).map { $0 }
+            return runningScores(category, saved: saved, entered: manual[category.title]?.record)
         case .bike(let ride):
             let results = saved.cyclingHistory?[ride] ?? saved.cycling?[ride].map { [$0] } ?? []
             return results.map {
