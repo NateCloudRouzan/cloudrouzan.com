@@ -1161,8 +1161,8 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
         return reply({ error: "Invalid score or a calorie period just ended. Refresh and try again." }, 400);
       }
       const global = payload.scope === "all-users";
-      if ((payload.scope !== undefined && !global) || (global && scores.some(({ metric }) => periodic.has(metric)))) {
-        return reply({ error: "Only all-time records can be shared across groups." }, 400);
+      if (payload.scope !== undefined && !global) {
+        return reply({ error: "Unknown score scope." }, 400);
       }
       const updated = new Date().toISOString();
       const best = new Map<string, Score>();
@@ -1208,8 +1208,8 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       if (!metrics.has(metric)) return reply({ error: "Unknown metric." }, 400);
       const scope = url.searchParams.get("scope");
       const global = scope === "all-users";
-      if ((scope !== null && !global) || (global && periodic.has(metric))) {
-        return reply({ error: "Only all-time records are available across groups." }, 400);
+      if (scope !== null && !global) {
+        return reply({ error: "Unknown board scope." }, 400);
       }
       const range = url.searchParams.get("range");
       if (range !== null && (global || periodic.has(metric) || (range !== "year" && range !== "past-year"))) {

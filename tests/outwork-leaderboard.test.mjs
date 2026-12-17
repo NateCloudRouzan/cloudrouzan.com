@@ -263,7 +263,7 @@ test("all-user records are separately opted in across groups and omit private ph
   assert.deepEqual(rows.map(({ value }) => value), [400, 420]);
   assert.ok(rows.every(({ avatar }) => avatar === null));
   assert.deepEqual((await endpoint("board?metric=Mile", { token: first })).body.rows.map(({ value }) => value), [380]);
-  assert.equal((await endpoint("board?metric=week-calories&scope=all-users", { token: first })).status, 400);
+  assert.deepEqual((await endpoint("board?metric=week-calories&scope=all-users", { token: first })).body.rows, []);
   assert.equal((await endpoint("membership", { method: "DELETE", token: first })).status, 200);
   assert.equal((await global(outsider)).body.rows.length, 1);
 });
@@ -733,7 +733,7 @@ test("year-to-date calories use the current Pacific year and stay in the group",
   assert.deepEqual((await endpoint(path, { token })).body.rows, []);
   await share(token, "year-calories", 90, "2026-01-01");
   assert.deepEqual((await endpoint(path, { token })).body.rows.map(row => row.value), [90]);
-  assert.equal((await endpoint(path + "&scope=all-users", { token })).status, 400);
+  assert.deepEqual((await endpoint(path + "&scope=all-users", { token })).body.rows, []);
 });
 
 test("group participation only reports the signed-in member's private leaderboard sharing", async () => {
@@ -967,7 +967,11 @@ test("Move ring standings use current Pacific periods and records require comple
   assert.equal((await publish(current, 11, "2026-12-01")).status, 200);
   assert.equal((await publish(current, 12, "2026-12-01")).status, 400);
   assert.equal((await publish(current, 1, "2026-11-01")).status, 400);
-  assert.equal((await publish(current, 11, "2026-12-01", "all-users")).status, 400);
+  const globalBoard = () => endpoint("board?metric=" + current + "&scope=all-users", { token: outsider });
+  assert.deepEqual((await globalBoard()).body.rows, []);
+  assert.equal((await publish(current, 10, "2026-12-01", "all-users")).status, 200);
+  assert.deepEqual((await globalBoard()).body.rows.map(row => row.value), [10]);
+  assert.deepEqual((await endpoint("board?metric=" + current, { token: member })).body.rows.map(row => row.value), [11]);
   assert.deepEqual((await endpoint("board?metric=" + current, { token: outsider })).body.rows, []);
   assert.equal((await publish(month, 5, "2026-12-01")).status, 400);
   assert.equal((await publish(month, 29, "2024-02-01", "all-users", true)).status, 200);
@@ -975,6 +979,8 @@ test("Move ring standings use current Pacific periods and records require comple
   assert.equal((await publish(year, 366, "2024-01-01")).status, 200);
   assert.equal((await publish(year, 366, "2025-01-01")).status, 400);
   assert.deepEqual((await endpoint("board?metric=" + month + "&scope=all-users", { token: outsider })).body.rows.map(row => row.value), [29]);
+  mock.timers.setTime(Date.parse("2027-01-01T08:00:00Z"));
+  assert.deepEqual((await globalBoard()).body.rows, []);
 });
 
 test("running boards retain walking-workout sources in private and app-wide results", async () => {
