@@ -288,7 +288,7 @@ struct OutworkGroupBoard: View {
                                           selection: Binding(get: { category }, set: selectCategory))
                             .disabled(submitting)
                     }
-                    if category == .calories && !globalRecords {
+                    if category == .calories {
                         Section("Current Period Standings") {
                             ForEach(BoardMetric.currentPeriods) { metric in
                                 boardDisclosure(metric)
@@ -684,7 +684,7 @@ struct OutworkGroupBoard: View {
         guard !Task.isCancelled else { return }
         do {
             let count = try await BoardRecordSharing.publish(token: token, global: globalRecords,
-                saved: history(), weight: weightLoss(), periodCalories: periodCalories)
+                saved: history(), weight: weightLoss(), periodCalories: periodCalories, includeAppWidePeriods: true)
             if count > 0, token == (try? BoardCredential.load()) { published() }
             await refresh()
             if message == nil {
@@ -760,6 +760,7 @@ enum BoardRecordSharing {
     static func publish(token: String, global: Bool, saved: CachedHealthRecords,
                         weight: [WeightLossPeriod: WeightLossRecord],
                         periodCalories: (Date, Date) async throws -> (total: Double, missing: Int, count: Int),
+                        includeAppWidePeriods: Bool = false,
                         isEnabled: () -> Bool = { true }) async throws -> Int {
         let scope = global ? "all-users" : nil
         let manual = (try? ManualRunRecord.load()) ?? [:]
@@ -779,7 +780,7 @@ enum BoardRecordSharing {
                 ScorePayload(scores: Array(scores[offset..<min(offset + 25, scores.count)]), scope: scope, history: true)
             }
         }
-        if !global {
+        if !global || includeAppWidePeriods {
             var totals: [BoardScore] = []
             for metric in BoardMetric.currentPeriods {
                 if case .moveRings(let period, _) = metric {
@@ -790,7 +791,7 @@ enum BoardRecordSharing {
                     totals.append(score)
                 }
             }
-            if !totals.isEmpty { pending.append(ScorePayload(scores: totals, scope: nil, history: nil)) }
+            if !totals.isEmpty { pending.append(ScorePayload(scores: totals, scope: scope, history: nil)) }
         }
         var shared = 0
         for batch in pending {
