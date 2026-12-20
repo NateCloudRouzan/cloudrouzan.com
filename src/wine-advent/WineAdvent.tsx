@@ -253,7 +253,7 @@ export default function WineAdvent() {
           </aside>
           <section className="wa-panel wa-round" id="wa-round" aria-labelledby="wa-door">
             <p className="wa-kicker">{isExtra ? extraLabel(day) : `Door ${String(day).padStart(2, "0")}`}</p>
-            <h2 id="wa-door" tabIndex={-1}>{reviewOnly ? knownWineName ?? "Review together" : round.reveal?.wine ?? "The blind pour"}</h2>
+            <h2 id="wa-door" tabIndex={-1}>{knownWineName ?? (reviewOnly ? "Review together" : round.reviewWineName ?? "The blind pour")}</h2>
             {reviewOnly ? (
               <ReviewForm key={day} review={reviewForRound(round)} chooseWineType={!catalogWineType(day)}
                 wineName={knownWineName ? undefined : round.reviewWineName ?? ""}
@@ -477,7 +477,7 @@ function GuessForm({ player, noteCount, includePantry, hint, lock }: {
       if (majorNote) lock({ major: majorNote, minor: selected.filter(note => note !== majorNote) });
     }}>
       <h3>{playerNames[player]}’s turn</h3>
-      <p>{player === "Nate" ? "Taste the wine before checking the bottle or guide." : `${playerNames.Nate}’s guesses are locked. Hand the device to ${playerNames.Hallie}.`}</p>
+      <p>{player === "Nate" ? "Confirm the bottle name, then taste the wine before checking the tasting notes." : `${playerNames.Nate}’s guesses are locked. Hand the device to ${playerNames.Hallie}.`}</p>
       {hint && (
         <div className="wa-hint">
           {hint.used ? (
