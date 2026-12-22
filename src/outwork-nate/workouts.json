@@ -906,13 +906,54 @@
     ]
   },
   "2026-12-15": {
-    "duration": 90.9,
-    "activeCalories": 1097.8,
-    "averageHeartRate": 135.1,
+    "duration": 107.2,
+    "activeCalories": 1221.1,
+    "averageHeartRate": 136.1,
+    "workoutCount": 2,
+    "heartRateMinutes": 107.2,
+    "workoutTypes": [
+      16,
+      35
+    ]
+  },
+  "2026-12-16": {
+    "duration": 66.7,
+    "activeCalories": 1057.8,
+    "averageHeartRate": 162.6,
     "workoutCount": 1,
-    "heartRateMinutes": 90.8958005507787,
+    "heartRateMinutes": 66.7,
+    "workoutTypes": [
+      44
+    ]
+  },
+  "2026-12-17": {
+    "duration": 94.7,
+    "activeCalories": 1150.2,
+    "averageHeartRate": 136.1,
+    "workoutCount": 1,
+    "heartRateMinutes": 94.65098346670469,
     "workoutTypes": [
       16
+    ]
+  },
+  "2026-12-18": {
+    "duration": 60.5,
+    "activeCalories": 845.8,
+    "averageHeartRate": 148.1,
+    "workoutCount": 1,
+    "heartRateMinutes": 60.48923891584079,
+    "workoutTypes": [
+      16
+    ]
+  },
+  "2026-12-21": {
+    "duration": 100.2,
+    "activeCalories": 1493.7,
+    "averageHeartRate": 153.3,
+    "workoutCount": 1,
+    "heartRateMinutes": 100.2,
+    "workoutTypes": [
+      44
     ]
   }
 }
