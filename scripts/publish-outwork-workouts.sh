@@ -45,6 +45,22 @@ cleanup() {
   if [ "$(git branch --show-current)" != "$branch" ]; then git switch "$branch"; fi
 }
 trap cleanup EXIT
+# iCloud Drive may evict the export whenever the iPhone replaces it.
+# Request its contents before Node reads the placeholder, and retry on the
+# next scheduled run if iCloud cannot finish the download in time.
+if [[ "$(stat -f '%Sf' "$1")" == *dataless* ]]; then
+  /usr/bin/brctl download "$1"
+  for attempt in {1..30}; do
+    if [[ "$(stat -f '%Sf' "$1")" != *dataless* ]]; then
+      break
+    fi
+    sleep 1
+  done
+  if [[ "$(stat -f '%Sf' "$1")" == *dataless* ]]; then
+    echo "Waiting for iCloud to download the workout export; will retry." >&2
+    exit 1
+  fi
+fi
 node scripts/import-outwork-workouts.mjs "$1" --write
 git show "HEAD:$feed" | node --input-type=module -e '
   import { readFileSync } from "node:fs";
