@@ -589,3 +589,67 @@ body:has(.lineage[open]) {
 .lineage li strong {
   display: block;
 }
+
+.story-date {
+  display: block;
+  margin: 8px 0;
+  font-size: 14px;
+}
+.profile-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  background: #f1ecde;
+  padding: 4px;
+  border-radius: 10px;
+  margin: 16px 0;
+}
+.profile-switch button {
+  background: transparent;
+  border: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: #354b39;
+}
+.profile-switch button[aria-pressed="true"] {
+  background: #fffdf7;
+  box-shadow: 0 1px 4px #38281624;
+  color: #903c27;
+}
+.person-story h3 {
+  font:
+    normal 25px/1.2 Georgia,
+    serif;
+  margin: 18px 0 12px;
+  text-wrap: balance;
+}
+.lineage .person-story p {
+  font-size: 16px;
+  line-height: 1.6;
+  margin: 10px 0 14px;
+}
+.person-story a,
+.profile-family a {
+  display: inline-block;
+  padding: 6px 0;
+  font-size: 15px;
+}
+.profile-family h3 {
+  font: 700 12px system-ui;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  margin: 12px 0 2px;
+}
+.profile-family a {
+  margin-right: 14px;
+}
+.lineage li a {
+  color: inherit;
+  text-decoration-color: #c6af94;
+}
+.lineage label {
+  display: block;
+  border-top: 1px solid #ddd2be;
+  padding-top: 16px;
+  margin-top: 16px;
+}
