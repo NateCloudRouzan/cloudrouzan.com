@@ -364,3 +364,50 @@ video {
 .branch.benoit > h3:first-child {
   margin: 0 0 12px;
 }
+
+.tree-person {
+  display: inline-grid;
+  vertical-align: top;
+  justify-items: center;
+}
+.tree-person a {
+  font:
+    500 14px/1.6 system-ui,
+    sans-serif;
+}
+.branch strong a {
+  color: inherit;
+}
+.branch ul {
+  align-items: center;
+}
+.branch h2 {
+  margin-bottom: 10px;
+}
+.rouzan .rouzan-children {
+  margin-bottom: 20px;
+}
+.rouzan .lineage + h2 + p {
+  margin-bottom: 18px;
+}
+.family-tree .date-notes {
+  margin: 0 0 20px;
+  font-size: 15px;
+}
+.date-notes summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.family-tree .date-notes a {
+  display: inline;
+  margin: 0;
+}
+.family-tree aside:has(.date-notes[open]) {
+  position: static;
+}
+@media (max-width: 760px) {
+  .family-tree h2 i {
+    display: block;
+    font-size: 18px;
+  }
+}
