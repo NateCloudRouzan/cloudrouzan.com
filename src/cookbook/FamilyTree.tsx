@@ -1,4 +1,4 @@
-import { Story } from "./stories";
+import { Story, thyraChildren, thyraObituary } from "./stories";
 import { useEffect, useRef, useState } from "react";
 
 const archive = "https://www.hancockcountyhistoricalsociety.com/reference/";
@@ -31,6 +31,7 @@ const years: Record<string, [string, string]> = {
   "Edgar Benoit": ["1914–1975", cedar],
   "Joycelyn Benoit": ["1936–2009", joycelyn],
   "Ernest McNair": ["1934–2006", joycelyn],
+  "Thyra Clarke Allen": ["1932–2012", thyraObituary],
   "Lorraine Clarke": ["1935–2005", obituary],
   "Raymond A. Rouzan Sr.": ["obituary 1996", anchorage],
 };
@@ -89,10 +90,13 @@ const lorraine: Parents = ["Lorraine Clarke", "Raymond A. Rouzan Sr."];
 const joycelynPair: Parents = ["Joycelyn Benoit", "Ernest McNair"];
 
 // The first parent in each pair is the one whose Clarke ancestry continues.
-const branches: [Parents, string[]][] = [
+type FamilyParents = Parents | [string];
+const thyra: [string] = ["Thyra Clarke Allen"];
+const branches: [FamilyParents, string[]][] = [
   [jacob, [jeff[0], ...jeffSiblings]],
   [jeff, [joseph[0], clothilde[0], ...josephSiblings]],
-  [joseph, [lorraine[0]]],
+  [joseph, [thyra[0], lorraine[0]]],
+  [thyra, thyraChildren],
   [clothilde, [joycelynPair[0], ...joycelynSiblings]],
   [lorraine, rouzanChildren],
   [joycelynPair, mcNairChildren],
@@ -102,7 +106,7 @@ const parentsOf = new Map(
     children.map((child) => [child, parents] as const),
   ),
 );
-const people = [
+export const people = [
   ...new Set([
     ...parentsOf.keys(),
     ...branches.flatMap(([pair]) => pair),
@@ -119,7 +123,7 @@ function Lineage({ name }: { name: string }) {
   const [showLine, setShowLine] = useState(false);
   const family = branches.find(([pair]) => pair.includes(name));
   const dates = years[name];
-  const path: Parents[] = [];
+  const path: FamilyParents[] = [];
   for (let pair = parentsOf.get(name); pair; pair = parentsOf.get(pair[0]))
     path.push(pair);
   const probable =
@@ -170,21 +174,25 @@ function Lineage({ name }: { name: string }) {
             {path.map(([parent, partner], i) => (
               <li key={parent}>
                 <span>
-                  {
-                    [
-                      "Parents",
-                      "Grandparents",
-                      "Great-grandparents",
-                      "Great-great-grandparents",
-                    ][i]
-                  }
+                  {!partner
+                    ? "Mother"
+                    : [
+                        "Parents",
+                        "Grandparents",
+                        "Great-grandparents",
+                        "Great-great-grandparents",
+                      ][i]}
                   {probable && path[i] === jeff && " · probable"}
                 </span>
                 <div>
                   <strong>
                     <a href={linkFor(parent)}>{parent}</a>
                   </strong>{" "}
-                  <i>&amp;</i> <a href={linkFor(partner)}>{partner}</a>
+                  {partner && (
+                    <>
+                      <i>&amp;</i> <a href={linkFor(partner)}>{partner}</a>
+                    </>
+                  )}
                 </div>
               </li>
             ))}
@@ -197,7 +205,7 @@ function Lineage({ name }: { name: string }) {
           )}
           {family && (
             <section className="profile-family">
-              <h3>Married to</h3>
+              {family[0].length === 2 && <h3>Married to</h3>}
               {family[0]
                 .filter((person) => person !== name)
                 .map((person) => (
@@ -319,12 +327,10 @@ function RouzanHistory() {
           Thelma. She calls her aunt <a href="#129">Thelma Lallande Clarke</a>.
         </p>
         <p>
-          <a href="https://www.davismortuaryservice.com/obituaries/5967773">
-            Thyra Clarke Allen’s obituary
-          </a>{" "}
-          also lists Lorraine as her sister and names the same parents. The
-          cookbook and marriage record supply Thelma’s maiden name, spelled
-          Lallande and Lalande respectively.
+          <a href={thyraObituary}>Thyra Clarke Allen’s obituary</a> also lists
+          Lorraine as her sister and names the same parents. The cookbook and
+          marriage record supply Thelma’s maiden name, spelled Lallande and
+          Lalande respectively.
         </p>
         <p>
           Taken together, these records suggest that Joseph Jefferson was the
@@ -382,10 +388,13 @@ const generations = [
     ),
   },
   {
-    title: "Lorraine & Joycelyn",
+    title: "Thyra, Lorraine & Joycelyn",
     content: (
       <>
-        <h3>Daughter of Joseph and Thelma</h3>
+        <h3>Daughters of Joseph and Thelma</h3>
+        <div className="thyra-profile">
+          <Person name={thyra[0]} />
+        </div>
         <Couple
           names={lorraine}
           married="December 29, 1955"
@@ -403,9 +412,10 @@ const generations = [
     ),
   },
   {
-    title: "Rouzan & McNair children",
+    title: "Children of Thyra, Lorraine & Joycelyn",
     content: (
       <>
+        <Children title="Thyra’s children" names={thyraChildren} />
         <Children
           title="Lorraine and Raymond’s children"
           names={rouzanChildren}

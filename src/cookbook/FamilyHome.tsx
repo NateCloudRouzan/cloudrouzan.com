@@ -1,3 +1,4 @@
+import { people } from "./FamilyTree";
 import { useState } from "react";
 import { recipes } from "./recipes";
 import "./family.css";
@@ -30,7 +31,7 @@ const destinations = [
   [
     "Tree",
     "Family tree",
-    "Trace five generations through 43 family profiles and the records behind them.",
+    `Trace five generations through ${people.length} family profiles and the records behind them.`,
     "M10 3h6v5h-6zM13 8v5M6 17v-4h14v4M3 17h6v5H3zm14 0h6v5h-6z",
   ],
 ];

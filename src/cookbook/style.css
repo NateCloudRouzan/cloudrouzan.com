@@ -653,3 +653,12 @@ body:has(.lineage[open]) {
   padding-top: 16px;
   margin-top: 16px;
 }
+
+.thyra-profile {
+  padding-bottom: 16px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid #dfd7c8;
+  font:
+    normal clamp(19px, 2vw, 26px) / 1.2 Georgia,
+    serif;
+}
