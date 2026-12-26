@@ -1224,10 +1224,11 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
         return reply({ error: "Unknown board scope." }, 400);
       }
       const range = url.searchParams.get("range");
-      if (range !== null && (global || periodic.has(metric) || (range !== "year" && range !== "past-year"))) {
+      if (range !== null && (global || periodic.has(metric) || !["week", "month", "year", "past-year"].includes(range))) {
         return reply({ error: "Unknown record range." }, 400);
       }
-      const cutoff = range === "year" ? current.today.slice(0, 4) + "-01-01"
+      const cutoff = range === "week" ? current.week : range === "month" ? current.month
+        : range === "year" ? current.year
         : range === "past-year" ? addDays(current.today, -364) : null;
       const groupScope = global ? "" : "m.group_id = ? AND ";
       const filters = global ? ["all-users:" + metric] : [member.group_id, metric];

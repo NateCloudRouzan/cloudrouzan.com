@@ -395,6 +395,7 @@ func recordPeriodLabel(_ date: Date, quarter: Bool = false) -> String {
 
 enum PersonalRecordPeriod: String, CaseIterable, Identifiable {
     case allTime = "All Time"
+    case week = "This Week"
     case month = "This Month"
     case year = "This Year"
     case pastYear = "Past 365 Days"
@@ -404,6 +405,7 @@ enum PersonalRecordPeriod: String, CaseIterable, Identifiable {
     func start(at now: Date) -> Date {
         switch self {
         case .allTime: .distantPast
+        case .week: leaderboardCalendar.dateInterval(of: .weekOfYear, for: now)!.start
         case .month: leaderboardCalendar.dateInterval(of: .month, for: now)!.start
         case .year: leaderboardCalendar.dateInterval(of: .year, for: now)!.start
         case .pastYear:

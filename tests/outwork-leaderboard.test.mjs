@@ -1049,3 +1049,22 @@ test("step records rank calendar totals independently in Group and Everyone", as
   assert.equal((await publish("steps-day", 10.5, "2026-12-25")).status, 400);
   assert.equal((await publish("steps-day", 10, "2026-12-25", undefined, "screenshot")).status, 400);
 });
+
+test("step boards return the best 25 within each Pacific range, including repeat athletes", async ({ mock }) => {
+  mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-26T18:00:00Z") });
+  const { endpoint, join } = fixture();
+  const token = await join("Walker");
+  const publish = (dates, base) => endpoint("scores", { token, method: "PUT", data: {
+    history: true, scores: dates.map((achieved, i) => ({ metric: "steps-day", achieved, value: base + i, source: "health" })),
+  } });
+  const days = month => Array.from({ length: 25 }, (_, i) => month + "-" + String(i + 1).padStart(2, "0"));
+  assert.equal((await publish(days("2025-01"), 40000)).status, 200);
+  assert.equal((await publish(days("2026-11"), 30000)).status, 200);
+  assert.equal((await publish(days("2026-12"), 20000)).status, 200);
+  const rows = async range => (await endpoint("board?metric=steps-day" + range, { token })).body.rows;
+  for (const [range, base] of [["", 40000], ["&range=past-year", 30000], ["&range=year", 30000], ["&range=month", 20000]]) {
+    assert.deepEqual((await rows(range)).map(row => row.value), Array.from({ length: 25 }, (_, i) => base + 24 - i));
+  }
+  assert.deepEqual((await rows("&range=week")).map(row => row.achieved),
+    ["2026-12-25", "2026-12-24", "2026-12-23", "2026-12-22", "2026-12-21"]);
+});
