@@ -50,6 +50,11 @@ function App() {
           <h2>Projects</h2>
           <span>Tools & experiments</span>
         </div>
+        <a className="project-card" href="/Cookbook/">
+          <h3>Clarke Family Reunion Cook Book</h3>
+          <p>Browse our family recipes, from gumbo to sweets, in the original scanned pages.</p>
+          <span>Read the cookbook</span>
+        </a>
         <a className="project-card" href="/Watchlist/">
           <h3>Watchlist</h3>
           <p>Browse upcoming movies by studio or genre, watch trailers, and decide between theaters and home.</p>

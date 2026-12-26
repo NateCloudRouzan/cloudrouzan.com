@@ -1,0 +1,30 @@
+* { box-sizing: border-box }
+body { margin: 0; background: #f5efe2; color: #303e30; font: 16px/1.5 system-ui,sans-serif }
+main { max-width: 1190px; margin: auto; padding: 3vw; display: grid; grid-template-columns: 30% 1fr; gap: 6% }
+aside { padding-top: 1rem }
+a, em { color: #903c27; text-underline-offset: 4px }
+h1 { margin: 2rem 0 .5rem; font: 500 clamp(40px,4.4vw,62px)/1 Georgia,serif; letter-spacing: -.04em }
+em { font: italic 26px Georgia,serif }
+p { margin: 2rem 0 }
+label { font-weight: 600 }
+select, input, button, nav a { font: inherit; color: inherit; background: #fffdf7; border: 1px solid #bcb6a6; border-radius: 6px; padding: 8px; min-height: 44px }
+select { width: 100%; display: block; margin: 6px 0 }
+article { min-width: 0 }
+nav { display: flex; justify-content: space-between; align-items: center; position: sticky; top: 0; background: #f5efe2; padding: 10px 0 }
+nav a { text-align: center; min-width: 44px; text-decoration: none }
+nav a:not([href]) { opacity: .35 }
+input { width: 4.3em }
+button, select { cursor: pointer }
+nav a[href]:hover, button:hover { color: white; background: #354b39 }
+.paper { overflow: auto; box-shadow: 0 5px 18px #463a251f; background: white }
+img { display: block; width: 100% }
+.zoom { max-height: 80dvh }
+.zoom img { width: max(170%, 950px) }
+@media(max-width: 760px) {
+  main { display: block; padding: 0 12px 22px }
+  h1 { font-size: 30px; margin: 12px 0 4px }
+  em { font-size: 20px }
+  p { margin: 10px 0; font-size: 14px }
+  small, nav { font-size: 13px }
+  input { width: 4em; padding: 4px }
+}
