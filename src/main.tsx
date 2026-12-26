@@ -52,7 +52,7 @@ function App() {
         </div>
         <a className="project-card" href="/Cookbook/">
           <h3>Clarke Family Reunion Cook Book</h3>
-          <p>Browse our family recipes, from gumbo to sweets, in the original scanned pages.</p>
+          <p>Find a family recipe, read the original scan, and share your tweaks, photos and videos.</p>
           <span>Read the cookbook</span>
         </a>
         <a className="project-card" href="/Watchlist/">
