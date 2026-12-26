@@ -52,7 +52,7 @@ function App() {
         </div>
         <a className="project-card" href="/ClarkeFamily/">
           <h3>Clarke Family</h3>
-          <p>Explore our cookbook, family stories, home remedies and five generations of the Clarke family.</p>
+          <p>Explore our cookbook, family stories, home remedies and seven generations of the Clarke family.</p>
           <span>Explore the family archive</span>
         </a>
         <a className="project-card" href="/Watchlist/">
