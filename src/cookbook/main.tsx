@@ -2,6 +2,7 @@ import { FamilyTree } from "./FamilyTree";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
+import { FamilyHome, ArchiveSection, home, pdf } from "./FamilyHome";
 import { recipes } from "./recipes";
 import { Discussion } from "./Discussion";
 
@@ -37,6 +38,17 @@ const sections: [number, string][] = [
   [139, "Index"],
 ];
 
+const routes: Record<string, string> = {
+  "/ClarkeFamily": "#family",
+  "/ClarkeFamily/Recipes": "#recipes",
+  "/ClarkeFamily/Tree": "#tree",
+  "/ClarkeFamily/Stories": "#stories",
+  "/ClarkeFamily/Remedies": "#remedies",
+};
+function currentRoute() {
+  return location.hash || routes[location.pathname.replace(/\/$/, "")] || "#4";
+}
+
 function readPage() {
   const value = Number(location.hash.slice(1));
   return Number.isInteger(value) && value >= 1 && value <= total ? value : 4;
@@ -47,21 +59,20 @@ function isTree(hash: string) {
 }
 
 function Cookbook() {
-  const [hash, setHash] = useState(location.hash);
+  const [hash, setHash] = useState(currentRoute);
   const [page, setPage] = useState(readPage);
   const [zoom, setZoom] = useState(false);
   const section = sections.filter(([start]) => start <= page).pop()!;
   useEffect(() => {
     function change() {
-      setHash(location.hash);
+      setHash(currentRoute());
       setPage(readPage());
       setZoom(false);
-      if (!(isTree(hash) && isTree(location.hash))) window.scrollTo(0, 0);
+      if (!(isTree(hash) && isTree(currentRoute()))) window.scrollTo(0, 0);
     }
     function key(event: KeyboardEvent) {
       if (
-        isTree(location.hash) ||
-        location.hash.startsWith("#recipe") ||
+        !/^#\d+$/.test(currentRoute()) ||
         event.altKey ||
         event.metaKey ||
         event.ctrlKey ||
@@ -85,13 +96,22 @@ function Cookbook() {
   const recipe = recipes.find((r) => hash === "#recipe/" + r.id);
   useEffect(() => {
     document.title =
-      (recipe?.title ||
-        (isTree(hash)
-          ? "Clarke family tree"
-          : hash === "#recipes"
-            ? "Recipes"
-            : "Clarke Family Cook Book")) + " · Cloud-Rouzan";
+      (hash === "#family"
+        ? "Clarke Family"
+        : hash === "#remedies"
+          ? "Home remedies"
+          : hash.startsWith("#stor")
+            ? "Stories from the book"
+            : recipe?.title ||
+              (isTree(hash)
+                ? "Clarke family tree"
+                : hash === "#recipes"
+                  ? "Recipes"
+                  : "Clarke Family Cook Book")) + " · Cloud-Rouzan";
   }, [hash, recipe]);
+  if (hash === "#family") return <FamilyHome />;
+  if (hash === "#remedies" || hash === "#stories" || hash.startsWith("#story/"))
+    return <ArchiveSection hash={hash} key={hash} />;
   if (isTree(hash)) return <FamilyTree slug={hash.slice(6)} />;
   if (hash === "#recipes") return <Directory />;
   if (recipe)
@@ -153,13 +173,16 @@ function Cookbook() {
   return (
     <main>
       <aside>
-        <a href="/#projects">← All projects</a>
+        <a href={home}>← Clarke Family</a>
         <h1>Clarke Family Cook Book</h1>
         <em>&amp; A Little Bit More</em>
         <p>
           From our family kitchen, in the original scans. Start with the{" "}
           <a href="#1">handwritten inscription</a> or jump to a section.
         </p>
+        <a className="tree-link" href={pdf}>
+          Download original PDF · 97 MB ↓
+        </a>
         <a className="browse" href="#recipes">
           Browse {recipes.length} recipes →
         </a>
@@ -218,6 +241,12 @@ function Cookbook() {
             →
           </a>
         </nav>
+        {(page === 103 || page === 104) && (
+          <p className="archive-warning">
+            Historical remedies. Some treatments may be harmful. Please don’t
+            use them as medical advice.
+          </p>
+        )}
         <div className="onpage">
           {recipes
             .filter((r) => r.scan === page)
@@ -259,7 +288,7 @@ function Directory() {
   return (
     <main className="directory">
       <aside>
-        <a href="#4">← Back to the book</a>
+        <a href={home}>← Clarke Family</a>
         <h1>Family recipes</h1>
         <a className="tree-link" href="#tree">
           View the family tree →

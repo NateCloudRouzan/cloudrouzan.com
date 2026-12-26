@@ -427,7 +427,7 @@ export function FamilyTree({ slug }: { slug: string }) {
   return (
     <main className="family-tree">
       <aside>
-        <a href="#4">← Back to the book</a>
+        <a href="/ClarkeFamily/">← Clarke Family</a>
         <h1>Clarke family tree</h1>
         <p>
           Select a name for family stories, recipes and ancestry. Select a date
