@@ -15,7 +15,12 @@ const obituary =
 const anchorage =
   "https://www.anchoragelibrary.org/media/1241/anchorage-newspapers-obituary-index_1981to2001.pdf#page=229";
 
-const years: Record<string, [string, string]> = {
+const years: Record<string, [string, string?]> = {
+  "Ronald Rouzan": ["1964–2019"],
+  "Jeremy Rouzan": ["born 1988"],
+  "Nathaniel Cloud-Rouzan": ["born 1994"],
+  "Chumani Cloud-Rouzan": ["born 1996"],
+  "Caelen Cloud-Rouzan": ["born 1999"],
   "Jacob Clarke": ["born c. 1850", relia],
   "Relia Collins": ["died 1940", relia],
   Lucinda: ["died 1977", cedar],
@@ -273,7 +278,12 @@ export function FamilyTree({ slug }: { slug: string }) {
         <div className="kin-focus" aria-live="polite">
           <small>Viewing</small>
           <h3>{name}</h3>
-          {dates && <a href={dates[1]}>{dates[0]} · View record</a>}
+          {dates &&
+            (dates[1] ? (
+              <a href={dates[1]}>{dates[0]} · View record</a>
+            ) : (
+              <div>{dates[0]} · Family account</div>
+            ))}
           <button
             onClick={() => {
               const el =
