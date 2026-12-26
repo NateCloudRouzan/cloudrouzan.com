@@ -11,7 +11,7 @@ protocol RecordCategoryOption: Hashable, Identifiable {
 }
 
 enum RecordBoardCategory: String, CaseIterable, RecordCategoryOption {
-    case calories = "Calories Burned", workouts = "Workouts", weight = "Weight Loss"
+    case calories = "Calories Burned", workouts = "Workouts", steps = "Steps", weight = "Weight Loss"
 
     var id: Self { self }
     var title: String { rawValue }
@@ -20,6 +20,7 @@ enum RecordBoardCategory: String, CaseIterable, RecordCategoryOption {
         switch self {
         case .calories: "flame.fill"
         case .workouts: "figure.strengthtraining.traditional"
+        case .steps: "figure.walk"
         case .weight: "scalemass"
         }
     }
@@ -74,7 +75,7 @@ struct RecordCategoryBar<Option: RecordCategoryOption>: View {
 
     var body: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6),
-                                count: typeSize.isAccessibilitySize ? 2 : 3), spacing: 6) {
+                                count: typeSize.isAccessibilitySize ? 2 : (options.count == 4 ? 4 : 3)), spacing: 6) {
             ForEach(options) { option in
                 Button {
                     selection = option
@@ -103,6 +104,7 @@ private enum BoardMetric: Hashable, Identifiable {
     case bike(CyclingMetric)
     case workout(WorkoutPerformanceKey)
     case calorie(CaloriePeriod)
+    case steps(StepPeriod)
     case moveRings(MoveRingPeriod, current: Bool)
     case weightLoss(WeightLossPeriod)
     case week
@@ -110,7 +112,7 @@ private enum BoardMetric: Hashable, Identifiable {
     case year
 
     static let records = RecordCategory.allCases.map(Self.run) + CyclingMetric.allCases.map(Self.bike)
-        + CaloriePeriod.allCases.map(Self.calorie) + MoveRingPeriod.allCases.map { .moveRings($0, current: false) } + workoutRecords
+        + StepPeriod.allCases.map(Self.steps) + CaloriePeriod.allCases.map(Self.calorie) + MoveRingPeriod.allCases.map { .moveRings($0, current: false) } + workoutRecords
 
     static func workouts(for activity: WorkoutRecordActivity) -> [Self] {
         activity.metrics.map { .workout(WorkoutPerformanceKey(activity: activity, metric: $0)) }
@@ -143,6 +145,7 @@ private enum BoardMetric: Hashable, Identifiable {
         case .run(let category): category.recordTitle
         case .bike(let metric): metric.rawValue
         case .workout(let key): "\(key.activity.title) · \(key.metric.title)"
+        case .steps(let period): period.title
         case .calorie(let period): period.title
         case .moveRings(let period, let current): current ? period.currentTitle : period.recordTitle
         case .weightLoss(let period): period.title
@@ -159,6 +162,7 @@ private enum BoardMetric: Hashable, Identifiable {
         case .run(let category): category.rawValue
         case .bike(let metric): metric.boardKey
         case .workout(let key): key.boardKey
+        case .steps(let period): "steps-" + period.rawValue
         case .calorie(let period): period.rawValue
         case .moveRings(let period, let current): (current ? "move-rings-current-" : "move-rings-record-") + period.rawValue
         case .weightLoss(let period): period.key
@@ -169,6 +173,10 @@ private enum BoardMetric: Hashable, Identifiable {
     }
 
     func dateLabel(_ key: String) -> String {
+        if case .steps(let period) = self {
+            let style = Date.ISO8601FormatStyle(timeZone: leaderboardCalendar.timeZone).year().month().day().dateSeparator(.dash)
+            return (try? style.parse(key)).map(period.dateLabel) ?? key
+        }
         if case .moveRings(let period, _) = self {
             let style = Date.ISO8601FormatStyle(timeZone: leaderboardCalendar.timeZone).year().month().day().dateSeparator(.dash)
             return (try? style.parse(key)).map(period.dateLabel) ?? key
@@ -193,6 +201,8 @@ private enum BoardMetric: Hashable, Identifiable {
             key.metric.display(value)
         case .weightLoss:
             WeightLossRecord.display(value)
+        case .steps:
+            value.formatted(.number.precision(.fractionLength(0))) + (value == 1 ? " step" : " steps")
         case .moveRings:
             value.formatted(.number.precision(.fractionLength(0))) + (value == 1 ? " ring" : " rings")
         default:
@@ -350,6 +360,12 @@ struct OutworkGroupBoard: View {
                             }
                             ForEach(MoveRingPeriod.allCases) { period in
                                 boardDisclosure(.moveRings(period, current: false))
+                            }
+                        }
+                    } else if category == .steps {
+                        Section("Steps") {
+                            ForEach(StepPeriod.allCases) { period in
+                                boardDisclosure(.steps(period))
                             }
                         }
                     } else {
@@ -559,6 +575,8 @@ struct OutworkGroupBoard: View {
                 Text(localEvidence?.sourceName ?? row.sourceLabel)
                 if case .workout(let key) = category {
                     Text(key.metric.method(for: key.activity)).font(.footnote).foregroundStyle(.secondary)
+                } else if case .steps = category {
+                    Text(StepPeriod.method).font(.footnote).foregroundStyle(.secondary)
                 } else if case .moveRings = category {
                     Text("Counts days you met your Apple Health Move goal for that day.").font(.footnote).foregroundStyle(.secondary)
                 } else if case .bike(.heartRate) = category {
@@ -728,6 +746,12 @@ struct OutworkGroupBoard: View {
                 throw BoardError.message("Sync All Data to check for qualifying workouts.")
             }
             return BoardRecordSharing.workoutScore(record, key: key)
+        case .steps(let period):
+            let cutoff = globalRecords ? Date.distantPast : recordRange.personalPeriod.start(at: Date())
+            guard let record = history().stepHistory?[period]?.first(where: { $0.start >= cutoff }) else {
+                throw BoardError.message("Use Sync All Data in Me and allow Apple Health step access.")
+            }
+            return BoardRecordSharing.stepScore(record, key: metric.key)
         case .calorie(let period):
             guard let record = try await calories()[period] else { throw BoardError.message("No calorie result yet.") }
             return BoardScore(metric: metric.key, value: record.calories, achieved: BoardRecordSharing.boardDate(record.start), source: "health")
@@ -807,6 +831,10 @@ enum BoardRecordSharing {
         return shared
     }
 
+    fileprivate static func stepScore(_ record: StepTotal, key: String) -> BoardScore {
+        BoardScore(metric: key, value: Double(record.count), achieved: boardDate(record.start), source: "health")
+    }
+
     fileprivate static func ringScore(_ record: MoveRingCount, key: String) -> BoardScore {
         BoardScore(metric: key, value: Double(record.count), achieved: boardDate(record.start), source: "health")
     }
@@ -857,6 +885,8 @@ enum BoardRecordSharing {
             }
         case .workout(let key):
             return (saved.workoutHistory?[key] ?? []).map { workoutScore($0, key: key) }
+        case .steps(let period):
+            return (saved.stepHistory?[period] ?? []).prefix(25).map { stepScore($0, key: metric.key) }
         case .calorie(let period):
             let results = saved.calorieHistory?[period] ?? saved.calories?[period].map { [$0] } ?? []
             return results.map {

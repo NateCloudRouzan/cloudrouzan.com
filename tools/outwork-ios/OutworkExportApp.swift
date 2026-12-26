@@ -844,6 +844,16 @@ private final class WorkoutExporter: ObservableObject {
     }
 
     private func dailyStepTotals(from start: Date, until end: Date) async throws -> [Double] {
+        try await dailyStepStatistics(from: start, until: end).map { $0.total }
+    }
+
+    func stepRecords() async throws -> [StepPeriod: [StepTotal]] {
+        let start = leaderboardCalendar.date(from: DateComponents(year: 2007, month: 1, day: 1))!
+        let days = try await dailyStepStatistics(from: start, until: Date())
+        return StepPeriod.records(from: days.map { StepTotal(start: $0.start, count: Int($0.total.rounded())) })
+    }
+
+    private func dailyStepStatistics(from start: Date, until end: Date) async throws -> [(start: Date, total: Double)] {
         guard HKHealthStore.isHealthDataAvailable() else { throw ChallengeError.healthUnavailable }
         let steps = HKQuantityType(.stepCount)
         try await store.requestAuthorization(toShare: [], read: [steps])
@@ -857,9 +867,9 @@ private final class WorkoutExporter: ObservableObject {
                     continuation.resume(throwing: error)
                     return
                 }
-                var totals: [Double] = []
+                var totals: [(start: Date, total: Double)] = []
                 collection?.enumerateStatistics(from: start, to: end.addingTimeInterval(-0.001)) { stats, _ in
-                    if let total = stats.sumQuantity()?.doubleValue(for: .count()) { totals.append(total) }
+                    if let total = stats.sumQuantity()?.doubleValue(for: .count()) { totals.append((stats.startDate, total)) }
                 }
                 continuation.resume(returning: totals)
             }
@@ -3863,6 +3873,7 @@ private final class HealthSync: ObservableObject {
 
         async let runningResults = exporter.runningRecordSet(requestAccess: false)
         async let calorieResults = exporter.calorieHistory(requestAccess: false)
+        async let stepResults = exporter.stepRecords()
         async let ringResults = exporter.moveRingCounts()
         async let cyclingResults = exporter.cyclingRecords()
         async let workoutResults = exporter.workoutPerformanceRecords()
@@ -3918,6 +3929,8 @@ private final class HealthSync: ObservableObject {
                 next.recentCalories = refreshed.mapValues { $0.filter { $0.start >= cutoff } }
             }
         } catch { problems.append("Calorie records could not be refreshed.") }
+        do { next.stepHistory = try await stepResults }
+        catch { problems.append("Step records could not be refreshed.") }
         do { next.moveRings = try await ringResults }
         catch { problems.append("Move ring counts could not be refreshed.") }
         do {
