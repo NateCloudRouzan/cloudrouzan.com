@@ -241,12 +241,16 @@ struct OutworkGroupBoard: View {
 
     private enum RecordRange: String, CaseIterable {
         case allTime = "All Time"
+        case week = "This Week"
+        case month = "This Month"
         case year = "This Year"
         case pastYear = "Past 365 Days"
 
         var queryValue: String? {
             switch self {
             case .allTime: nil
+            case .week: "week"
+            case .month: "month"
             case .year: "year"
             case .pastYear: "past-year"
             }
@@ -255,6 +259,8 @@ struct OutworkGroupBoard: View {
         var personalPeriod: PersonalRecordPeriod {
             switch self {
             case .allTime: .allTime
+            case .week: .week
+            case .month: .month
             case .year: .year
             case .pastYear: .pastYear
             }
@@ -438,7 +444,7 @@ struct OutworkGroupBoard: View {
                                 isPresented: $confirmBulkShare, titleVisibility: .visible) {
                 Button(globalRecords ? "Share All Results" : "Share with " + activeGroupName) { Task { await shareAll() } }
             } message: {
-                Text("Shares up to 25 dates per category, including qualifying pounds-lost records if enabled. Individual weigh-ins and evidence photos stay on your iPhone.")
+                Text("Shares up to 25 results per metric for each available record period, including qualifying pounds-lost records if enabled. Individual weigh-ins and evidence photos stay on your iPhone.")
             }
 
         }
@@ -670,12 +676,24 @@ struct OutworkGroupBoard: View {
         defer { submitting = false }
         message = nil
         do {
-            let score = try await score(for: selected)
+            let payload: ScorePayload
+            if !globalRecords && recordRange != .allTime && selected.calendarPeriod == nil {
+                let scores = BoardRecordSharing.historyScores(for: selected, saved: history(),
+                    manual: (try? ManualRunRecord.load()) ?? [:], weight: weightLoss(),
+                    since: recordRange.personalPeriod.start(at: Date()))
+                guard !scores.isEmpty else {
+                    throw BoardError.message("No results for this period. Use Sync All Data in Me to refresh your records.")
+                }
+                payload = ScorePayload(scores: scores, scope: nil, history: true)
+            } else {
+                let score = try await score(for: selected)
+                let dailyResult: Bool
+                if case .run = selected { dailyResult = true } else { dailyResult = false }
+                payload = ScorePayload(scores: [score], scope: scope, history: dailyResult)
+            }
             guard membership == (try? BoardCredential.load()), !Task.isCancelled else { return }
-            let dailyResult: Bool
-            if case .run = selected { dailyResult = true } else { dailyResult = false }
             _ = try await sendGroupRequest("scores", token: membership, method: "PUT",
-                                           body: JSONEncoder().encode(ScorePayload(scores: [score], scope: scope, history: dailyResult)))
+                                           body: JSONEncoder().encode(payload))
             if membership == (try? BoardCredential.load()) { published() }
             await refresh()
         } catch { message = error.localizedDescription }
@@ -716,14 +734,6 @@ struct OutworkGroupBoard: View {
         switch metric {
         case .run(let category):
             let manual = try ManualRunRecord.load()[category.title]?.record
-            if !globalRecords, recordRange != .allTime {
-                let cutoff = recordRange.personalPeriod.start(at: Date())
-                guard let score = BoardRecordSharing.runningScores(category, saved: history(), entered: manual,
-                                                                  since: cutoff).first else {
-                    throw BoardError.message("Sync All Data in Me to load your running results for this period.")
-                }
-                return score
-            }
             let health: RunningRecord?
             do { health = try await running()[category] }
             catch {
@@ -747,8 +757,7 @@ struct OutworkGroupBoard: View {
             }
             return BoardRecordSharing.workoutScore(record, key: key)
         case .steps(let period):
-            let cutoff = globalRecords ? Date.distantPast : recordRange.personalPeriod.start(at: Date())
-            guard let record = history().stepHistory?[period]?.first(where: { $0.start >= cutoff }) else {
+            guard let record = history().stepHistory?[period]?.first else {
                 throw BoardError.message("Use Sync All Data in Me and allow Apple Health step access.")
             }
             return BoardRecordSharing.stepScore(record, key: metric.key)
@@ -792,10 +801,10 @@ enum BoardRecordSharing {
         let now = Date()
         var pending = categories.flatMap { category -> [ScorePayload] in
             var scores = historyScores(for: category, saved: saved, manual: manual, weight: weight)
-            if !global, case .run(let distance) = category {
+            if !global {
                 var dates = Set(scores.map(\.achieved))
-                for period in [PersonalRecordPeriod.year, .pastYear] {
-                    let recent = runningScores(distance, saved: saved, entered: manual[distance.title]?.record,
+                for period in PersonalRecordPeriod.allCases where period != .allTime {
+                    let recent = historyScores(for: category, saved: saved, manual: manual, weight: weight,
                                                since: period.start(at: now))
                     scores.append(contentsOf: recent.filter { dates.insert($0.achieved).inserted })
                 }
@@ -870,34 +879,41 @@ enum BoardRecordSharing {
             }.prefix(25).map { $0 }
     }
 
-    private static func historyScores(
+    fileprivate static func historyScores(
         for metric: BoardMetric, saved: CachedHealthRecords, manual: [String: ManualRunRecord],
-        weight: [WeightLossPeriod: WeightLossRecord]
+        weight: [WeightLossPeriod: WeightLossRecord], since cutoff: Date? = nil
     ) -> [BoardScore] {
         switch metric {
         case .run(let category):
-            return runningScores(category, saved: saved, entered: manual[category.title]?.record)
+            return runningScores(category, saved: saved, entered: manual[category.title]?.record, since: cutoff)
         case .bike(let ride):
             let results = saved.cyclingHistory?[ride] ?? saved.cycling?[ride].map { [$0] } ?? []
-            return results.map {
+            let records = cutoff == nil ? results : saved.recentCycling?[.all]?[ride] ?? results
+            return records.filter { $0.date >= (cutoff ?? .distantPast) }.prefix(25).map {
                 BoardScore(metric: metric.key, value: $0.value, achieved: boardDate($0.date), source: "health",
                            workoutDuration: $0.duration)
             }
         case .workout(let key):
-            return (saved.workoutHistory?[key] ?? []).map { workoutScore($0, key: key) }
+            let results = saved.workoutHistory?[key] ?? []
+            let records = cutoff == nil ? results : saved.recentWorkouts?[key] ?? results
+            return records.filter { $0.date >= (cutoff ?? .distantPast) }.prefix(25).map { workoutScore($0, key: key) }
         case .steps(let period):
-            return (saved.stepHistory?[period] ?? []).prefix(25).map { stepScore($0, key: metric.key) }
+            return (saved.stepHistory?[period] ?? []).filter { $0.start >= (cutoff ?? .distantPast) }
+                .prefix(25).map { stepScore($0, key: metric.key) }
         case .calorie(let period):
             let results = saved.calorieHistory?[period] ?? saved.calories?[period].map { [$0] } ?? []
-            return results.map {
+            let records = cutoff == nil ? results : saved.recentCalories?[period] ?? results
+            return records.filter { $0.start >= (cutoff ?? .distantPast) }.prefix(25).map {
                 BoardScore(metric: metric.key, value: $0.calories, achieved: boardDate($0.start), source: "health")
             }
         case .moveRings(let period, let current):
-            return saved.ringCounts(period, current: current).filter { $0.count > 0 }.prefix(25)
+            return saved.ringCounts(period, current: current).filter { $0.count > 0 && $0.start >= (cutoff ?? .distantPast) }.prefix(25)
                 .map { ringScore($0, key: metric.key) }
         case .weightLoss(let period):
             guard let best = weight[period] else { return [] }
-            return (saved.weightLossHistory?[period] ?? [best]).map {
+            let results = saved.weightLossHistory?[period] ?? [best]
+            let records = cutoff == nil ? results : saved.recentWeightLoss?[period] ?? results
+            return records.filter { $0.start >= (cutoff ?? .distantPast) }.prefix(25).map {
                 BoardScore(metric: metric.key, value: $0.pounds, achieved: boardDate($0.start), source: "health")
             }
         case .week, .month, .year:
