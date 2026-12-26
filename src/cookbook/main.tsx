@@ -42,6 +42,10 @@ function readPage() {
   return Number.isInteger(value) && value >= 1 && value <= total ? value : 4;
 }
 
+function isTree(hash: string) {
+  return hash === "#tree" || hash.startsWith("#tree/");
+}
+
 function Cookbook() {
   const [hash, setHash] = useState(location.hash);
   const [page, setPage] = useState(readPage);
@@ -52,11 +56,11 @@ function Cookbook() {
       setHash(location.hash);
       setPage(readPage());
       setZoom(false);
-      window.scrollTo(0, 0);
+      if (!(isTree(hash) && isTree(location.hash))) window.scrollTo(0, 0);
     }
     function key(event: KeyboardEvent) {
       if (
-        location.hash === "#tree" ||
+        isTree(location.hash) ||
         location.hash.startsWith("#recipe") ||
         event.altKey ||
         event.metaKey ||
@@ -76,19 +80,19 @@ function Cookbook() {
       window.removeEventListener("hashchange", change);
       window.removeEventListener("keydown", key);
     };
-  }, [page]);
+  }, [page, hash]);
 
   const recipe = recipes.find((r) => hash === "#recipe/" + r.id);
   useEffect(() => {
     document.title =
       (recipe?.title ||
-        (hash === "#tree"
+        (isTree(hash)
           ? "Clarke family tree"
           : hash === "#recipes"
             ? "Recipes"
             : "Clarke Family Cook Book")) + " · Cloud-Rouzan";
   }, [hash, recipe]);
-  if (hash === "#tree") return <FamilyTree />;
+  if (isTree(hash)) return <FamilyTree slug={hash.slice(6)} />;
   if (hash === "#recipes") return <Directory />;
   if (recipe)
     return (

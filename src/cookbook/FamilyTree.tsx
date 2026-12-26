@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 const archive = "https://www.hancockcountyhistoricalsociety.com/reference/";
 const marriages = archive + "recordmarriage.htm?id=";
@@ -38,7 +38,17 @@ function Person({ name }: { name: string }) {
   const dates = years[name];
   return (
     <span className="tree-person">
-      <span>{name}</span>
+      {parentsOf.has(name) ? (
+        <a
+          className="trace-name"
+          aria-label={"Trace " + name}
+          href={linkFor(name)}
+        >
+          {name}
+        </a>
+      ) : (
+        <span>{name}</span>
+      )}
       {dates && (
         <a href={dates[1]} aria-label={name + ", " + dates[0] + ", source"}>
           {dates[0]}
@@ -60,6 +70,118 @@ const rouzanChildren = [
   "Alvin Rouzan",
   "Michael Rouzan",
 ];
+
+const jeffSiblings = [
+  "Abraham",
+  "Lucinda",
+  "Laura",
+  "Sallie",
+  "Orelia",
+  "Eugene",
+  "Edwin",
+  "James",
+  "Thomas",
+  "Norman Williams",
+];
+const josephSiblings = ["Genevieve", "Thomas Clarke"];
+const joycelynSiblings = ["Edgar", "Alton", "Tyrone", "Walter T."];
+const mcNairChildren = ["Tonique", "Delanie", "Michelle"];
+
+type Parents = [string, string];
+const jacob: Parents = ["Jacob Clarke", "Relia Collins"];
+const jeff: Parents = ["Jeff Clarke", "Adele Beards"];
+const joseph: Parents = ["Joseph J. Clarke Sr.", "Thelma Lallande"];
+const clothilde: Parents = ["Clothilde Clarke", "Edgar Benoit"];
+const lorraine: Parents = ["Lorraine Clarke", "Raymond A. Rouzan Sr."];
+const joycelynPair: Parents = ["Joycelyn Benoit", "Ernest McNair"];
+
+// The first parent in each pair is the one whose Clarke ancestry continues.
+const branches: [Parents, string[]][] = [
+  [jacob, [jeff[0], ...jeffSiblings]],
+  [jeff, [joseph[0], clothilde[0], ...josephSiblings]],
+  [joseph, [lorraine[0]]],
+  [clothilde, [joycelynPair[0], ...joycelynSiblings]],
+  [lorraine, rouzanChildren],
+  [joycelynPair, mcNairChildren],
+];
+const parentsOf = new Map(
+  branches.flatMap(([parents, children]) =>
+    children.map((child) => [child, parents] as const),
+  ),
+);
+const people = [...parentsOf.keys()].sort((a, b) => a.localeCompare(b));
+const slugFor = (name: string) =>
+  name.toLowerCase().replace(/\./g, "").replace(/ /g, "-");
+const linkFor = (name: string) => "#tree/" + slugFor(name);
+
+function Lineage({ name }: { name: string }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const path: Parents[] = [];
+  for (let pair = parentsOf.get(name); pair; pair = parentsOf.get(pair[0]))
+    path.push(pair);
+  const probable =
+    path.includes(jeff) && (name === joseph[0] || path.includes(joseph));
+  const close = () => location.replace("#tree");
+  useEffect(() => {
+    const el = dialog.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+  return (
+    <dialog
+      className="lineage"
+      ref={dialog}
+      aria-labelledby="lineage-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
+    >
+      <div className="lineage-head">
+        <span>Clarke family line</span>
+        <button onClick={close}>Close ×</button>
+      </div>
+      <h2 id="lineage-title">{name}</h2>
+      <ol>
+        {path.map(([parent, partner], i) => (
+          <li key={parent}>
+            <span>
+              {
+                [
+                  "Parents",
+                  "Grandparents",
+                  "Great-grandparents",
+                  "Great-great-grandparents",
+                ][i]
+              }
+              {probable && path[i] === jeff && " · probable"}
+            </span>
+            <div>
+              <strong>{parent}</strong> <i>&amp;</i> {partner}
+            </div>
+          </li>
+        ))}
+      </ol>
+      {probable && (
+        <p className="lineage-note">
+          The records suggest that Joseph J. Clarke Sr. was the younger Jeff in
+          the cookbook. This link to Jeff and Adele is probable.
+        </p>
+      )}
+      <label>
+        Trace another person
+        <select
+          value={name}
+          onChange={(e) => location.replace(linkFor(e.target.value))}
+        >
+          {people.map((person) => (
+            <option key={person}>{person}</option>
+          ))}
+        </select>
+      </label>
+    </dialog>
+  );
+}
 
 function Couple({
   names,
@@ -162,7 +284,7 @@ const generations = [
     title: "Jacob & Relia",
     content: (
       <Couple
-        names={["Jacob Clarke", "Relia Collins"]}
+        names={jacob}
         married="May 1, 1875"
         record={archive + "indexmarriage.htm?l=C&page=4"}
       />
@@ -174,25 +296,11 @@ const generations = [
       <>
         <h3>Son of Jacob and Relia</h3>
         <Couple
-          names={["Jeff Clarke", "Adele Beards"]}
+          names={jeff}
           married="July 18, 1906"
           record={marriages + "K-391"}
         />
-        <Children
-          title="Jeff’s siblings"
-          names={[
-            "Abraham",
-            "Lucinda",
-            "Laura",
-            "Sallie",
-            "Orelia",
-            "Eugene",
-            "Edwin",
-            "James",
-            "Thomas",
-            "Norman Williams",
-          ]}
-        />
+        <Children title="Jeff’s siblings" names={jeffSiblings} />
       </>
     ),
   },
@@ -201,20 +309,16 @@ const generations = [
     content: (
       <>
         <h3>Rouzan branch · likely the younger Jeff</h3>
-        <Couple
-          names={["Joseph J. Clarke Sr.", "Thelma Lallande"]}
-          married="1931"
-          record={marriages + "U-42"}
-        />
+        <Couple names={joseph} married="1931" record={marriages + "U-42"} />
         <h3>Benoit branch · Clothilde</h3>
         <Couple
-          names={["Clothilde Clarke", "Edgar Benoit"]}
+          names={clothilde}
           married="August 20, 1935"
           record={marriages + "U-198"}
         />
         <Children
           title="Joseph and Clothilde’s siblings"
-          names={["Genevieve", "Thomas Clarke"]}
+          names={josephSiblings}
         />
       </>
     ),
@@ -225,21 +329,18 @@ const generations = [
       <>
         <h3>Daughter of Joseph and Thelma</h3>
         <Couple
-          names={["Lorraine Clarke", "Raymond A. Rouzan Sr."]}
+          names={lorraine}
           married="December 29, 1955"
           record={obituary}
         />
         <RouzanHistory />
         <h3>Daughter of Clothilde and Edgar</h3>
         <Couple
-          names={["Joycelyn Benoit", "Ernest McNair"]}
+          names={joycelynPair}
           married="November 17, 1962"
           record={joycelyn}
         />
-        <Children
-          title="Joycelyn’s siblings"
-          names={["Edgar", "Alton", "Tyrone", "Walter T."]}
-        />
+        <Children title="Joycelyn’s siblings" names={joycelynSiblings} />
       </>
     ),
   },
@@ -253,14 +354,15 @@ const generations = [
         />
         <Children
           title="Joycelyn and Ernest’s children"
-          names={["Tonique", "Delanie", "Michelle"]}
+          names={mcNairChildren}
         />
       </>
     ),
   },
 ];
 
-export function FamilyTree() {
+export function FamilyTree({ slug }: { slug: string }) {
+  const selected = people.find((person) => slugFor(person) === slug);
   const [expanded, setExpanded] = useState(() =>
     generations.map((_, i) => i < 2),
   );
@@ -270,9 +372,23 @@ export function FamilyTree() {
         <a href="#4">← Back to the book</a>
         <h1>Clarke family tree</h1>
         <p>
-          Explore five generations, from Jacob and Relia to the Rouzan and
-          McNair families. Select a date to see its source.
+          Tap an underlined name to follow that person’s parents and
+          grandparents. Select a date to see its source.
         </p>
+        <label className="trace-picker">
+          Trace a family line
+          <select
+            value=""
+            onChange={(e) => (location.hash = linkFor(e.target.value))}
+          >
+            <option disabled value="">
+              Choose a name…
+            </option>
+            {people.map((person) => (
+              <option key={person}>{person}</option>
+            ))}
+          </select>
+        </label>
         <details className="tree-history">
           <summary>Family history and sources</summary>
           <p>
@@ -362,6 +478,7 @@ export function FamilyTree() {
           </section>
         ))}
       </article>
+      {selected && <Lineage key={selected} name={selected} />}
     </main>
   );
 }
