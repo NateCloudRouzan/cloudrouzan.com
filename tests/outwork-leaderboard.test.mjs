@@ -1020,3 +1020,32 @@ test("implausible automatic miles are hidden and can be corrected on the same da
   assert.equal((await history(826, "walk-gps")).status, 200);
   assert.deepEqual((await board()).body.rows.map(row => row.value), [826]);
 });
+
+test("step records rank calendar totals independently in Group and Everyone", async ({ mock }) => {
+  mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-25T18:00:00Z") });
+  const { endpoint, join, otherCode } = fixture();
+  const member = await join("Walker");
+  const outsider = await join("Other group", otherCode);
+  const publish = (metric, value, achieved, scope, source = "health") => endpoint("scores", {
+    method: "PUT", token: member, data: { scope, history: true, scores: [{ metric, value, achieved, source }] },
+  });
+  const board = (metric, token, query = "") => endpoint("board?metric=" + metric + query, { token });
+  for (const [metric, value, start] of [
+    ["steps-day", 25000, "2026-12-25"], ["steps-week", 90000, "2026-12-21"],
+    ["steps-month", 350000, "2026-12-01"], ["steps-year", 3600000, "2026-01-01"],
+  ]) {
+    assert.equal((await publish(metric, value, start)).status, 200);
+    assert.deepEqual((await board(metric, outsider)).body.rows, []);
+    assert.deepEqual((await board(metric, outsider, "&scope=all-users")).body.rows, []);
+    assert.equal((await publish(metric, value, start, "all-users")).status, 200);
+    assert.deepEqual((await board(metric, outsider, "&scope=all-users")).body.rows.map(row => row.value), [value]);
+  }
+  assert.equal((await publish("steps-day", 30000, "2025-01-01")).status, 200);
+  assert.deepEqual((await board("steps-day", member)).body.rows.map(row => row.value), [30000, 25000]);
+  assert.deepEqual((await board("steps-day", member, "&range=year")).body.rows.map(row => row.value), [25000]);
+  assert.equal((await publish("steps-week", 10, "2026-12-22")).status, 400);
+  assert.equal((await publish("steps-month", 10, "2026-12-02")).status, 400);
+  assert.equal((await publish("steps-year", 10, "2026-02-01")).status, 400);
+  assert.equal((await publish("steps-day", 10.5, "2026-12-25")).status, 400);
+  assert.equal((await publish("steps-day", 10, "2026-12-25", undefined, "screenshot")).status, 400);
+});

@@ -34,7 +34,12 @@ const workoutMetrics = new Set([
   "workout-stairmaster-floors", "workout-stairmaster-floors-per-minute",
   "workout-indoor-rowing-distance", "workout-elliptical-distance",
 ]);
+const stepLimits = new Map([
+  ["steps-day", 250_000], ["steps-week", 1_750_000],
+  ["steps-month", 7_750_000], ["steps-year", 91_500_000],
+]);
 const metrics = new Set([
+  ...stepLimits.keys(),
   ...workoutMetrics, ...recordMoveRings,
   ...fastest, ...periodic, ...weightLoss, "Farthest Run", "Longest Run",
   "Farthest Ride", "Longest Ride", "Most Calories on a Ride",
@@ -125,7 +130,7 @@ function scoreFrom(raw: unknown, current: ReturnType<typeof periods>): Score {
   if (!raw || typeof raw !== "object") throw new Error();
   const { metric, value, achieved, source } = raw as Partial<Score>;
   if (typeof metric !== "string" || !metrics.has(metric)
-      || typeof value !== "number" || !Number.isFinite(value) || value < 0.01 || value > 1_700_000
+      || typeof value !== "number" || !Number.isFinite(value) || value < 0.01 || value > (stepLimits.get(metric) ?? 1_700_000)
       || typeof achieved !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(achieved)
       || !Number.isFinite(Date.parse(achieved)) || new Date(achieved).toISOString().slice(0, 10) !== achieved
       || achieved < "1900-01-01" || achieved > current.today
@@ -136,6 +141,13 @@ function scoreFrom(raw: unknown, current: ReturnType<typeof periods>): Score {
   if (weightLoss.has(metric) && (source !== "health" || value > 1_000
       || Object.keys(raw).some((key) => !["metric", "value", "achieved", "source"].includes(key)))) throw new Error();
   if (periodic.has(metric) && (source !== "health" || achieved !== periodFor(metric, current))) throw new Error();
+  if (stepLimits.has(metric)) {
+    const start = new Date(achieved + "T00:00:00Z");
+    if (source !== "health" || !Number.isInteger(value) ||
+        (metric === "steps-week" && start.getUTCDay() !== 1) ||
+        (metric === "steps-month" && start.getUTCDate() !== 1) ||
+        (metric === "steps-year" && !achieved.endsWith("-01-01"))) throw new Error();
+  }
   if (currentMoveRings.has(metric) || recordMoveRings.has(metric)) {
     const monthly = metric.endsWith("-month");
     const boundary = monthly ? current.month : current.year;

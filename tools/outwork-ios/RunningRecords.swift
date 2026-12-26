@@ -453,7 +453,52 @@ struct MoveRingCount: Codable {
     var label: String { count.formatted() + (count == 1 ? " ring" : " rings") }
 }
 
+enum StepPeriod: String, CaseIterable, Codable, Identifiable {
+    case day, week, month, year
+
+    var id: Self { self }
+    var title: String { "Most Steps in a " + rawValue.capitalized }
+    var component: Calendar.Component {
+        switch self {
+        case .day: .day
+        case .week: .weekOfYear
+        case .month: .month
+        case .year: .year
+        }
+    }
+
+    func dateLabel(_ start: Date) -> String {
+        if self == .month { return recordPeriodLabel(start) }
+        if self == .year { return MoveRingPeriod.year.dateLabel(start) }
+        var format = Date.FormatStyle().month(.abbreviated).day().year()
+        format.timeZone = leaderboardCalendar.timeZone
+        return (self == .week ? "Week of " : "") + start.formatted(format)
+    }
+
+    static let method = "Daily steps from Apple Health, grouped in Pacific time. Weeks start Monday. Current periods count toward records."
+
+    static func records(from days: [StepTotal]) -> [Self: [StepTotal]] {
+        Dictionary(uniqueKeysWithValues: allCases.map { period in
+            var totals: [Date: Int] = [:]
+            for day in days where day.count > 0 {
+                guard let start = leaderboardCalendar.dateInterval(of: period.component, for: day.start)?.start else { continue }
+                totals[start, default: 0] += day.count
+            }
+            let records = totals.map { StepTotal(start: $0.key, count: $0.value) }
+                .sorted { (-$0.count, $0.start) < (-$1.count, $1.start) }
+            return (period, records)
+        })
+    }
+}
+
+struct StepTotal: Codable {
+    let start: Date
+    let count: Int
+    var label: String { count.formatted() + (count == 1 ? " step" : " steps") }
+}
+
 struct CachedHealthRecords: Codable {
+    var stepHistory: [StepPeriod: [StepTotal]]?
     private static let filename = "health-records.json"
     var lastHealthCheck: Date?
     var weekCaloriesStart: Date?
@@ -854,6 +899,27 @@ struct RunningRecordsView: View {
                 if cached.moveRings?.isEmpty != false {
                     Text("Use Sync All Data and allow Apple Health Activity access to load your Move rings.")
                         .foregroundStyle(.secondary)
+                }
+            }
+        case .steps:
+            Section("Steps") {
+                let cutoff = period.start(at: Date())
+                ForEach(StepPeriod.allCases) { metric in
+                    if let record = cached.stepHistory?[metric]?.first(where: { $0.start >= cutoff }) {
+                        NavigationLink {
+                            detail(title: metric.title, date: record.start, result: record.label, source: "Apple Health",
+                                   method: StepPeriod.method, dateLabel: metric.dateLabel(record.start)) { EmptyView() }
+                        } label: {
+                            recordLine(metric.title, date: record.start, result: record.label,
+                                       dateLabel: metric.dateLabel(record.start))
+                        }
+                    }
+                }
+                if cached.stepHistory?.values.contains(where: { !$0.isEmpty }) != true {
+                    Text("Use Sync All Data in Me and allow Apple Health step access.")
+                        .foregroundStyle(.secondary)
+                } else if cached.stepHistory?.values.contains(where: { $0.contains { $0.start >= cutoff } }) != true {
+                    Text("No step records in this period.").foregroundStyle(.secondary)
                 }
             }
         case .weight:
