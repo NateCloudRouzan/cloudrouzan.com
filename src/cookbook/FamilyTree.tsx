@@ -1,5 +1,5 @@
 import { Story, thyraChildren, thyraObituary } from "./stories";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 const archive = "https://www.hancockcountyhistoricalsociety.com/reference/";
 const marriages = archive + "recordmarriage.htm?id=";
@@ -36,22 +36,7 @@ const years: Record<string, [string, string]> = {
   "Raymond A. Rouzan Sr.": ["obituary 1996", anchorage],
 };
 
-function Person({ name }: { name: string }) {
-  const dates = years[name];
-  return (
-    <span className="tree-person">
-      <a className="trace-name" href={linkFor(name)}>
-        {name}
-      </a>
-      {dates && (
-        <a href={dates[1]} aria-label={name + ", " + dates[0] + ", source"}>
-          {dates[0]}
-        </a>
-      )}
-    </span>
-  );
-}
-
+import "./explorer.css";
 const rouzanChildren = [
   "Raymond Rouzan II",
   "Wanda Rouzan",
@@ -92,7 +77,20 @@ const joycelynPair: Parents = ["Joycelyn Benoit", "Ernest McNair"];
 // The first parent in each pair is the one whose Clarke ancestry continues.
 type FamilyParents = Parents | [string];
 const thyra: [string] = ["Thyra Clarke Allen"];
+const ronald = "Ronald Rouzan";
+const jeremy = "Jeremy Rouzan";
+const lenee = "Lenee Blum";
+const ronKids = [
+  jeremy,
+  "Nathaniel Cloud-Rouzan",
+  "Chumani Cloud-Rouzan",
+  "Caelen Cloud-Rouzan",
+];
+const jeremyKids = ["Kimani Rouzan", "Jeremy “June” Rouzan"];
 const branches: [FamilyParents, string[]][] = [
+  [[ronald], ronKids],
+  [[jeremy, lenee], jeremyKids],
+  [["Tracy Bell Joseph"], ["Imani Joseph"]],
   [jacob, [jeff[0], ...jeffSiblings]],
   [jeff, [joseph[0], clothilde[0], ...josephSiblings]],
   [joseph, [thyra[0], lorraine[0]]],
@@ -115,178 +113,8 @@ export const people = [
   ]),
 ].sort((a, b) => a.localeCompare(b));
 const slugFor = (name: string) =>
-  name.toLowerCase().replace(/\./g, "").replace(/ /g, "-");
+  name.toLowerCase().replace(/[.“”]/g, "").replace(/ /g, "-");
 const linkFor = (name: string) => "#tree/" + slugFor(name);
-
-function Lineage({ name }: { name: string }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [showLine, setShowLine] = useState(false);
-  const family = branches.find(([pair]) => pair.includes(name));
-  const dates = years[name];
-  const path: FamilyParents[] = [];
-  for (let pair = parentsOf.get(name); pair; pair = parentsOf.get(pair[0]))
-    path.push(pair);
-  const probable =
-    path.includes(jeff) && (name === joseph[0] || path.includes(joseph));
-  const close = () => location.replace("#tree");
-  useEffect(() => {
-    const el = dialog.current!;
-    el.showModal();
-    return () => el.close();
-  }, []);
-  return (
-    <dialog
-      className="lineage"
-      ref={dialog}
-      aria-labelledby="lineage-title"
-      onCancel={(event) => {
-        event.preventDefault();
-        close();
-      }}
-    >
-      <div className="lineage-head">
-        <span>Clarke family stories</span>
-        <button onClick={close}>Close ×</button>
-      </div>
-      <h2 id="lineage-title">{name}</h2>
-      {dates && (
-        <a className="story-date" href={dates[1]}>
-          {dates[0]} · View record
-        </a>
-      )}
-      <div className="profile-switch">
-        <button aria-pressed={!showLine} onClick={() => setShowLine(false)}>
-          Story
-        </button>
-        <button aria-pressed={showLine} onClick={() => setShowLine(true)}>
-          Family line
-        </button>
-      </div>
-      {!showLine ? (
-        <Story
-          name={name}
-          rouzan={rouzanChildren.includes(name)}
-          obituary={obituary}
-        />
-      ) : (
-        <>
-          <ol>
-            {path.map(([parent, partner], i) => (
-              <li key={parent}>
-                <span>
-                  {!partner
-                    ? "Mother"
-                    : [
-                        "Parents",
-                        "Grandparents",
-                        "Great-grandparents",
-                        "Great-great-grandparents",
-                      ][i]}
-                  {probable && path[i] === jeff && " · probable"}
-                </span>
-                <div>
-                  <strong>
-                    <a href={linkFor(parent)}>{parent}</a>
-                  </strong>{" "}
-                  {partner && (
-                    <>
-                      <i>&amp;</i> <a href={linkFor(partner)}>{partner}</a>
-                    </>
-                  )}
-                </div>
-              </li>
-            ))}
-          </ol>
-          {probable && (
-            <p className="lineage-note">
-              The records suggest that Joseph J. Clarke Sr. was the younger Jeff
-              in the cookbook. This link to Jeff and Adele is probable.
-            </p>
-          )}
-          {family && (
-            <section className="profile-family">
-              {family[0].length === 2 && <h3>Married to</h3>}
-              {family[0]
-                .filter((person) => person !== name)
-                .map((person) => (
-                  <a key={person} href={linkFor(person)}>
-                    {person}
-                  </a>
-                ))}
-              <h3>Children in this tree</h3>
-              {family[1].map((child) => (
-                <a key={child} href={linkFor(child)}>
-                  {child}
-                </a>
-              ))}
-            </section>
-          )}
-          {name === "Imani Joseph" && (
-            <p>
-              Mother ·{" "}
-              <a href={linkFor("Tracy Bell Joseph")}>Tracy Bell Joseph</a>
-            </p>
-          )}
-          {name === "Tracy Bell Joseph" && (
-            <p>
-              Daughter · <a href={linkFor("Imani Joseph")}>Imani Joseph</a>
-            </p>
-          )}
-        </>
-      )}
-      <label>
-        Explore another person
-        <select
-          value={name}
-          onChange={(e) => location.replace(linkFor(e.target.value))}
-        >
-          {people.map((person) => (
-            <option key={person}>{person}</option>
-          ))}
-        </select>
-      </label>
-    </dialog>
-  );
-}
-
-function Couple({
-  names,
-  married,
-  record,
-}: {
-  names: [string, string];
-  married: string;
-  record?: string;
-}) {
-  const date = "Married " + married;
-  return (
-    <div className="couple">
-      <div className="pair">
-        <Person name={names[0]} />
-        <i aria-hidden="true">&amp;</i>
-        <Person name={names[1]} />
-      </div>
-      <div className="marriage">
-        {record ? <a href={record}>{date}</a> : date}
-      </div>
-    </div>
-  );
-}
-
-function Children({ title, names }: { title: string; names: string[] }) {
-  return (
-    <div className="children">
-      <h3>{title}</h3>
-      <ul>
-        {names.map((name) => (
-          <li key={name}>
-            <Person name={name} />
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
 
 function RouzanHistory() {
   return (
@@ -343,211 +171,250 @@ function RouzanHistory() {
   );
 }
 
-const generations = [
-  {
-    title: "Jacob & Relia",
-    content: (
-      <Couple
-        names={jacob}
-        married="May 1, 1875"
-        record={archive + "indexmarriage.htm?l=C&page=4"}
-      />
-    ),
-  },
-  {
-    title: "Jeff & his siblings",
-    content: (
-      <>
-        <h3>Son of Jacob and Relia</h3>
-        <Couple
-          names={jeff}
-          married="July 18, 1906"
-          record={marriages + "K-391"}
-        />
-        <Children title="Jeff’s siblings" names={jeffSiblings} />
-      </>
-    ),
-  },
-  {
-    title: "Jeff & Adele’s children",
-    content: (
-      <>
-        <h3>Rouzan branch · likely the younger Jeff</h3>
-        <Couple names={joseph} married="1931" record={marriages + "U-42"} />
-        <h3>Benoit branch · Clothilde</h3>
-        <Couple
-          names={clothilde}
-          married="August 20, 1935"
-          record={marriages + "U-198"}
-        />
-        <Children
-          title="Joseph and Clothilde’s siblings"
-          names={josephSiblings}
-        />
-      </>
-    ),
-  },
-  {
-    title: "Thyra, Lorraine & Joycelyn",
-    content: (
-      <>
-        <h3>Daughters of Joseph and Thelma</h3>
-        <div className="thyra-profile">
-          <Person name={thyra[0]} />
-        </div>
-        <Couple
-          names={lorraine}
-          married="December 29, 1955"
-          record={obituary}
-        />
-        <RouzanHistory />
-        <h3>Daughter of Clothilde and Edgar</h3>
-        <Couple
-          names={joycelynPair}
-          married="November 17, 1962"
-          record={joycelyn}
-        />
-        <Children title="Joycelyn’s siblings" names={joycelynSiblings} />
-      </>
-    ),
-  },
-  {
-    title: "Children of Thyra, Lorraine & Joycelyn",
-    content: (
-      <>
-        <Children title="Thyra’s children" names={thyraChildren} />
-        <Children
-          title="Lorraine and Raymond’s children"
-          names={rouzanChildren}
-        />
-        <Children
-          title="Joycelyn and Ernest’s children"
-          names={mcNairChildren}
-        />
-      </>
-    ),
-  },
-];
-
-export function FamilyTree({ slug }: { slug: string }) {
-  const selected = people.find((person) => slugFor(person) === slug);
-  const [expanded, setExpanded] = useState(() =>
-    generations.map((_, i) => i < 2),
-  );
+const records = new Map<FamilyParents, [string, string]>([
+  [jacob, ["May 1, 1875", archive + "indexmarriage.htm?l=C&page=4"]],
+  [jeff, ["July 18, 1906", marriages + "K-391"]],
+  [joseph, ["1931", marriages + "U-42"]],
+  [clothilde, ["August 20, 1935", marriages + "U-198"]],
+  [lorraine, ["December 29, 1955", obituary]],
+  [joycelynPair, ["November 17, 1962", joycelyn]],
+]);
+function RecordLink({ pair }: { pair: FamilyParents }) {
+  const record = records.get(pair);
+  return record ? <a href={record[1]}>Marriage record · {record[0]}</a> : null;
+}
+function cards(names: string[], probable = false) {
   return (
-    <main className="family-tree">
-      <aside>
+    <div className="kin-grid">
+      {names.map((person) => (
+        <a key={person} href={linkFor(person)}>
+          <span>
+            {person}
+            {probable && person === joseph[0] && " (probable)"}
+            {years[person] && <small>{years[person][0]}</small>}
+          </span>
+          <span aria-hidden="true">›</span>
+        </a>
+      ))}
+    </div>
+  );
+}
+export function FamilyTree({ slug }: { slug: string }) {
+  const name = people.find((p) => slugFor(p) === slug) ?? ronald;
+  const [query, setQuery] = useState("");
+  const matches = people.filter((p) =>
+    p.toLowerCase().includes(query.trim().toLowerCase()),
+  );
+  const [trail, setTrail] = useState<string[]>([name]);
+  useEffect(() => {
+    setQuery("");
+    window.scrollTo(0, 0);
+    setTrail((old) =>
+      old[old.length - 1] === name
+        ? old
+        : old[old.length - 2] === name
+          ? old.slice(0, -1)
+          : [...old, name],
+    );
+  }, [name]);
+  const previous = trail[trail.length - 2];
+  const dates = years[name];
+  const parents = parentsOf.get(name);
+  const siblings =
+    branches
+      .find(([pair]) => pair === parents)?.[1]
+      .filter((p) => p !== name) ?? [];
+  const family = branches.find(([pair]) => pair.includes(name));
+  const other = family?.[0].find((p) => p !== name);
+  const recent = [...ronKids, lenee, ...jeremyKids].includes(name);
+  const path: FamilyParents[] = [];
+  for (let pair = parents; pair; pair = parentsOf.get(pair[0])) path.push(pair);
+  const uncertain =
+    path.includes(jeff) && (name === joseph[0] || path.includes(joseph));
+  return (
+    <main className="kin">
+      <div className="kin-row">
         <a href="/ClarkeFamily/">← Clarke Family</a>
-        <h1>Clarke family tree</h1>
-        <p>
-          Select a name for family stories, recipes and ancestry. Select a date
-          to see its source.
-        </p>
-        <label className="trace-picker">
-          Find a family member
-          <select
-            value=""
-            onChange={(e) => (location.hash = linkFor(e.target.value))}
-          >
-            <option disabled value="">
-              Choose a name…
-            </option>
-            {people.map((person) => (
-              <option key={person}>{person}</option>
-            ))}
-          </select>
-        </label>
-        <details className="tree-history">
-          <summary>Family history and sources</summary>
-          <p>
-            The family remembers Relia as Grandma Clarke. The cookbook records
-            that she was enslaved as a child and lived to be 105.
-          </p>
-          <p>
-            The main line follows the cookbook. County records sometimes spell
-            Clarke as Clark and Beards as Beard. Unverified years are left
-            blank.
-          </p>
-          <a href="#130">Original family tree · p. 161</a>
-          <a href="#129">Names and relationships · p. 160</a>
-          <p className="joseph">
-            A handwritten note on the same page names{" "}
-            <a href={linkFor("Tracy Bell Joseph")}>Tracy Bell Joseph</a> and her
-            daughter <a href={linkFor("Imani Joseph")}>Imani Joseph</a>. It
-            doesn’t specify their connection to this branch.
-          </p>
-          <details className="date-notes">
-            <summary>Notes on the dates</summary>
-            <p>
-              The <a href={relia}>FamilySearch profile for Orelia Thompson</a>{" "}
-              matches Jacob and Relia’s wedding date. It gives Jacob’s birth
-              year as 1850 and Relia’s as 1840. Her reported age of 105 in the
-              cookbook conflicts with that birth year.{" "}
-              <a href={cedar}>Cedar Rest Cemetery</a> lists Orelia’s death in
-              1940 (N30-07) and Lucinda’s in 1977 (N30-10b).
-            </p>
-            <p>
-              At Cedar Rest, Jefferson is listed beside Adele (S34-04). His age
-              conflicts with the birth year in{" "}
-              <a href={adele}>Adele’s family profile</a>. That profile gives
-              Joseph’s death as 1943. The adjacent grave (S34-05) has his exact
-              birth date but lists Joseph H. Clark and 1945. Neither disputed
-              year is shown.
-            </p>
-            <p>
-              The <a href={anchorage}>Anchorage newspaper index</a> lists
-              Raymond A. Rouzan Sr.’s obituary on December 7, 1996. This is the
-              publication date. His exact lifespan remains unverified.
-            </p>
-          </details>
-        </details>
-        <a href="#recipes">Browse family recipes →</a>
-      </aside>
-      <article aria-label="Five generations">
-        <div className="tree-actions">
+        <a
+          href="#tree"
+          onClick={() => {
+            setTrail([ronald]);
+            setQuery("");
+            window.scrollTo(0, 0);
+          }}
+        >
+          Start over ↺
+        </a>
+      </div>
+      <h1>Clarke family tree</h1>
+      <input
+        type="search"
+        placeholder="Find a family member"
+        aria-label="Find a family member"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+      />
+      {query.trim() && (
+        <div className="kin-results" onClick={() => setQuery("")}>
+          {matches.length ? cards(matches) : "No matching names"}
+        </div>
+      )}
+      {previous ? (
+        <a href={linkFor(previous)}>← Back to {previous}</a>
+      ) : (
+        <p>Choose a name to move up or down the tree.</p>
+      )}
+      <div key={name}>
+        <h2>
+          ↑ {parents?.length === 1 ? "Parent" : "Parents"}
+          {name === joseph[0] && " · probable"}
+        </h2>
+        {parents ? cards(parents) : <p>No parents listed yet.</p>}
+        <div className="kin-focus" aria-live="polite">
+          <small>Viewing</small>
+          <h3>{name}</h3>
+          {dates && <a href={dates[1]}>{dates[0]} · View record</a>}
           <button
-            disabled={expanded.every(Boolean)}
-            onClick={() => setExpanded(generations.map(() => true))}
+            onClick={() => {
+              const el =
+                document.querySelector<HTMLDetailsElement>(".kin-story")!;
+              el.open = true;
+              el.scrollIntoView({ block: "start" });
+              el.querySelector("summary")?.focus({ preventScroll: true });
+            }}
           >
-            Expand all
-          </button>
-          <button
-            disabled={!expanded.some(Boolean)}
-            onClick={() => setExpanded(generations.map(() => false))}
-          >
-            Collapse all
+            Story &amp; sources ↓
           </button>
         </div>
-        {generations.map(({ title, content }, i) => (
-          <section className="generation" key={title}>
-            <h2>
-              <button
-                aria-expanded={expanded[i]}
-                aria-controls={"generation-" + i}
-                onClick={() =>
-                  setExpanded((current) =>
-                    current.map((open, index) => (index === i ? !open : open)),
-                  )
-                }
-              >
-                <span className="generation-number">Generation {i + 1}</span>
-                <span>{title}</span>
-                <span aria-hidden="true" className="toggle-mark">
-                  {expanded[i] ? "−" : "+"}
-                </span>
-              </button>
-            </h2>
-            <div
-              className="generation-body"
-              id={"generation-" + i}
-              hidden={!expanded[i]}
-            >
-              {content}
+        <h2>↓ Children {family && " · " + family[1].length}</h2>
+        {other && (
+          <a className="kin-other" href={linkFor(other)}>
+            With {other} ›
+          </a>
+        )}
+        {family ? (
+          cards(family[1], family[0] === jeff)
+        ) : (
+          <p>No children listed yet.</p>
+        )}
+        {!!siblings.length && (
+          <details>
+            <summary>Siblings · {siblings.length}</summary>
+            {cards(siblings, parents === jeff)}
+            {parents === jeff && (
+              <p>Joseph’s connection to this family is probable.</p>
+            )}
+          </details>
+        )}
+        <details className="kin-story">
+          <summary>Story &amp; sources for {name}</summary>
+          {recent ? (
+            <>
+              <p>
+                {ronKids.includes(name)
+                  ? name + " is one of Ronald Rouzan’s four children."
+                  : name === lenee
+                    ? "Lenee Blum and Jeremy Rouzan have two children, Kimani and Jeremy “June” Rouzan."
+                    : name +
+                      " is a child of Jeremy Rouzan and Lenee Blum, and a grandchild of Ronald Rouzan."}
+              </p>
+              <p>
+                Source · Family account. No public record is linked for this
+                relationship.
+              </p>
+              <a href={linkFor(ronald)}>Explore Ronald’s family</a>
+            </>
+          ) : (
+            <Story
+              name={name}
+              rouzan={rouzanChildren.includes(name)}
+              obituary={obituary}
+            />
+          )}
+          {(name === ronald || name === jeremy) && (
+            <p>Children listed from a family account.</p>
+          )}
+          {family && <RecordLink pair={family[0]} />}
+          {parents && (
+            <div>
+              Parents · {parents.join(" & ")}{" "}
+              {name === joseph[0] && "(probable)"} <RecordLink pair={parents} />
             </div>
-          </section>
-        ))}
-      </article>
-      {selected && <Lineage key={selected} name={selected} />}
+          )}
+          {lorraine.includes(name) && <RouzanHistory />}
+        </details>
+        {!!path.length && (
+          <details>
+            <summary>Trace the family line</summary>
+            {path.map((pair, i) => (
+              <div key={pair[0]}>
+                <h2>
+                  {i === 0
+                    ? "Parents"
+                    : i === 1
+                      ? "Grandparents"
+                      : "Great-".repeat(i - 1) + "grandparents"}
+                  {uncertain && pair === jeff && " · probable"}
+                </h2>
+                {cards(pair)}
+              </div>
+            ))}
+            {uncertain && (
+              <p>
+                Joseph’s identification as the younger Jeff in the cookbook is
+                probable.{" "}
+                <a href={archive + "recordchurch.htm?id=OB-4506"}>
+                  View the church record
+                </a>
+              </p>
+            )}
+          </details>
+        )}
+      </div>
+      <details className="tree-history">
+        <summary>Family history and sources</summary>
+        <p>
+          The family remembers Relia as Grandma Clarke. The cookbook records
+          that she was enslaved as a child and lived to be 105.
+        </p>
+        <p>
+          The main line follows the cookbook. County records sometimes spell
+          Clarke as Clark and Beards as Beard. Unverified years are left blank.
+        </p>
+        <a href="#130">Original family tree · p. 161</a>
+        <a href="#129">Names and relationships · p. 160</a>
+        <p className="joseph">
+          A handwritten note on the same page names{" "}
+          <a href={linkFor("Tracy Bell Joseph")}>Tracy Bell Joseph</a> and her
+          daughter <a href={linkFor("Imani Joseph")}>Imani Joseph</a>. It
+          doesn’t specify their connection to this branch.
+        </p>
+        <details className="date-notes">
+          <summary>Notes on the dates</summary>
+          <p>
+            The <a href={relia}>FamilySearch profile for Orelia Thompson</a>{" "}
+            matches Jacob and Relia’s wedding date. It gives Jacob’s birth year
+            as 1850 and Relia’s as 1840. Her reported age of 105 in the cookbook
+            conflicts with that birth year.{" "}
+            <a href={cedar}>Cedar Rest Cemetery</a> lists Orelia’s death in 1940
+            (N30-07) and Lucinda’s in 1977 (N30-10b).
+          </p>
+          <p>
+            At Cedar Rest, Jefferson is listed beside Adele (S34-04). His age
+            conflicts with the birth year in{" "}
+            <a href={adele}>Adele’s family profile</a>. That profile gives
+            Joseph’s death as 1943. The adjacent grave (S34-05) has his exact
+            birth date but lists Joseph H. Clark and 1945. Neither disputed year
+            is shown.
+          </p>
+          <p>
+            The <a href={anchorage}>Anchorage newspaper index</a> lists Raymond
+            A. Rouzan Sr.’s obituary on December 7, 1996. This is the
+            publication date. His exact lifespan remains unverified.
+          </p>
+        </details>
+      </details>
+      <a href="#recipes">Browse family recipes →</a>
     </main>
   );
 }
