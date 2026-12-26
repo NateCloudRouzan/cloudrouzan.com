@@ -223,191 +223,249 @@ video {
 }
 
 .tree-link,
-.family-tree aside a {
+.family-tree aside > a,
+.tree-history > a {
   display: block;
-  margin-bottom: 16px;
+  margin: 0 0 14px;
 }
-.family-tree article {
-  text-align: center;
-  padding-top: 16px;
-}
-.branch {
-  background: #fffcf5;
-  border: 1px solid #c9bea8;
-  border-radius: 10px;
-  padding: 18px 12px;
-  position: relative;
-}
-.branch + .branch {
-  margin-top: 32px;
-}
-.branch + .branch::before {
-  content: "";
-  position: absolute;
-  left: 50%;
-  top: -33px;
-  height: 32px;
-  border-left: 2px solid #903c27;
-}
-.branch h2 {
-  margin: 0 0 4px;
-  font-size: clamp(22px, 2.2vw, 31px);
-  line-height: 1.2;
-  text-wrap: balance;
-}
-.branch i,
-.branch div {
-  color: #903c27;
-}
-.branch h3 {
-  margin: 12px auto 6px;
-  font: 600 12px system-ui;
-  text-transform: uppercase;
-  letter-spacing: 0.14em;
-}
-.branch ul {
-  list-style: none;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  margin: 0;
-  padding: 0;
-  gap: 6px;
-}
-.branch li,
-.branch strong {
-  background: #f0eadc;
-  padding: 4px 10px;
-  border-radius: 5px;
-  font-size: 15px;
-}
-.branch strong {
-  background: #354b39;
-  color: white;
-  display: block;
-  margin: -4px -10px;
-}
-.joseph {
-  text-align: left;
-  border-left: 2px solid #903c27;
-  padding-left: 16px;
-}
-@media (min-width: 761px) {
-  .family-tree aside {
-    position: sticky;
-    top: 12px;
-    align-self: start;
-  }
-}
-@media (max-width: 760px) {
-  .family-tree aside p {
-    margin: 14px 0;
-  }
-  .family-tree article {
-    padding-top: 0;
-  }
-}
-.branch .jeff {
-  background: #903c27;
-}
-.rouzan {
-  background: #f8f0e6;
-  border-radius: 8px;
-  margin: 18px auto 0;
-  padding: 16px;
-}
-.rouzan h3 {
-  color: #903c27;
-  margin: 0 0 12px;
-}
-.rouzan h2 {
-  font-size: clamp(21px, 2vw, 26px);
-}
-.rouzan p {
-  margin: 12px 0;
-  text-align: left;
+.family-tree p {
+  margin: 14px 0;
   line-height: 1.55;
 }
-.lineage {
-  margin: 12px 0;
-  font-size: 14px;
-}
-.lineage::before {
-  content: "";
-  display: block;
-  margin: 0 auto 4px;
-  width: 0;
-  height: 24px;
-  border-left: 2px solid #903c27;
-}
-.rouzan details {
+.family-tree details {
+  font-size: 15px;
   text-align: left;
-  border-top: 1px solid #c9bea8;
-  padding-top: 12px;
 }
-.rouzan summary {
+.family-tree summary {
   cursor: pointer;
-  color: #903c27;
   font-weight: 600;
+  color: #843a27;
+  padding: 10px 0;
+}
+.tree-history {
+  border-block: 1px solid #d4cab7;
+  margin: 16px 0;
+}
+.tree-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin: 0 0 14px;
+}
+.tree-actions button {
+  flex: 1;
+  max-width: 155px;
+  font-size: 14px;
+  font-weight: 600;
+  border-radius: 24px;
+}
+.tree-actions button:disabled {
+  opacity: 0.55;
+  cursor: default;
+  color: #303e30;
+  background: transparent;
+}
+.family-tree :focus-visible {
+  outline: 3px solid #ac582f;
+  outline-offset: 2px;
+}
+.generation {
+  position: relative;
+  background: #fffdf7;
+  border: 1px solid #d7cdb9;
+  border-radius: 14px;
+  box-shadow: 0 2px 4px #463a2508;
+}
+.generation + .generation {
+  margin-top: 18px;
+}
+.generation + .generation::before {
+  content: "";
+  position: absolute;
+  top: -19px;
+  height: 18px;
+  left: 34px;
+  border-left: 2px solid #bcab8d;
+}
+.generation h2 {
+  margin: 0;
+  font:
+    normal clamp(21px, 2vw, 28px) / 1.18 Georgia,
+    serif;
+}
+.generation h2 button {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr 34px;
+  gap: 4px 10px;
+  text-align: left;
+  align-items: center;
+  border: 0;
+  background: transparent;
+  border-radius: 14px;
+  padding: 16px 20px;
+}
+.generation h2 button:hover {
+  color: #303e30;
+  background: #f2f0e6;
+}
+.generation-number,
+.generation h3 {
+  font: 700 11px/1.4 system-ui;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: #914127;
+}
+.toggle-mark {
+  grid-area: 1/2/3;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  height: 34px;
+  background: #e9ecdf;
+  font: 400 23px/1 system-ui;
+}
+[aria-expanded="true"] .toggle-mark {
+  background: #354b39;
+  color: white;
+}
+.generation-body {
+  margin: 0 20px;
+  border-top: 1px solid #dfd7c8;
+  padding: 18px 0;
+  text-align: center;
+}
+.generation h3 {
+  color: #57634d;
+  margin: 0 0 12px;
+  text-wrap: balance;
+}
+.generation-body > * + h3,
+.children:not(:first-child) {
+  margin-top: 20px;
+}
+.pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 26px minmax(0, 1fr);
+  align-items: start;
+  font:
+    normal clamp(20px, 2vw, 26px) / 1.2 Georgia,
+    serif;
+}
+.pair i {
+  color: #9c5136;
+  align-self: center;
+}
+.tree-person {
+  display: grid;
+  justify-items: center;
+  align-items: center;
+  width: 100%;
+  text-wrap: balance;
+}
+.pair .tree-person {
+  grid-row: 1/3;
+  grid-template-rows: subgrid;
+}
+.pair i {
+  grid-area: 1/2/2/3;
+}
+.pair .tree-person:last-child {
+  grid-column: 3;
+}
+.tree-person a,
+.marriage {
+  font: 14px/1.5 system-ui;
+  font-variant-numeric: tabular-nums;
+}
+.tree-person a {
+  margin-top: 4px;
+}
+.marriage {
+  margin-top: 12px;
+  color: #675b4b;
+}
+.children ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
+  gap: 8px;
+}
+.children li {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  background: #f3efe4;
+  border-radius: 8px;
+  font: 500 15px/1.3 system-ui;
+  padding: 9px 5px;
+  overflow-wrap: anywhere;
+}
+.rouzan {
+  margin-top: 16px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: #f3efe4;
+}
+.rouzan[open] {
+  padding-bottom: 10px;
 }
 .rouzan small {
   display: block;
-  margin-top: 4px;
 }
-.rouzan .lineage + h2 + p {
-  text-align: center;
-  margin: 4px 0;
-}
-.branch.benoit::before {
-  display: none;
-}
-.branch.benoit > h3:first-child {
-  margin: 0 0 12px;
-}
-
-.tree-person {
-  display: inline-grid;
-  vertical-align: top;
-  justify-items: center;
-}
-.tree-person a {
-  font:
-    500 14px/1.6 system-ui,
-    sans-serif;
-}
-.branch strong a {
-  color: inherit;
-}
-.branch ul {
-  align-items: center;
-}
-.branch h2 {
-  margin-bottom: 10px;
-}
-.rouzan .rouzan-children {
-  margin-bottom: 20px;
-}
-.rouzan .lineage + h2 + p {
-  margin-bottom: 18px;
-}
-.family-tree .date-notes {
-  margin: 0 0 20px;
-  font-size: 15px;
-}
-.date-notes summary {
-  cursor: pointer;
-  font-weight: 600;
-}
-.family-tree .date-notes a {
-  display: inline;
-  margin: 0;
-}
-.family-tree aside:has(.date-notes[open]) {
-  position: static;
+@media (max-width: 960px) {
+  .children ul {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 @media (max-width: 760px) {
-  .family-tree h2 i {
-    display: block;
-    font-size: 18px;
+  .family-tree aside {
+    padding-top: 16px;
   }
+  .family-tree h1 {
+    font-size: 36px;
+    margin-top: 14px;
+  }
+  .family-tree article {
+    padding-top: 6px;
+  }
+  .tree-actions button {
+    max-width: none;
+  }
+  .generation h2 button {
+    padding: 14px 16px;
+  }
+  .generation-body {
+    margin: 0 14px;
+    padding: 16px 0;
+  }
+  .children ul {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .children li {
+    font-size: 14px;
+  }
+  .pair {
+    font-size: 19px;
+    grid-template-columns: minmax(0, 1fr) 20px minmax(0, 1fr);
+  }
+}
+
+/* Reserve a date line across the list so names share a baseline. */
+.children ul:has(a) .tree-person {
+  grid-template-rows: minmax(1.3em, auto) 25px;
+}
+@media (min-width: 961px) {
+  .children ul:has(li:nth-child(10)) {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  .children ul:has(li:nth-child(3):last-child) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.children ul:has(li:nth-child(2):last-child) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }

@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 const archive = "https://www.hancockcountyhistoricalsociety.com/reference/";
 const marriages = archive + "recordmarriage.htm?id=";
 
@@ -32,11 +34,11 @@ const years: Record<string, [string, string]> = {
   "Raymond A. Rouzan Sr.": ["obituary 1996", anchorage],
 };
 
-function Person({ name, label = name }: { name: string; label?: string }) {
+function Person({ name }: { name: string }) {
   const dates = years[name];
   return (
     <span className="tree-person">
-      {label}
+      <span>{name}</span>
       {dates && (
         <a href={dates[1]} aria-label={name + ", " + dates[0] + ", source"}>
           {dates[0]}
@@ -59,69 +61,49 @@ const rouzanChildren = [
   "Michael Rouzan",
 ];
 
-const families = [
-  {
-    parents: ["Jacob Clarke", "Relia Collins"],
-    married: "May 1, 1875",
-    record: archive + "indexmarriage.htm?l=C&page=4",
-    children: [
-      "Abraham",
-      "Lucinda",
-      "Jeff",
-      "Laura",
-      "Sallie",
-      "Orelia",
-      "Eugene",
-      "Edwin",
-      "James",
-      "Thomas",
-      "Norman Williams",
-    ],
-    next: "Jeff",
-  },
-  {
-    parents: ["Jeff Clarke", "Adele Beards"],
-    married: "July 18, 1906",
-    record: marriages + "K-391",
-    children: ["Jeff", "Genevieve", "Thomas", "Clothilde"],
-    next: "Clothilde",
-  },
-  {
-    parents: ["Clothilde Clarke", "Edgar Benoit"],
-    married: "August 20, 1935",
-    record: marriages + "U-198",
-    children: ["Joycelyn", "Edgar", "Alton", "Tyrone", "Walter T."],
-    next: "Joycelyn",
-  },
-  {
-    parents: ["Joycelyn Benoit", "Ernest McNair"],
-    married: "November 17, 1962",
-    children: ["Tonique", "Delanie", "Michelle"],
-  },
-];
-
-function RouzanBranch() {
+function Couple({
+  names,
+  married,
+  record,
+}: {
+  names: [string, string];
+  married: string;
+  record?: string;
+}) {
+  const date = "Married " + married;
   return (
-    <section className="rouzan">
-      <h3>Rouzan branch · likely the cookbook’s Jeff</h3>
-      <h2>
-        <Person name="Joseph J. Clarke Sr." /> <i>&amp;</i> Thelma Lallande
-      </h2>
-      <a href={marriages + "U-42"}>
-        1931 marriage · Joseph Clark and Thelma Lalande
-      </a>
-      <div className="lineage">Their daughter and her husband</div>
-      <h2>
-        <Person name="Lorraine Clarke" /> <i>&amp;</i>{" "}
-        <Person name="Raymond A. Rouzan Sr." />
-      </h2>
-      <p>Married December 29, 1955</p>
-      <h3>Their ten children</h3>
-      <ul className="rouzan-children">
-        {rouzanChildren.map((name) => (
-          <li key={name}>{name}</li>
+    <div className="couple">
+      <div className="pair">
+        <Person name={names[0]} />
+        <i aria-hidden="true">&amp;</i>
+        <Person name={names[1]} />
+      </div>
+      <div className="marriage">
+        {record ? <a href={record}>{date}</a> : date}
+      </div>
+    </div>
+  );
+}
+
+function Children({ title, names }: { title: string; names: string[] }) {
+  return (
+    <div className="children">
+      <h3>{title}</h3>
+      <ul>
+        {names.map((name) => (
+          <li key={name}>
+            <Person name={name} />
+          </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+function RouzanHistory() {
+  return (
+    <details className="rouzan">
+      <summary>Lorraine’s story and family records</summary>
       <p>
         Lorraine was born in Bay St. Louis, Mississippi, on August 14, 1935. She
         and Raymond lived in Anchorage, Alaska, before returning to New Orleans.
@@ -171,119 +153,214 @@ function RouzanBranch() {
           Clarke Rouzan.
         </p>
       </details>
-    </section>
+    </details>
   );
 }
 
+const generations = [
+  {
+    title: "Jacob & Relia",
+    content: (
+      <Couple
+        names={["Jacob Clarke", "Relia Collins"]}
+        married="May 1, 1875"
+        record={archive + "indexmarriage.htm?l=C&page=4"}
+      />
+    ),
+  },
+  {
+    title: "Jeff & his siblings",
+    content: (
+      <>
+        <h3>Son of Jacob and Relia</h3>
+        <Couple
+          names={["Jeff Clarke", "Adele Beards"]}
+          married="July 18, 1906"
+          record={marriages + "K-391"}
+        />
+        <Children
+          title="Jeff’s siblings"
+          names={[
+            "Abraham",
+            "Lucinda",
+            "Laura",
+            "Sallie",
+            "Orelia",
+            "Eugene",
+            "Edwin",
+            "James",
+            "Thomas",
+            "Norman Williams",
+          ]}
+        />
+      </>
+    ),
+  },
+  {
+    title: "Jeff & Adele’s children",
+    content: (
+      <>
+        <h3>Rouzan branch · likely the younger Jeff</h3>
+        <Couple
+          names={["Joseph J. Clarke Sr.", "Thelma Lallande"]}
+          married="1931"
+          record={marriages + "U-42"}
+        />
+        <h3>Benoit branch · Clothilde</h3>
+        <Couple
+          names={["Clothilde Clarke", "Edgar Benoit"]}
+          married="August 20, 1935"
+          record={marriages + "U-198"}
+        />
+        <Children
+          title="Joseph and Clothilde’s siblings"
+          names={["Genevieve", "Thomas Clarke"]}
+        />
+      </>
+    ),
+  },
+  {
+    title: "Lorraine & Joycelyn",
+    content: (
+      <>
+        <h3>Daughter of Joseph and Thelma</h3>
+        <Couple
+          names={["Lorraine Clarke", "Raymond A. Rouzan Sr."]}
+          married="December 29, 1955"
+          record={obituary}
+        />
+        <RouzanHistory />
+        <h3>Daughter of Clothilde and Edgar</h3>
+        <Couple
+          names={["Joycelyn Benoit", "Ernest McNair"]}
+          married="November 17, 1962"
+          record={joycelyn}
+        />
+        <Children
+          title="Joycelyn’s siblings"
+          names={["Edgar", "Alton", "Tyrone", "Walter T."]}
+        />
+      </>
+    ),
+  },
+  {
+    title: "Rouzan & McNair children",
+    content: (
+      <>
+        <Children
+          title="Lorraine and Raymond’s children"
+          names={rouzanChildren}
+        />
+        <Children
+          title="Joycelyn and Ernest’s children"
+          names={["Tonique", "Delanie", "Michelle"]}
+        />
+      </>
+    ),
+  },
+];
+
 export function FamilyTree() {
+  const [expanded, setExpanded] = useState(() =>
+    generations.map((_, i) => i < 2),
+  );
   return (
     <main className="family-tree">
       <aside>
         <a href="#4">← Back to the book</a>
         <h1>Clarke family tree</h1>
-        <em>Five generations</em>
         <p>
-          Follow Jeff’s branch to Lorraine Rouzan and Clothilde’s branch to
-          Joycelyn, the cookbook’s author. The records below explain why the
-          younger Jeff appears to be Joseph J. Clarke Sr.
+          Explore five generations, from Jacob and Relia to the Rouzan and
+          McNair families. Select a date to see its source.
         </p>
-        <p>
-          The family remembers Relia as Grandma Clarke. The cookbook records
-          that she was enslaved as a child and lived to be 105.
-        </p>
-        <p>
-          The main line follows the cookbook. County records sometimes spell
-          Clarke as Clark and Beards as Beard.
-        </p>
-        <p>Select a year to see its source. Missing years are unverified.</p>
-        <details className="date-notes">
-          <summary>Notes on the dates</summary>
+        <details className="tree-history">
+          <summary>Family history and sources</summary>
           <p>
-            The <a href={relia}>FamilySearch profile for Orelia Thompson</a>{" "}
-            matches Jacob and Relia’s wedding date. It gives Jacob’s birth year
-            as 1850 and Relia’s as 1840. Her reported age of 105 in the cookbook
-            conflicts with that birth year.{" "}
-            <a href={cedar}>Cedar Rest Cemetery</a> lists Orelia’s death in 1940
-            (N30-07) and Lucinda’s in 1977 (N30-10b).
+            The family remembers Relia as Grandma Clarke. The cookbook records
+            that she was enslaved as a child and lived to be 105.
           </p>
           <p>
-            At Cedar Rest, Jefferson is listed beside Adele (S34-04). His age
-            conflicts with the birth year in{" "}
-            <a href={adele}>Adele’s family profile</a>. That profile gives
-            Joseph’s death as 1943. The adjacent grave (S34-05) has his exact
-            birth date but lists Joseph H. Clark and 1945. Neither disputed year
-            is shown.
+            The main line follows the cookbook. County records sometimes spell
+            Clarke as Clark and Beards as Beard. Unverified years are left
+            blank.
           </p>
-          <p>
-            The <a href={anchorage}>Anchorage newspaper index</a> lists Raymond
-            A. Rouzan Sr.’s obituary on December 7, 1996. This is the
-            publication date. His exact lifespan remains unverified.
+          <a href="#130">Original family tree · p. 161</a>
+          <a href="#129">Names and relationships · p. 160</a>
+          <p className="joseph">
+            A handwritten note on the same page names <b>Tracy Bell Joseph</b>{" "}
+            and her daughter <b>Imani Joseph</b>. It doesn’t specify their
+            connection to this branch.
           </p>
+          <details className="date-notes">
+            <summary>Notes on the dates</summary>
+            <p>
+              The <a href={relia}>FamilySearch profile for Orelia Thompson</a>{" "}
+              matches Jacob and Relia’s wedding date. It gives Jacob’s birth
+              year as 1850 and Relia’s as 1840. Her reported age of 105 in the
+              cookbook conflicts with that birth year.{" "}
+              <a href={cedar}>Cedar Rest Cemetery</a> lists Orelia’s death in
+              1940 (N30-07) and Lucinda’s in 1977 (N30-10b).
+            </p>
+            <p>
+              At Cedar Rest, Jefferson is listed beside Adele (S34-04). His age
+              conflicts with the birth year in{" "}
+              <a href={adele}>Adele’s family profile</a>. That profile gives
+              Joseph’s death as 1943. The adjacent grave (S34-05) has his exact
+              birth date but lists Joseph H. Clark and 1945. Neither disputed
+              year is shown.
+            </p>
+            <p>
+              The <a href={anchorage}>Anchorage newspaper index</a> lists
+              Raymond A. Rouzan Sr.’s obituary on December 7, 1996. This is the
+              publication date. His exact lifespan remains unverified.
+            </p>
+          </details>
         </details>
-        <a href="#130">Original family tree · p. 161</a>
-        <a href="#129">Names and relationships · p. 160</a>
         <a href="#recipes">Browse family recipes →</a>
       </aside>
-      <article>
-        {families.map(({ parents, married, children, next, record }) => (
-          <section
-            className={next === "Joycelyn" ? "branch benoit" : "branch"}
-            key={married}
+      <article aria-label="Five generations">
+        <div className="tree-actions">
+          <button
+            disabled={expanded.every(Boolean)}
+            onClick={() => setExpanded(generations.map(() => true))}
           >
-            {next === "Joycelyn" && (
-              <h3>Clothilde’s branch · daughter of Jeff and Adele</h3>
-            )}
+            Expand all
+          </button>
+          <button
+            disabled={!expanded.some(Boolean)}
+            onClick={() => setExpanded(generations.map(() => false))}
+          >
+            Collapse all
+          </button>
+        </div>
+        {generations.map(({ title, content }, i) => (
+          <section className="generation" key={title}>
             <h2>
-              <Person name={parents[0]} /> <i>&amp;</i>{" "}
-              <Person name={parents[1]} />
+              <button
+                aria-expanded={expanded[i]}
+                aria-controls={"generation-" + i}
+                onClick={() =>
+                  setExpanded((current) =>
+                    current.map((open, index) => (index === i ? !open : open)),
+                  )
+                }
+              >
+                <span className="generation-number">Generation {i + 1}</span>
+                <span>{title}</span>
+                <span aria-hidden="true" className="toggle-mark">
+                  {expanded[i] ? "−" : "+"}
+                </span>
+              </button>
             </h2>
-            <div>Married {married}</div>
-            {record && (
-              <a href={record}>
-                Hancock County marriage{" "}
-                {record.includes("indexmarriage") ? "index" : "record"}
-              </a>
-            )}
-            <h3>Children</h3>
-            <ul>
-              {children.map((name) => (
-                <li key={name}>
-                  {name === "Jeff" && next === "Clothilde" ? (
-                    <strong className="jeff">
-                      <Person name="Joseph J. Clarke Sr." label="Jeff ↓" />
-                    </strong>
-                  ) : name === next ? (
-                    <strong>
-                      <Person
-                        name={
-                          name === "Joycelyn"
-                            ? "Joycelyn Benoit"
-                            : name + " Clarke"
-                        }
-                        label={name + " ↓"}
-                      />
-                    </strong>
-                  ) : (
-                    <Person
-                      name={
-                        name === "Thomas" && next === "Clothilde"
-                          ? "Thomas Clarke"
-                          : name
-                      }
-                      label={name}
-                    />
-                  )}
-                </li>
-              ))}
-            </ul>
-            {next === "Clothilde" && <RouzanBranch />}
+            <div
+              className="generation-body"
+              id={"generation-" + i}
+              hidden={!expanded[i]}
+            >
+              {content}
+            </div>
           </section>
         ))}
-        <p className="joseph">
-          A handwritten note on the same page names <b>Tracy Bell Joseph</b> and
-          her daughter <b>Imani Joseph</b>. It doesn’t specify their connection
-          to this branch.
-        </p>
       </article>
     </main>
   );
