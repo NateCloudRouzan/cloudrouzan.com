@@ -307,3 +307,60 @@ video {
     padding-top: 0;
   }
 }
+.branch .jeff {
+  background: #903c27;
+}
+.rouzan {
+  background: #f8f0e6;
+  border-radius: 8px;
+  margin: 18px auto 0;
+  padding: 16px;
+}
+.rouzan h3 {
+  color: #903c27;
+  margin: 0 0 12px;
+}
+.rouzan h2 {
+  font-size: clamp(21px, 2vw, 26px);
+}
+.rouzan p {
+  margin: 12px 0;
+  text-align: left;
+  line-height: 1.55;
+}
+.lineage {
+  margin: 12px 0;
+  font-size: 14px;
+}
+.lineage::before {
+  content: "";
+  display: block;
+  margin: 0 auto 4px;
+  width: 0;
+  height: 24px;
+  border-left: 2px solid #903c27;
+}
+.rouzan details {
+  text-align: left;
+  border-top: 1px solid #c9bea8;
+  padding-top: 12px;
+}
+.rouzan summary {
+  cursor: pointer;
+  color: #903c27;
+  font-weight: 600;
+}
+.rouzan small {
+  display: block;
+  margin-top: 4px;
+}
+.rouzan .lineage + h2 + p {
+  text-align: center;
+  margin: 4px 0;
+}
+.branch.benoit::before {
+  display: none;
+}
+.branch.benoit > h3:first-child {
+  margin: 0 0 12px;
+}
