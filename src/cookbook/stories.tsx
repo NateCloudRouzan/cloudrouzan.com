@@ -25,7 +25,33 @@ const register = (
 );
 
 type Entry = [title: string, text: string, ...sources: ReactNode[]];
+export const thyraObituary =
+  "https://www.davismortuaryservice.com/obituaries/5967773";
+export const thyraChildren = [
+  "Jacquelyn Williams",
+  "Monica Williams",
+  "Shelia Williams",
+  "Carla Williams",
+  "George Williams Jr.",
+  "Elaine Cordier",
+  "Ronald Cordier",
+  "Troy Allen Sr.",
+  "Thaddeus Tally Williams Sr.",
+  "Carl Williams Sr.",
+];
+const thyraSource = (
+  <a href={thyraObituary}>Thyra’s obituary · Davis Mortuary Services</a>
+);
+
 const stories: Record<string, Entry> = {
+  "Thyra Clarke Allen": [
+    "Summers at BaMaw’s",
+    "Thyra lived at her grandmother Adele’s house when she started school at St. Rose. Joycelyn remembers Thyra and her sister Lorraine coming back to Bay St. Louis for summer visits. Thyra also left her mark on the cookbook with a chilled shrimp mold seasoned with lemon and Tabasco.",
+    <a href="#116">Homestead · page 147</a>,
+    <a href="#10">Thyra’s recipe credit</a>,
+    <a href="#recipe/shrimp-mold">Shrimp Mold</a>,
+    thyraSource,
+  ],
   "Jacob Clarke": [
     "A wedding in Hancock County",
     "The cookbook begins the tree with Jacob and Relia’s wedding on May 1, 1875. The county lists the couple in Book C, page 7. The family used another name for Jacob, too. Their daughter Lucinda’s cemetery entry identifies her father as James Jacob “Jake” Clark.",
@@ -202,6 +228,22 @@ export function Story({
   obituary: string;
 }) {
   let entry = stories[name];
+  if (thyraChildren.includes(name)) {
+    const remembered =
+      name === "Thaddeus Tally Williams Sr." || name === "Carl Williams Sr.";
+    entry = [
+      "Thyra’s family",
+      name +
+        " is one of the ten children named in Thyra Clarke Allen’s obituary." +
+        (remembered
+          ? " The notice records that he died before his mother."
+          : "") +
+        " In the cookbook, Joycelyn remembers Thyra’s summers at BaMaw’s home in Bay St. Louis.",
+      thyraSource,
+      <a href="#tree/thyra-clarke-allen">Read Thyra’s story</a>,
+      <a href="#116">The family homestead</a>,
+    ];
+  }
   if (rouzan) {
     const first = name.split(" ")[0];
     const school = first === "Raoul" || first === "Danny";
@@ -247,6 +289,14 @@ export function Story({
     <section className="person-story">
       <h3>{title}</h3>
       <p>{text}</p>
+      {name === "Thyra Clarke Allen" && (
+        <p>
+          Thyra was born on February 14, 1932, and lived in New Orleans for many
+          years. She was married to Richard Allen Jr. When she died on May 25,
+          2012, her obituary listed ten children, 31 grandchildren, 57
+          great-grandchildren and one great-great-grandchild.
+        </p>
+      )}
       {name === "Lorraine Clarke" && (
         <p>
           Lorraine graduated from Joseph S. Clark in 1953 and married Raymond in
