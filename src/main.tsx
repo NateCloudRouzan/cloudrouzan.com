@@ -51,7 +51,7 @@ function App() {
           <span>Tools & experiments</span>
         </div>
         <a className="project-card" href="/Cookbook/">
-          <h3>Clarke Family Reunion Cook Book</h3>
+          <h3>Clarke Family Cook Book</h3>
           <p>Find a family recipe, read the original scan, and share your tweaks, photos and videos.</p>
           <span>Read the cookbook</span>
         </a>
