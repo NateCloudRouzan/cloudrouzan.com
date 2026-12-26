@@ -221,3 +221,89 @@ video {
     overflow-wrap: anywhere;
   }
 }
+
+.tree-link,
+.family-tree aside a {
+  display: block;
+  margin-bottom: 16px;
+}
+.family-tree article {
+  text-align: center;
+  padding-top: 16px;
+}
+.branch {
+  background: #fffcf5;
+  border: 1px solid #c9bea8;
+  border-radius: 10px;
+  padding: 18px 12px;
+  position: relative;
+}
+.branch + .branch {
+  margin-top: 32px;
+}
+.branch + .branch::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -33px;
+  height: 32px;
+  border-left: 2px solid #903c27;
+}
+.branch h2 {
+  margin: 0 0 4px;
+  font-size: clamp(22px, 2.2vw, 31px);
+  line-height: 1.2;
+  text-wrap: balance;
+}
+.branch i,
+.branch div {
+  color: #903c27;
+}
+.branch h3 {
+  margin: 12px auto 6px;
+  font: 600 12px system-ui;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+}
+.branch ul {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  margin: 0;
+  padding: 0;
+  gap: 6px;
+}
+.branch li,
+.branch strong {
+  background: #f0eadc;
+  padding: 4px 10px;
+  border-radius: 5px;
+  font-size: 15px;
+}
+.branch strong {
+  background: #354b39;
+  color: white;
+  display: block;
+  margin: -4px -10px;
+}
+.joseph {
+  text-align: left;
+  border-left: 2px solid #903c27;
+  padding-left: 16px;
+}
+@media (min-width: 761px) {
+  .family-tree aside {
+    position: sticky;
+    top: 12px;
+    align-self: start;
+  }
+}
+@media (max-width: 760px) {
+  .family-tree aside p {
+    margin: 14px 0;
+  }
+  .family-tree article {
+    padding-top: 0;
+  }
+}

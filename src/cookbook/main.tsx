@@ -1,3 +1,4 @@
+import { FamilyTree } from "./FamilyTree";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
@@ -29,7 +30,7 @@ const sections: [number, string][] = [
   [98, "Hints, remedies and recycling"],
   [109, "Lagniappe"],
   [129, "Names and relationships"],
-  [130, "Family tree"],
+  [130, "Family tree (original scan)"],
   [131, "Glossary"],
   [132, "References"],
   [133, "The working woman’s recipes"],
@@ -55,6 +56,7 @@ function Cookbook() {
     }
     function key(event: KeyboardEvent) {
       if (
+        location.hash === "#tree" ||
         location.hash.startsWith("#recipe") ||
         event.altKey ||
         event.metaKey ||
@@ -80,9 +82,13 @@ function Cookbook() {
   useEffect(() => {
     document.title =
       (recipe?.title ||
-        (hash === "#recipes" ? "Recipes" : "Clarke Family Reunion Cook Book")) +
-      " · Cloud-Rouzan";
+        (hash === "#tree"
+          ? "Clarke family tree"
+          : hash === "#recipes"
+            ? "Recipes"
+            : "Clarke Family Cook Book")) + " · Cloud-Rouzan";
   }, [hash, recipe]);
+  if (hash === "#tree") return <FamilyTree />;
   if (hash === "#recipes") return <Directory />;
   if (recipe)
     return (
@@ -144,7 +150,7 @@ function Cookbook() {
     <main>
       <aside>
         <a href="/#projects">← All projects</a>
-        <h1>Clarke Family Reunion Cook Book</h1>
+        <h1>Clarke Family Cook Book</h1>
         <em>&amp; A Little Bit More</em>
         <p>
           From our family kitchen, in the original scans. Start with the{" "}
@@ -152,6 +158,9 @@ function Cookbook() {
         </p>
         <a className="browse" href="#recipes">
           Browse {recipes.length} recipes →
+        </a>
+        <a className="tree-link" href="#tree">
+          View the family tree →
         </a>
         <label>
           Browse the book
@@ -224,10 +233,7 @@ function Cookbook() {
               "/Cookbook/pages/page-" + String(page).padStart(3, "0") + ".jpg"
             }
             alt={
-              section[1] +
-              ", scan " +
-              page +
-              " of the Clarke Family Reunion Cook Book"
+              section[1] + ", scan " + page + " of the Clarke Family Cook Book"
             }
           />
         </div>
@@ -251,6 +257,9 @@ function Directory() {
       <aside>
         <a href="#4">← Back to the book</a>
         <h1>Family recipes</h1>
+        <a className="tree-link" href="#tree">
+          View the family tree →
+        </a>
         <label>
           Search by recipe name
           <input
