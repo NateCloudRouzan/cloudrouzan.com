@@ -1,3 +1,4 @@
+import { Story } from "./stories";
 import { useEffect, useRef, useState } from "react";
 
 const archive = "https://www.hancockcountyhistoricalsociety.com/reference/";
@@ -38,17 +39,9 @@ function Person({ name }: { name: string }) {
   const dates = years[name];
   return (
     <span className="tree-person">
-      {parentsOf.has(name) ? (
-        <a
-          className="trace-name"
-          aria-label={"Trace " + name}
-          href={linkFor(name)}
-        >
-          {name}
-        </a>
-      ) : (
-        <span>{name}</span>
-      )}
+      <a className="trace-name" href={linkFor(name)}>
+        {name}
+      </a>
       {dates && (
         <a href={dates[1]} aria-label={name + ", " + dates[0] + ", source"}>
           {dates[0]}
@@ -109,13 +102,23 @@ const parentsOf = new Map(
     children.map((child) => [child, parents] as const),
   ),
 );
-const people = [...parentsOf.keys()].sort((a, b) => a.localeCompare(b));
+const people = [
+  ...new Set([
+    ...parentsOf.keys(),
+    ...branches.flatMap(([pair]) => pair),
+    "Tracy Bell Joseph",
+    "Imani Joseph",
+  ]),
+].sort((a, b) => a.localeCompare(b));
 const slugFor = (name: string) =>
   name.toLowerCase().replace(/\./g, "").replace(/ /g, "-");
 const linkFor = (name: string) => "#tree/" + slugFor(name);
 
 function Lineage({ name }: { name: string }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [showLine, setShowLine] = useState(false);
+  const family = branches.find(([pair]) => pair.includes(name));
+  const dates = years[name];
   const path: Parents[] = [];
   for (let pair = parentsOf.get(name); pair; pair = parentsOf.get(pair[0]))
     path.push(pair);
@@ -138,38 +141,93 @@ function Lineage({ name }: { name: string }) {
       }}
     >
       <div className="lineage-head">
-        <span>Clarke family line</span>
+        <span>Clarke family stories</span>
         <button onClick={close}>Close ×</button>
       </div>
       <h2 id="lineage-title">{name}</h2>
-      <ol>
-        {path.map(([parent, partner], i) => (
-          <li key={parent}>
-            <span>
-              {
-                [
-                  "Parents",
-                  "Grandparents",
-                  "Great-grandparents",
-                  "Great-great-grandparents",
-                ][i]
-              }
-              {probable && path[i] === jeff && " · probable"}
-            </span>
-            <div>
-              <strong>{parent}</strong> <i>&amp;</i> {partner}
-            </div>
-          </li>
-        ))}
-      </ol>
-      {probable && (
-        <p className="lineage-note">
-          The records suggest that Joseph J. Clarke Sr. was the younger Jeff in
-          the cookbook. This link to Jeff and Adele is probable.
-        </p>
+      {dates && (
+        <a className="story-date" href={dates[1]}>
+          {dates[0]} · View record
+        </a>
+      )}
+      <div className="profile-switch">
+        <button aria-pressed={!showLine} onClick={() => setShowLine(false)}>
+          Story
+        </button>
+        <button aria-pressed={showLine} onClick={() => setShowLine(true)}>
+          Family line
+        </button>
+      </div>
+      {!showLine ? (
+        <Story
+          name={name}
+          rouzan={rouzanChildren.includes(name)}
+          obituary={obituary}
+        />
+      ) : (
+        <>
+          <ol>
+            {path.map(([parent, partner], i) => (
+              <li key={parent}>
+                <span>
+                  {
+                    [
+                      "Parents",
+                      "Grandparents",
+                      "Great-grandparents",
+                      "Great-great-grandparents",
+                    ][i]
+                  }
+                  {probable && path[i] === jeff && " · probable"}
+                </span>
+                <div>
+                  <strong>
+                    <a href={linkFor(parent)}>{parent}</a>
+                  </strong>{" "}
+                  <i>&amp;</i> <a href={linkFor(partner)}>{partner}</a>
+                </div>
+              </li>
+            ))}
+          </ol>
+          {probable && (
+            <p className="lineage-note">
+              The records suggest that Joseph J. Clarke Sr. was the younger Jeff
+              in the cookbook. This link to Jeff and Adele is probable.
+            </p>
+          )}
+          {family && (
+            <section className="profile-family">
+              <h3>Married to</h3>
+              {family[0]
+                .filter((person) => person !== name)
+                .map((person) => (
+                  <a key={person} href={linkFor(person)}>
+                    {person}
+                  </a>
+                ))}
+              <h3>Children in this tree</h3>
+              {family[1].map((child) => (
+                <a key={child} href={linkFor(child)}>
+                  {child}
+                </a>
+              ))}
+            </section>
+          )}
+          {name === "Imani Joseph" && (
+            <p>
+              Mother ·{" "}
+              <a href={linkFor("Tracy Bell Joseph")}>Tracy Bell Joseph</a>
+            </p>
+          )}
+          {name === "Tracy Bell Joseph" && (
+            <p>
+              Daughter · <a href={linkFor("Imani Joseph")}>Imani Joseph</a>
+            </p>
+          )}
+        </>
       )}
       <label>
-        Trace another person
+        Explore another person
         <select
           value={name}
           onChange={(e) => location.replace(linkFor(e.target.value))}
@@ -372,11 +430,11 @@ export function FamilyTree({ slug }: { slug: string }) {
         <a href="#4">← Back to the book</a>
         <h1>Clarke family tree</h1>
         <p>
-          Tap an underlined name to follow that person’s parents and
-          grandparents. Select a date to see its source.
+          Select a name for family stories, recipes and ancestry. Select a date
+          to see its source.
         </p>
         <label className="trace-picker">
-          Trace a family line
+          Find a family member
           <select
             value=""
             onChange={(e) => (location.hash = linkFor(e.target.value))}
@@ -403,9 +461,10 @@ export function FamilyTree({ slug }: { slug: string }) {
           <a href="#130">Original family tree · p. 161</a>
           <a href="#129">Names and relationships · p. 160</a>
           <p className="joseph">
-            A handwritten note on the same page names <b>Tracy Bell Joseph</b>{" "}
-            and her daughter <b>Imani Joseph</b>. It doesn’t specify their
-            connection to this branch.
+            A handwritten note on the same page names{" "}
+            <a href={linkFor("Tracy Bell Joseph")}>Tracy Bell Joseph</a> and her
+            daughter <a href={linkFor("Imani Joseph")}>Imani Joseph</a>. It
+            doesn’t specify their connection to this branch.
           </p>
           <details className="date-notes">
             <summary>Notes on the dates</summary>
