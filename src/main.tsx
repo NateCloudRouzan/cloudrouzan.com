@@ -50,10 +50,10 @@ function App() {
           <h2>Projects</h2>
           <span>Tools & experiments</span>
         </div>
-        <a className="project-card" href="/Cookbook/">
-          <h3>Clarke Family Cook Book</h3>
-          <p>Find a family recipe, read the original scan, and share your tweaks, photos and videos.</p>
-          <span>Read the cookbook</span>
+        <a className="project-card" href="/ClarkeFamily/">
+          <h3>Clarke Family</h3>
+          <p>Explore our cookbook, family stories, home remedies and five generations of the Clarke family.</p>
+          <span>Explore the family archive</span>
         </a>
         <a className="project-card" href="/Watchlist/">
           <h3>Watchlist</h3>
