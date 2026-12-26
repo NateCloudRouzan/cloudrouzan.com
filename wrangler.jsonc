@@ -5,9 +5,13 @@
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    "run_worker_first": ["/api/watchlist/*", "/api/outwork/*"]
+    "run_worker_first": ["/api/cookbook/*", "/api/watchlist/*", "/api/outwork/*"]
   },
   "d1_databases": [{
+    "binding": "COOKBOOK_DB",
+    "database_name": "clarke-cookbook",
+    "database_id": "5065b4b9-9a85-4c1b-92bd-c78aa9ba6c6c"
+  }, {
     "binding": "WATCHLIST_DB",
     "database_name": "watchlist-household",
     "database_id": "8e70f2aa-52d4-4500-8193-8ba251283c4f"

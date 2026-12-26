@@ -1,0 +1,126 @@
+// Scan number and heading positions in the 1800px-tall originals.
+// Keep slugs stable: they also identify public discussion threads.
+const pages: [number, ...[number, string][]][] = [
+  [10, [368, "Shrimp Mold"], [838, "Crab or Shrimp Spread"]],
+  [11, [363, "Hog Head Cheese"]],
+  [12, [325, "Quiche Lorraine"]],
+  [14, [318, "Stewed Rabbit"], [834, "’Coon"]],
+  [16, [313, "Cowan (Turtle)"]],
+  [20, [306, "Quick Smothered Chicken"], [695, "Whole Chicken in a Pot"]],
+  [21, [355, "Cornbread Stuffing"]],
+  [22, [335, "Pork Roast"], [830, "Roast Leg of Lamb"]],
+  [23, [358, "Beef Roast"], [810, "Oxtail Jardiniere"]],
+  [24, [329, "Veal Kidneys"], [820, "Panné Veal Chops"]],
+  [25, [345, "Veal Pocket"], [961, "Dried Fried Ribs"]],
+  [26, [318, "Stir Fried Chicken"], [770, "Chicken Surprise"]],
+  [27, [381, "Bar-B-Q Marinade"], [1093, "Poor Man’s Bar-B-Que Sauce"]],
+  [
+    29,
+    [329, "Stuffed Shrimp with Crab Meat Dressing"],
+    [520, "Crab Meat Dressing"],
+  ],
+  [30, [345, "Baked Fish"], [797, "Mullet Patties"]],
+  [31, [320, "Lo’s Stuffed Crabs"]],
+  [32, [352, "Broiled Pan Fish"], [758, "Court Bouillon"]],
+  [33, [324, "Broiled Halibut"], [800, "Meal in a Dish"]],
+  [34, [350, "Egg Wash"], [517, "Onion Rings"]],
+  [35, [320, "Mac’s Beer Batter"], [779, "Fried Fish"]],
+  [36, [329, "Tante’s Stuffed Crabs"], [784, "Shrimp Creole"]],
+  [40, [337, "Red Beans"]],
+  [41, [331, "Clo’s Baked Beans"]],
+  [42, [318, "Smothered Zucchini"], [773, "Baked Zucchini"]],
+  [43, [339, "Greens and Turnips"]],
+  [44, [331, "Sautéed Spinach"], [780, "Collard Greens and Cabbage"]],
+  [45, [350, "Stewed Okra"], [777, "Okra Gumbo"], [959, "Stewed Potatoes"]],
+  [46, [314, "Broccoli and Cheese Casserole"], [979, "Broccoli and Cheese"]],
+  [47, [323, "Stuffed Eggplant"]],
+  [48, [317, "Eggplant Stuffed Bell Pepper"], [911, "Stuffed Sweet Potatoes"]],
+  [
+    49,
+    [315, "Seasoned Boiled Potatoes"],
+    [626, "Baked Sweet Potatoes"],
+    [815, "Microwave Baked Potatoes"],
+  ],
+  [50, [337, "Stuffed Mirliton (Chayote Squash)"]],
+  [52, [318, "Green Beans"], [675, "Baby Limas"], [934, "Sauerkraut"]],
+  [54, [340, "Nicole’s Fried Rice"], [678, "Jambalaya"]],
+  [55, [373, "Fried Rice with Ham, Shrimp or Pork"], [1040, "Rice and Peas"]],
+  [58, [363, "Grits"]],
+  [59, [371, "Franks and Ragu"], [799, "Baked Macaroni"]],
+  [62, [347, "Beef Soup (Cazuela)"], [937, "Herb Chicken"]],
+  [63, [347, "Spanish Style Rice"], [774, "Meat Pies (Empanadas)"]],
+  [
+    66,
+    [339, "Spaghetti Meat Sauce"],
+    [771, "Soup with Rice and Beans / Black Eyes"],
+  ],
+  [67, [321, "Filé Gumbo with Roux"], [968, "Roux"]],
+  [68, [344, "Oyster Soup"], [766, "Dorothy’s Filé Gumbo"]],
+  [69, [316, "Chili"], [701, "Shellie’s Soul Spaghetti"]],
+  [70, [334, "Oxtail Soup"]],
+  [72, [337, "Shrimp Salad"]],
+  [73, [347, "Layered Salad"], [752, "Pasta Salad"]],
+  [74, [352, "Beverly’s Salad"], [684, "Potato Salad"], [1043, "Cole Slaw"]],
+  [76, [357, "Gallet Bread"], [640, "Fritters"], [946, "Banana Fritters"]],
+  [78, [316, "Ernie’s Favorite Carrot Cake"]],
+  [80, [331, "Ice Cream Witches"]],
+  [81, [345, "Pound Cake"], [937, "Essie’s Dump Cake"]],
+  [82, [339, "Double Brownies"], [742, "Dorothy’s Chocolate Chip Cookies"]],
+  [83, [355, "Lemon Pie with Meringue"], [873, "Frozen Oreo Dessert"]],
+  [84, [313, "Zucchini Nut Bread with White Glaze"]],
+  [85, [357, "Ginger Snaps"], [834, "Buttermilk Pound Cake"]],
+  [86, [320, "Deep Butter Cake"], [841, "Marie’s Dump Cake"]],
+  [87, [350, "Chocolate Chip Cookies"], [873, "Bacardi Rum Cake"]],
+  [88, [360, "Mr. Frank’s Bread Pudding"], [904, "Louise’s Pound Cake"]],
+  [89, [343, "Whiskey Sauce"]],
+  [90, [321, "Bread Pudding"], [980, "Banana Split Cake"]],
+  [91, [350, "Cherry Topped Cheesecake"]],
+  [92, [339, "Mother’s Pralines"], [931, "Toya’s Candy"]],
+  [93, [354, "Vanilla Ice Cream"], [661, "Chocolate Ice Cream"]],
+  [94, [624, "Tea Cake I"], [931, "Tea Cake II"]],
+  [95, [353, "Lemon Ice Box Pie"]],
+  [
+    96,
+    [337, "Egg Nog"],
+    [669, "Clothilde’s Peach Brandy"],
+    [951, "Dorothy’s Peach Brandy"],
+  ],
+  [97, [309, "Pepper Jelly"]],
+  [133, [759, "Beef Stew"]],
+  [
+    134,
+    [377, "Ground Beef and Corn Bread"],
+    [825, "Chicken and Rice"],
+    [1085, "Toss Salad"],
+    [1266, "Lasagne"],
+  ],
+  [135, [394, "Bar-B-Que Ribs"], [873, "Jalapeño Rice"]],
+  [136, [620, "Holiday Turkey"], [939, "Dressing"], [1307, "Candied Yams"]],
+  [
+    137,
+    [376, "Green Beans Casserole"],
+    [933, "Pineapple Salad"],
+    [1359, "Holiday Gumbo"],
+  ],
+  [138, [583, "Sour Cream Cake"], [1078, "Two-Minute Fudge"]],
+];
+
+export const recipes = pages.flatMap(([scan, ...entries]) =>
+  entries.map(([top, title], i) => ({
+    scan,
+    title,
+    top: top - 16,
+    bottom:
+      (scan === 29
+        ? 1310
+        : scan === 67
+          ? 1170
+          : (entries[i + 1]?.[0] ?? (scan >= 133 ? 1680 : 1520))) - 12,
+    id: title
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f’]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/-$/, ""),
+  })),
+);

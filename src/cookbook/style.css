@@ -1,30 +1,223 @@
-* { box-sizing: border-box }
-body { margin: 0; background: #f5efe2; color: #303e30; font: 16px/1.5 system-ui,sans-serif }
-main { max-width: 1190px; margin: auto; padding: 3vw; display: grid; grid-template-columns: 30% 1fr; gap: 6% }
-aside { padding-top: 1rem }
-a, em { color: #903c27; text-underline-offset: 4px }
-h1 { margin: 2rem 0 .5rem; font: 500 clamp(40px,4.4vw,62px)/1 Georgia,serif; letter-spacing: -.04em }
-em { font: italic 26px Georgia,serif }
-p { margin: 2rem 0 }
-label { font-weight: 600 }
-select, input, button, nav a { font: inherit; color: inherit; background: #fffdf7; border: 1px solid #bcb6a6; border-radius: 6px; padding: 8px; min-height: 44px }
-select { width: 100%; display: block; margin: 6px 0 }
-article { min-width: 0 }
-nav { display: flex; justify-content: space-between; align-items: center; position: sticky; top: 0; background: #f5efe2; padding: 10px 0 }
-nav a { text-align: center; min-width: 44px; text-decoration: none }
-nav a:not([href]) { opacity: .35 }
-input { width: 4.3em }
-button, select { cursor: pointer }
-nav a[href]:hover, button:hover { color: white; background: #354b39 }
-.paper { overflow: auto; box-shadow: 0 5px 18px #463a251f; background: white }
-img { display: block; width: 100% }
-.zoom { max-height: 80dvh }
-.zoom img { width: max(170%, 950px) }
-@media(max-width: 760px) {
-  main { display: block; padding: 0 12px 22px }
-  h1 { font-size: 30px; margin: 12px 0 4px }
-  em { font-size: 20px }
-  p { margin: 10px 0; font-size: 14px }
-  small, nav { font-size: 13px }
-  input { width: 4em; padding: 4px }
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #f5efe2;
+  color: #303e30;
+  font:
+    16px/1.5 system-ui,
+    sans-serif;
+}
+main {
+  max-width: 1190px;
+  margin: auto;
+  padding: 3vw;
+  display: grid;
+  grid-template-columns: 30% 1fr;
+  gap: 6%;
+}
+aside {
+  padding-top: 1rem;
+}
+a,
+em {
+  color: #903c27;
+  text-underline-offset: 4px;
+}
+h1 {
+  margin: 2rem 0 0.5rem;
+  font:
+    500 clamp(40px, 4.4vw, 62px) / 1 Georgia,
+    serif;
+  letter-spacing: -0.04em;
+}
+em {
+  font:
+    italic 26px Georgia,
+    serif;
+}
+p {
+  margin: 2rem 0;
+}
+label {
+  font-weight: 600;
+}
+select,
+input,
+button,
+nav a {
+  font: inherit;
+  color: inherit;
+  background: #fffdf7;
+  border: 1px solid #bcb6a6;
+  border-radius: 6px;
+  padding: 8px;
+  min-height: 44px;
+}
+select {
+  width: 100%;
+  display: block;
+  margin: 6px 0;
+}
+article {
+  min-width: 0;
+}
+nav {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  position: sticky;
+  top: 0;
+  background: #f5efe2;
+  padding: 10px 0;
+}
+nav a {
+  text-align: center;
+  min-width: 44px;
+  text-decoration: none;
+}
+nav a:not([href]) {
+  opacity: 0.35;
+}
+input {
+  width: 4.3em;
+}
+button,
+select {
+  cursor: pointer;
+}
+nav a[href]:hover,
+button:hover {
+  color: white;
+  background: #354b39;
+}
+.paper {
+  overflow: auto;
+  box-shadow: 0 5px 18px #463a251f;
+  background: white;
+}
+img {
+  display: block;
+  width: 100%;
+}
+.zoom {
+  max-height: 80dvh;
+}
+.zoom img {
+  width: max(170%, 950px);
+}
+@media (max-width: 760px) {
+  main {
+    display: block;
+    padding: 0 12px 22px;
+  }
+  h1 {
+    font-size: 30px;
+    margin: 12px 0 4px;
+  }
+  em {
+    font-size: 20px;
+  }
+  p {
+    margin: 10px 0;
+    font-size: 14px;
+  }
+  small,
+  nav {
+    font-size: 13px;
+  }
+  input {
+    width: 4em;
+    padding: 4px;
+  }
+}
+
+.browse,
+.discussion form button {
+  display: block;
+  background: #354b39;
+  color: white;
+  border-radius: 6px;
+  padding: 12px;
+  margin: 16px 0;
+  text-decoration: none;
+}
+.onpage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin-bottom: 8px;
+}
+.directory input,
+.discussion input,
+textarea {
+  display: block;
+  width: 100%;
+  font: 16px system-ui;
+  margin: 4px 0 12px;
+  background: #fffdf7;
+  padding: 10px;
+  border: 1px solid #bcb6a6;
+  border-radius: 6px;
+}
+h2 {
+  font:
+    32px Georgia,
+    serif;
+  margin: 28px 0 10px;
+}
+.directory article a {
+  display: block;
+  padding: 11px 0;
+  border-bottom: 1px solid #d9d0be;
+  text-decoration: none;
+}
+.directory article a:hover {
+  text-decoration: underline;
+}
+.detail article > button {
+  margin: 12px 0;
+}
+.detail svg {
+  display: block;
+  width: 100%;
+}
+.zoom svg {
+  width: max(150%, 900px);
+}
+.discussion p {
+  margin: 8px 0 16px;
+  white-space: pre-wrap;
+}
+.post {
+  overflow-wrap: anywhere;
+  border-top: 1px solid #bcb6a6;
+  margin: 18px 0;
+  padding-top: 16px;
+}
+.post img,
+video {
+  width: 100%;
+  max-height: 65vh;
+  object-fit: contain;
+}
+.post button {
+  display: block;
+  margin-top: 8px;
+}
+.discussion [role="status"] {
+  margin: 14px 0;
+}
+@media (min-width: 761px) {
+  .directory aside,
+  .detail aside {
+    position: sticky;
+    top: 12px;
+    align-self: start;
+  }
+  .detail h1 {
+    font-size: clamp(34px, 3.6vw, 52px);
+    overflow-wrap: anywhere;
+  }
 }
