@@ -1,7 +1,7 @@
 {
   "name": "Nate’s bar",
-  "updatedAt": "2026-11-17",
-  "status": "Inventory recorded by location on 2026-11-16. Photographed containers counted once each; cabinet supplies and Tajín are availability entries with package counts unspecified. Remaining volume is not tracked. Tallax wine style remains unconfirmed. Aarke carbonator, Ninja SLUSHi, strainer, shaker, stirring spoon, and ice confirmed. Mixing glass also confirmed. Additional simple syrup, Aperol and pineapple juice are availability entries; package counts, storage locations and remaining volume are unspecified. Drinking water is always available and simple syrup is standard 1:1, confirmed by owner. Blender and muddler confirmed by owner on 2026-11-17.",
+  "updatedAt": "2026-12-27",
+  "status": "Inventory recorded by location on 2026-11-16. Photographed containers counted once each; cabinet supplies and Tajín are availability entries with package counts unspecified. Remaining volume is not tracked. Tallax wine style remains unconfirmed. Aarke carbonator, Ninja SLUSHi, strainer, shaker, stirring spoon, and ice confirmed. Mixing glass also confirmed. Additional simple syrup, Aperol and pineapple juice are availability entries; package counts, storage locations and remaining volume are unspecified. Drinking water is always available and simple syrup is standard 1:1, confirmed by owner. Blender and muddler confirmed by owner on 2026-11-17. Dry vermouth confirmed by owner on 2026-12-27; brand and storage location unspecified.",
   "items": [
     {
       "id": "fridge-noble-ginger",
@@ -520,6 +520,14 @@
       "quantity": 1,
       "stock": "have",
       "notes": "Owner confirmed always available. One availability entry; no package count or finite volume is implied."
+    },
+    {
+      "id": "owner-dry-vermouth",
+      "ingredient": "dry-vermouth",
+      "name": "Dry vermouth",
+      "quantity": 1,
+      "stock": "have",
+      "notes": "Owner confirmed available on 2026-12-27. Brand, bottle size and remaining volume unspecified; one inventory entry."
     }
   ],
   "tools": [
