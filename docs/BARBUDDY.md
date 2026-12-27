@@ -290,3 +290,10 @@ raising one-ingredient-away entries to 114 while ready remains 50.
 On 2026-11-17 the owner confirmed a muddler and blender. Both are now in shared
 equipment alongside the Ninja SLUSHi; ordinary blender recipes retain their own
 requirements. No additional ingredient was inferred from equipment ownership.
+
+On 2026-12-27 the owner confirmed dry vermouth. One available entry uses the
+existing dry-vermouth ingredient ID, with brand, size, location and remaining
+volume unspecified. Catalog readiness rises from 50 to 56. Six dry-vermouth
+entries are ingredient-complete: Dry Martini, Martini, Gibson, Arsenic and Old
+Lace, Matador and Obituary. The Gibson's defining pickled-onion garnish remains
+unconfirmed (optional in imported data); compare full method/garnish instructions.
