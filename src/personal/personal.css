@@ -26,3 +26,10 @@
 .goal-group .section-head h2 { font-size: clamp(20px, 4vw, 26px); }
 .journal .goal-group article { border: 0; padding: 16px 0 0 18px; }
 .goal-group h3 { margin: 0; font-weight: 500; }
+.progress-log { margin: 12px 0; }
+.progress-log summary { width: fit-content; padding: 10px 0; }
+.progress-log [role=status]:not(:empty) { margin: 12px 0; }
+.progress-item { margin-top: 20px; padding-left: 16px; border-left: 2px solid #546679; }
+.progress-item time { display: block; margin-bottom: 12px; }
+.progress-item button { font-size: 14px; }
+.progress-log input { width: 100%; }

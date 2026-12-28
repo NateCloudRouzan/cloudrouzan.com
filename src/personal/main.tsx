@@ -4,6 +4,7 @@ import { lazy, Suspense, useState, type FormEvent } from "react";
 import "../styles.css";
 import "./personal.css";
 import { categories } from "./categories";
+import Progress from "./Progress";
 import data from "./entries.json";
 
 const sections = [
@@ -70,6 +71,7 @@ function Journal() {
         {travel && <time>{i.date}</time>}
         <Heading>{!travel && (i.done ? "✓ " : "○ ")}{i.title}</Heading>
         {i.notes && <p>{i.notes}</p>}
+        {i.section === "2027" && <Progress goal={i.id} title={i.title} resize={cover}/>}
         {import.meta.env.DEV && !travel && <button disabled={busy} onClick={() => save({toggle:i.id})}>
           {i.done ? "Reopen" : "Mark complete"}</button>}
       </article>;
