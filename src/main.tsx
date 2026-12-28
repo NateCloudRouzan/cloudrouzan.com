@@ -20,6 +20,7 @@ function App() {
             my corner of the internet for projects, experiments, and writing.
           </p>
           <div className="links">
+            <a href="/Personal/">Personal →</a>
             <a
               href="https://github.com/NateCloudRouzan"
               target="_blank"

@@ -1,0 +1,103 @@
+/// <reference types="vite/client" />
+import { createRoot } from "react-dom/client";
+import { useState, type FormEvent } from "react";
+import "../styles.css";
+import "./personal.css";
+import data from "./entries.json";
+
+const sections = [
+  { key: "BucketList", title: "Life bucket list", intro: "Things I want to do at least once." },
+  { key: "2027", title: "2027 resolutions", intro: "What I’m working on in 2027." },
+  { key: "Travel", title: "Travel", intro: "Photos and notes from my trips." },
+];
+const current = sections.find(s => s.key === location.pathname.split("/")[2]);
+const travel = current?.key === "Travel";
+type Entry = { id: string; section: string; title: string; notes: string; date: string; photo: string; done: boolean };
+const entries: Entry[] = data;
+const items = entries.filter(e => e.section === current?.key);
+if (travel) items.sort((a,b) => b.date.localeCompare(a.date));
+
+async function cover(file: File) {
+  if (!file.size) return "";
+  const image = await createImageBitmap(file);
+  const scale = Math.min(1, 1440 / Math.max(image.width, image.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(image.width * scale));
+  canvas.height = Math.max(1, Math.round(image.height * scale));
+  canvas.getContext("2d")!.drawImage(image, 0, 0, canvas.width, canvas.height);
+  image.close();
+  return canvas.toDataURL("image/jpeg", 0.82);
+}
+
+function Journal() {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function save(change: object) {
+    setBusy(true);
+    try {
+      const result = await fetch("/__personal", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change),
+      });
+      if (!result.ok) throw Error();
+      location.reload();
+    } catch {
+      setError("Couldn’t save locally. Check the development server and try again.");
+      setBusy(false);
+    }
+  }
+  async function add(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setBusy(true);
+    try {
+      const photo = travel ? await cover(form.get("photo") as File) : "";
+      await save({ section: current?.key, title: String(form.get("title")).trim(),
+        notes: form.get("notes"), date: form.get("date") || "", photo });
+    } catch {
+      setError("Couldn’t read that photo. Try a JPEG or PNG.");
+      setBusy(false);
+    }
+  }
+  return <main className="page journal">
+    <nav className="topline"><a href="/">cloudrouzan.com</a>
+      {current && <a href="/Personal/">← Personal</a>}</nav>
+    <header>
+      <p className="eyebrow">Nate Cloud-Rouzan</p>
+      <h1>{current?.title ?? "Personal"}</h1>
+      <p className="intro">{current?.intro ?? "Things I want to do, goals for the year, and places I’ve been."}</p>
+    </header>
+    {!current ? sections.map(s => <a className="chapter" key={s.key} href={`/Personal/${s.key}/`}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d={({
+        BucketList: "M5 22V3Q9 0 13 3T21 3V14Q17 17 13 14T5 14",
+        "2027": "M4 5H20V21H4ZM8 3V7M16 3V7M4 10H20M9 15L11 17L15 13",
+        Travel: "M2 6L9 3L15 6L22 3V18L15 21L9 18L2 21ZM9 3V18M15 6V21",
+      })[s.key]}/></svg>
+      <div><h2>{s.title}</h2><span>{s.intro}</span></div><b aria-hidden="true">→</b>
+    </a>) : <>
+      {import.meta.env.DEV && <details>
+        <summary>Add {travel ? "a trip" : "a goal"}</summary>
+        <form onSubmit={add}>
+          <label>{travel ? "Destination" : "Goal"}<input name="title" required maxLength={150}/></label>
+          {travel && <><label>Trip date<input required type="date" name="date"/></label>
+          <label>Cover photo<input type="file" name="photo" accept="image/jpeg,image/png,image/webp"/></label></>}
+          <label>Notes<textarea name="notes" rows={4}/></label>
+          <button disabled={busy}>Save locally</button>
+          <small>Publish through GitHub when ready. Saved entries and photos will be public after deployment.</small>
+        </form>
+      </details>}
+      {error && <p role="alert">{error}</p>}
+      {!items.length ? <p className="empty">{travel ? "No trips posted yet." : "No goals posted yet."}</p> :
+        !travel && <p className="eyebrow">{items.filter(i => i.done).length} of {items.length} complete</p>}
+      {items.map(i => <article key={i.id}>
+        {i.photo && <img src={i.photo} alt={i.title} loading="lazy"/>}
+        {travel && <time>{i.date}</time>}
+        <h2>{!travel && (i.done ? "✓ " : "○ ")}{i.title}</h2>
+        {i.notes && <p>{i.notes}</p>}
+        {import.meta.env.DEV && !travel && <button disabled={busy} onClick={() => save({toggle:i.id})}>
+          {i.done ? "Reopen" : "Mark complete"}</button>}
+      </article>)}
+    </>}
+  </main>;
+}
+if (import.meta.hot) import.meta.hot.accept("./entries.json", () => location.reload());
+createRoot(document.getElementById("root")!).render(<Journal/>);
