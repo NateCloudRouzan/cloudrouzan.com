@@ -1435,16 +1435,19 @@ private struct EvidenceClip: Transferable {
 
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(importedContentType: .movie) { file in
-            let url = file.file
-            guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-                  size > 0, size <= WorkoutEvidence.limit else { throw CocoaError(.fileReadTooLarge) }
-            let data = try Data(contentsOf: url)
-            guard data.count >= 12, data[4..<8].elementsEqual("ftyp".utf8) else {
-                throw CocoaError(.fileReadCorruptFile)
-            }
-            let type = data[8..<12].elementsEqual("qt  ".utf8) ? "video/quicktime" : "video/mp4"
-            return Self(evidence: WorkoutEvidence(type: type, data: data))
+            Self(evidence: try video(at: file.file))
         }
+    }
+
+    static func video(at url: URL) throws -> WorkoutEvidence {
+        guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size > 0, size <= WorkoutEvidence.limit else { throw CocoaError(.fileReadTooLarge) }
+        let data = try Data(contentsOf: url)
+        guard data.count >= 12, data[4..<8].elementsEqual("ftyp".utf8) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let type = data[8..<12].elementsEqual("qt  ".utf8) ? "video/quicktime" : "video/mp4"
+        return WorkoutEvidence(type: type, data: data)
     }
 }
 
@@ -1613,6 +1616,66 @@ private enum WorkoutEvidenceTarget {
     }
 }
 
+private enum EvidenceSelection: Hashable {
+    case photos, secondPhoto, video
+
+    var limit: Int { self == .photos ? 2 : 1 }
+    func attachment(from media: [WorkoutEvidence], replacing existing: LocalWorkoutAttachment?) throws -> LocalWorkoutAttachment {
+        guard let first = media.first, media.count <= limit,
+              media.allSatisfy({ ($0.type == "image/jpeg") == (self != .video) }) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        var entry = existing ?? LocalWorkoutAttachment(id: UUID(), evidence: first)
+        if self == .secondPhoto {
+            guard existing?.evidence.type == "image/jpeg" else { throw CocoaError(.fileReadCorruptFile) }
+            entry.secondPhoto = first.data
+        } else {
+            entry.evidence = first
+            if self == .video { entry.secondPhoto = nil }
+            else if media.count == 2 { entry.secondPhoto = media[1].data }
+        }
+        guard entry.evidence.data.count + (entry.secondPhoto?.count ?? 0) <= WorkoutEvidence.limit else {
+            throw CocoaError(.fileReadTooLarge)
+        }
+        return entry
+    }
+
+    var title: String {
+        switch self {
+        case .photos: "Choose Photos"
+        case .secondPhoto: "Choose Second Photo"
+        case .video: "Choose Video"
+        }
+    }
+}
+
+private struct EvidenceLibrary: View {
+    let selection: EvidenceSelection
+    let onChoose: ([PhotosPickerItem]) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var items: [PhotosPickerItem] = []
+
+    var body: some View {
+        PhotosPicker(selection: $items, maxSelectionCount: selection.limit, selectionBehavior: .ordered,
+                     matching: selection == .video ? .videos : .images, preferredItemEncoding: .current) {
+            Text(selection.title)
+        }
+        .photosPickerStyle(.inline)
+        .photosPickerDisabledCapabilities(.selectionActions)
+        .navigationTitle(selection.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Attach") {
+                    onChoose(items)
+                    dismiss()
+                }
+                .disabled(items.isEmpty)
+            }
+        }
+    }
+}
+
 private struct WorkoutMetricEditor: View {
     let target: WorkoutEvidenceTarget
     let currentValue: Double?
@@ -1624,11 +1687,10 @@ private struct WorkoutMetricEditor: View {
     @State private var durationInput = ""
     @State private var error: String?
     @State private var attachment: LocalWorkoutAttachment?
-    @State private var picker: PhotosPickerItem?
-    @State private var secondPicker: PhotosPickerItem?
+    @State private var library: EvidenceSelection?
+    @State private var fileSelection = EvidenceSelection.photos
     @State private var choosingFile = false
-    @State private var selectedFile: URL?
-    @State private var fileIsSecondPhoto = false
+    @State private var importTask: Task<Void, Never>?
     @State private var working = false
     @State private var confirmShare = false
     @State private var message: String?
@@ -1701,12 +1763,7 @@ private struct WorkoutMetricEditor: View {
                                 Button("Remove Second Photo", role: .destructive) { removeSecondPhoto() }
                                     .disabled(working)
                             }
-                            PhotosPicker(selection: $secondPicker, matching: .images, preferredItemEncoding: .current) {
-                                Label(attachment.secondPhoto == nil ? "Add Second Photo" : "Replace Second Photo",
-                                      systemImage: "photo.badge.plus")
-                            }
-                            .disabled(working)
-                            fileButton(second: true)
+                            evidenceButtons(.secondPhoto, title: attachment.secondPhoto == nil ? "Add Second Photo" : "Replace Second Photo")
                         }
                         if currentPublication != nil {
                             Button("Stop Sharing with " + groupLabel, role: .destructive) { Task { await updateSharing(false) } }
@@ -1723,21 +1780,19 @@ private struct WorkoutMetricEditor: View {
                     }
                     if sharedGroupNames.isEmpty {
                         Group {
-                            PhotosPicker(selection: $picker, matching: .images, preferredItemEncoding: .current) {
-                                Label(attachment == nil ? "Attach Photo" : "Replace with Photo", systemImage: "photo")
-                            }
-                            fileButton(second: false)
+                            evidenceButtons(.photos, title: attachment == nil ? "Attach Photos" : "Replace Photos")
                             if attachment?.secondPhoto == nil {
-                                PhotosPicker(selection: $picker, matching: .videos) {
-                                    Label(attachment == nil ? "Attach Video" : "Replace with Video", systemImage: "video")
-                                }
+                                evidenceButtons(.video, title: attachment == nil ? "Attach Video" : "Replace with Video")
                             }
                         }
                         .disabled(working || !attachmentReady || (target.record != nil && (amount == nil || duration == nil)))
                         Text("Up to two photos or one short video, 4 MB total.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
-                    if working { ProgressView() }
+                    if importTask != nil {
+                        ProgressView("Loading attachment…")
+                        Button("Cancel Import") { importTask?.cancel(); importTask = nil; working = false }
+                    } else if working { ProgressView() }
                     if let message { Text(message).foregroundStyle(.secondary) }
                 }
                 if currentValue != nil, target.workout != nil {
@@ -1752,7 +1807,7 @@ private struct WorkoutMetricEditor: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }.disabled(working && picker == nil && secondPicker == nil && selectedFile == nil)
+                    Button("Close") { importTask?.cancel(); dismiss() }.disabled(working && importTask == nil)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { if let amount { save(amount) } }
@@ -1778,32 +1833,39 @@ private struct WorkoutMetricEditor: View {
                     attachmentReady = true
                 } catch { self.error = "Saved evidence could not be opened." }
             }
-            .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.image]) { result in
-                do { selectedFile = try result.get() }
-                catch { self.error = "Couldn’t open that photo. Try another image from Files." }
-            }
-            .task(id: selectedFile) {
-                guard let url = selectedFile else { return }
-                working = true
-                defer { working = false; selectedFile = nil }
-                do {
-                    let photo = try await Task.detached(priority: .userInitiated) {
-                        let access = url.startAccessingSecurityScopedResource()
-                        defer { if access { url.stopAccessingSecurityScopedResource() } }
-                        let data = try Data(contentsOf: url, options: .mappedIfSafe)
-                        return try WorkoutEvidence.photo(from: data)
-                    }.value
-                    try Task.checkCancellation()
-                    try saveEvidence(photo, second: fileIsSecondPhoto)
-                } catch {
-                    if !Task.isCancelled { self.error = "Couldn’t open that photo. Try another image from Files." }
+            .navigationDestination(item: $library) { selection in
+                EvidenceLibrary(selection: selection) { items in
+                    importEvidence(selection) {
+                        var media: [WorkoutEvidence] = []
+                        for item in items {
+                            try Task.checkCancellation()
+                            media.append(try await WorkoutEvidence.pick(item))
+                        }
+                        return media
+                    }
                 }
             }
-            .task(id: picker) {
-                if let picker { await attach(picker, second: false) }
-            }
-            .task(id: secondPicker) {
-                if let secondPicker { await attach(secondPicker, second: true) }
+            .fileImporter(isPresented: $choosingFile, allowedContentTypes: [fileSelection == .video ? .movie : .image],
+                          allowsMultipleSelection: fileSelection == .photos) { result in
+                guard case .success(let urls) = result else {
+                    self.error = "Couldn’t open the selected files. Please try again."
+                    return
+                }
+                let selection = fileSelection
+                guard urls.count <= selection.limit else {
+                    self.error = "Select up to two photos."
+                    return
+                }
+                importEvidence(selection) {
+                    try await Task.detached(priority: .userInitiated) {
+                        try urls.map { url in
+                            let access = url.startAccessingSecurityScopedResource()
+                            defer { if access { url.stopAccessingSecurityScopedResource() } }
+                            if selection == .video { return try EvidenceClip.video(at: url) }
+                            return try WorkoutEvidence.photo(from: Data(contentsOf: url, options: .mappedIfSafe))
+                        }
+                    }.value
+                }
             }
             .confirmationDialog("Share this result and attachment with " + groupLabel + "?", isPresented: $confirmShare, titleVisibility: .visible) {
                 Button("Share with " + groupLabel) { Task { await updateSharing(true) } }
@@ -1846,48 +1908,50 @@ private struct WorkoutMetricEditor: View {
         .accessibilityLabel("View " + label.lowercased())
     }
 
-    private func fileButton(second: Bool) -> some View {
+    @ViewBuilder
+    private func evidenceButtons(_ selection: EvidenceSelection, title: String) -> some View {
         Button {
-            fileIsSecondPhoto = second
+            library = selection
+        } label: {
+            Label(title, systemImage: selection == .video ? "video" : "photo")
+        }
+        .disabled(working)
+        Button {
+            fileSelection = selection
             choosingFile = true
         } label: {
-            Label(second ? "Second Photo from Files" : "Photo from Files", systemImage: "folder")
+            Label(selection == .video ? "Video from Files" : selection == .secondPhoto ? "Second Photo from Files" : "Photos from Files",
+                  systemImage: "folder")
         }
         .disabled(working)
     }
 
-    private func attach(_ item: PhotosPickerItem, second: Bool) async {
+    private func importEvidence(_ selection: EvidenceSelection, load: @escaping () async throws -> [WorkoutEvidence]) {
+        guard !working else { return }
         working = true
-        defer {
-            working = false
-            if second { secondPicker = nil } else { picker = nil }
-        }
-        do {
-            let media = try await WorkoutEvidence.pick(item)
-            try Task.checkCancellation()
-            try saveEvidence(media, second: second)
-        } catch {
-            if !Task.isCancelled { self.error = "Couldn’t load this attachment. Try Photo from Files or a video under 4 MB." }
+        error = nil
+        importTask = Task {
+            do {
+                let media = try await load()
+                try Task.checkCancellation()
+                try saveEvidence(media, selection: selection)
+            } catch {
+                if !Task.isCancelled {
+                    self.error = (error as? CocoaError)?.code == .fileReadTooLarge
+                        ? "Attachments must fit within 4 MB total."
+                        : "Couldn’t load the attachment. Try choosing it from Files."
+                }
+            }
+            if !Task.isCancelled { working = false; importTask = nil }
         }
     }
 
-    private func saveEvidence(_ media: WorkoutEvidence, second: Bool) throws {
-        if second {
-            guard var entry = attachment, entry.evidence.type == "image/jpeg", media.type == "image/jpeg" else { return }
-            guard entry.evidence.data.count + media.data.count <= WorkoutEvidence.limit else {
-                error = "Both photos must fit within 4 MB total."
-                return
-            }
-            entry.secondPhoto = media.data
+    private func saveEvidence(_ media: [WorkoutEvidence], selection: EvidenceSelection) throws {
+        let entry = try selection.attachment(from: media, replacing: attachment)
+        if selection == .secondPhoto {
             try saveSecondPhotoChange(entry)
             return
         }
-        let otherPhoto = attachment?.secondPhoto
-        guard media.data.count + (otherPhoto?.count ?? 0) <= WorkoutEvidence.limit else {
-            error = "Both photos must fit within 4 MB total."
-            return
-        }
-        let entry = LocalWorkoutAttachment(id: attachment?.id ?? UUID(), evidence: media, secondPhoto: otherPhoto)
         if target.record != nil, let amount, let duration { try onSave(amount, date, duration) }
         try RecordStorage.save(entry, to: target.filename)
         attachment = entry
