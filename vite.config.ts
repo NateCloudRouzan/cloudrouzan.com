@@ -1,4 +1,5 @@
 import { defineConfig } from "vite";
+import { personalEditor } from "./scripts/personal-editor";
 import react from "@vitejs/plugin-react";
 import { readFile } from "node:fs/promises";
 
@@ -8,6 +9,7 @@ const workoutData = new URL("./src/outwork-nate/workouts.json", import.meta.url)
 export default defineConfig({
   plugins: [
     react(),
+    personalEditor(),
     {
       name: "outwork-calorie-feed",
       async generateBundle() {
@@ -53,6 +55,10 @@ export default defineConfig({
         },
       },
       input: {
+        personal: "Personal/index.html",
+        bucket: "Personal/BucketList/index.html",
+        resolutions: "Personal/2027/index.html",
+        travel: "Personal/Travel/index.html",
         main: "index.html",
         barbuddy: "BarBuddy/index.html",
         wineAdvent: "WineAdvent/index.html",

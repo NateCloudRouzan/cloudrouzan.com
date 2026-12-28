@@ -1,0 +1,22 @@
+.journal { max-width: 850px; padding-bottom: 80px; overflow-wrap: anywhere; }
+.journal nav, .chapter { display: flex; justify-content: space-between; align-items: center; gap: 20px; }
+.journal header { padding: clamp(40px, 7vw, 80px) 0 30px; }
+.journal h1 { font-size: clamp(42px, 8vw, 78px); }
+.journal h2 { margin: 6px 0; letter-spacing: -.035em; }
+.chapter, .journal article, .journal .empty { border-top: 1px solid #35404c; padding: 28px 0; }
+.chapter svg { width: 32px; flex: none; fill: none; stroke: #9fd9c7; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+.chapter:nth-of-type(2) svg { stroke: #f3c992; }
+.chapter:nth-of-type(3) svg { stroke: #a9cfee; }
+.chapter b { margin-left: auto; font-size: 24px; }
+.chapter:hover { text-decoration: none; color: #a9cfee; }
+.chapter span, .journal article p, .journal small, .journal time, .journal .empty { color: #abbccc; line-height: 1.65; white-space: pre-wrap; }
+.journal article img { display: block; max-width: 100%; max-height: 70vh; border-radius: 14px; margin-bottom: 24px; }
+.journal form, .journal label { display: grid; gap: 12px; min-width: 0; }
+.journal form { margin: 20px 0; }
+.journal :is(input, textarea, button) { min-width: 0; font: inherit; color: inherit; background: #19232e; border: 1px solid #546679; border-radius: 8px; padding: 10px; }
+.journal :is(summary, button) { cursor: pointer; color: #9fd9c7; }
+@media(max-width: 520px) {
+  .chapter { gap: 12px; }
+  .chapter h2 { font-size: 20px; }
+  .chapter span { font-size: 14px; }
+}
