@@ -17,3 +17,12 @@ In Travel, expand **Add a trip** and click the map to place a pin.
 Click again to move it before saving. Use an approximate location if
 you want to avoid publishing an exact address. World and US reset the
 map view. A pin links to every trip saved at those coordinates.
+
+## Resolution progress
+
+On the live 2027 page, **Add progress** saves dated comments and resized
+photos in IndexedDB for that browser profile and site. These updates do
+not change public completion status or sync between devices. Anyone with
+access to that browser profile can view them. **Download progress** saves
+a readable HTML copy for one goal, including images. Clearing site data
+deletes the browser copy. Keep original files separately.
