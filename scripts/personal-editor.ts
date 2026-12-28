@@ -25,7 +25,7 @@ export function personalEditor(): Plugin {
             body += chunk;
             if (body.length > 3000000) return res.writeHead(413).end();
           }
-          const { section, title, date, notes, photo, toggle } = JSON.parse(body);
+          const { section, title, date, notes, photo, point, toggle } = JSON.parse(body);
           const entries = JSON.parse(await readFile(file, "utf8"));
           if (toggle) {
             const item = entries.find((entry: { id: string }) => entry.id === toggle);
@@ -36,7 +36,9 @@ export function personalEditor(): Plugin {
                 typeof title !== "string" || !title.trim() || typeof notes !== "string" ||
                 typeof date !== "string" || typeof photo !== "string" ||
                 (photo && !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(photo))) throw Error();
-            entries.unshift({ id: crypto.randomUUID(), section, title, date, notes, photo, done: false });
+            if (section === "Travel" && (!Array.isArray(point) || point.length !== 2 ||
+                !point.every(Number.isFinite) || Math.abs(point[0]) > 85 || Math.abs(point[1]) > 180)) throw Error();
+            entries.unshift({ id: crypto.randomUUID(), section, title, date, notes, photo, point, done: false });
           }
           const temp = new URL("entries.tmp", file);
           await writeFile(temp, JSON.stringify(entries, null, 2) + "\n");

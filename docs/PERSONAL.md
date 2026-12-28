@@ -12,3 +12,8 @@ object in that file. Only include information and images suitable for public
 Git history and previews. Review the changes, run the build and type check,
 then follow [the deployment workflow](DEPLOYMENT.md) to publish.
 The deployed site has no editing endpoint.
+
+In Travel, expand **Add a trip** and click the map to place a pin.
+Click again to move it before saving. Use an approximate location if
+you want to avoid publishing an exact address. World and US reset the
+map view. A pin links to every trip saved at those coordinates.

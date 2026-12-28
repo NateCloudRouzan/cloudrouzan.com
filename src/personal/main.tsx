@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import { createRoot } from "react-dom/client";
-import { useState, type FormEvent } from "react";
+import { lazy, Suspense, useState, type FormEvent } from "react";
 import "../styles.css";
 import "./personal.css";
 import data from "./entries.json";
@@ -12,7 +12,8 @@ const sections = [
 ];
 const current = sections.find(s => s.key === location.pathname.split("/")[2]);
 const travel = current?.key === "Travel";
-type Entry = { id: string; section: string; title: string; notes: string; date: string; photo: string; done: boolean };
+const TravelMap = lazy(() => import("./TravelMap"));
+export type Entry = { point?: [number, number]; id: string; section: string; title: string; notes: string; date: string; photo: string; done: boolean };
 const entries: Entry[] = data;
 const items = entries.filter(e => e.section === current?.key);
 if (travel) items.sort((a,b) => b.date.localeCompare(a.date));
@@ -30,6 +31,8 @@ async function cover(file: File) {
 }
 
 function Journal() {
+  const [point, setPoint] = useState<[number, number]>();
+  const [picking, setPicking] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   async function save(change: object) {
@@ -52,7 +55,7 @@ function Journal() {
     try {
       const photo = travel ? await cover(form.get("photo") as File) : "";
       await save({ section: current?.key, title: String(form.get("title")).trim(),
-        notes: form.get("notes"), date: form.get("date") || "", photo });
+        notes: form.get("notes"), date: form.get("date") || "", photo, point });
     } catch {
       setError("Couldn’t read that photo. Try a JPEG or PNG.");
       setBusy(false);
@@ -74,21 +77,25 @@ function Journal() {
       })[s.key]}/></svg>
       <div><h2>{s.title}</h2><span>{s.intro}</span></div><b aria-hidden="true">→</b>
     </a>) : <>
-      {import.meta.env.DEV && <details>
+      {travel && <Suspense fallback={<p>Loading map…</p>}>
+        <TravelMap trips={items} point={point} picking={picking} onPick={setPoint}/>
+      </Suspense>}
+      {import.meta.env.DEV && <details onToggle={e => setPicking(travel && e.currentTarget.open)}>
         <summary>Add {travel ? "a trip" : "a goal"}</summary>
         <form onSubmit={add}>
+          {travel && <span role="status">{point ? "Pin placed at " + point.join(", ") : "Select a location on the map above to save your trip."}</span>}
           <label>{travel ? "Destination" : "Goal"}<input name="title" required maxLength={150}/></label>
           {travel && <><label>Trip date<input required type="date" name="date"/></label>
           <label>Cover photo<input type="file" name="photo" accept="image/jpeg,image/png,image/webp"/></label></>}
           <label>Notes<textarea name="notes" rows={4}/></label>
-          <button disabled={busy}>Save locally</button>
+          <button disabled={busy || (travel && !point)}>Save locally</button>
           <small>Publish through GitHub when ready. Saved entries and photos will be public after deployment.</small>
         </form>
       </details>}
       {error && <p role="alert">{error}</p>}
       {!items.length ? <p className="empty">{travel ? "No trips posted yet." : "No goals posted yet."}</p> :
         !travel && <p className="eyebrow">{items.filter(i => i.done).length} of {items.length} complete</p>}
-      {items.map(i => <article key={i.id}>
+      {items.map(i => <article key={i.id} id={"trip-" + i.id}>
         {i.photo && <img src={i.photo} alt={i.title} loading="lazy"/>}
         {travel && <time>{i.date}</time>}
         <h2>{!travel && (i.done ? "✓ " : "○ ")}{i.title}</h2>
