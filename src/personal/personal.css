@@ -20,3 +20,9 @@
   .chapter h2 { font-size: 20px; }
   .chapter span { font-size: 14px; }
 }
+.journal select { font: inherit; color: inherit; background: #19232e; padding: 10px; border-radius: 8px; }
+.goal-group { padding: 24px 0; border-top: 1px solid #35404c; }
+.goal-group .section-head span { color: #abbccc; }
+.goal-group .section-head h2 { font-size: clamp(20px, 4vw, 26px); }
+.journal .goal-group article { border: 0; padding: 16px 0 0 18px; }
+.goal-group h3 { margin: 0; font-weight: 500; }

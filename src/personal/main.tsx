@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { lazy, Suspense, useState, type FormEvent } from "react";
 import "../styles.css";
 import "./personal.css";
+import { categories } from "./categories";
 import data from "./entries.json";
 
 const sections = [
@@ -11,9 +12,10 @@ const sections = [
   { key: "Travel", title: "Travel", intro: "Photos and notes from my trips." },
 ];
 const current = sections.find(s => s.key === location.pathname.split("/")[2]);
+const bucket = current?.key === "BucketList";
 const travel = current?.key === "Travel";
 const TravelMap = lazy(() => import("./TravelMap"));
-export type Entry = { point?: [number, number]; id: string; section: string; title: string; notes: string; date: string; photo: string; done: boolean };
+export type Entry = { category?: string; point?: [number, number]; id: string; section: string; title: string; notes: string; date: string; photo: string; done: boolean };
 const entries: Entry[] = data;
 const items = entries.filter(e => e.section === current?.key);
 if (travel) items.sort((a,b) => b.date.localeCompare(a.date));
@@ -54,12 +56,23 @@ function Journal() {
     setBusy(true);
     try {
       const photo = travel ? await cover(form.get("photo") as File) : "";
-      await save({ section: current?.key, title: String(form.get("title")).trim(),
+      await save({ section: current?.key, category: form.get("category") ?? undefined, title: String(form.get("title")).trim(),
         notes: form.get("notes"), date: form.get("date") || "", photo, point });
     } catch {
       setError("Couldn’t read that photo. Try a JPEG or PNG.");
       setBusy(false);
     }
+  }
+  function entry(i: Entry) {
+    const Heading = bucket ? "h3" : "h2";
+    return <article key={i.id} id={"trip-" + i.id}>
+        {i.photo && <img src={i.photo} alt={i.title} loading="lazy"/>}
+        {travel && <time>{i.date}</time>}
+        <Heading>{!travel && (i.done ? "✓ " : "○ ")}{i.title}</Heading>
+        {i.notes && <p>{i.notes}</p>}
+        {import.meta.env.DEV && !travel && <button disabled={busy} onClick={() => save({toggle:i.id})}>
+          {i.done ? "Reopen" : "Mark complete"}</button>}
+      </article>;
   }
   return <main className="page journal">
     <nav className="topline"><a href="/">cloudrouzan.com</a>
@@ -84,6 +97,12 @@ function Journal() {
         <summary>Add {travel ? "a trip" : "a goal"}</summary>
         <form onSubmit={add}>
           {travel && <span role="status">{point ? "Pin placed at " + point.join(", ") : "Select a location on the map above to save your trip."}</span>}
+          {bucket && <label>Category
+            <select name="category" required defaultValue="">
+              <option value="" disabled>Choose a category</option>
+              {categories.map(name => <option key={name}>{name}</option>)}
+            </select>
+          </label>}
           <label>{travel ? "Destination" : "Goal"}<input name="title" required maxLength={150}/></label>
           {travel && <><label>Trip date<input required type="date" name="date"/></label>
           <label>Cover photo<input type="file" name="photo" accept="image/jpeg,image/png,image/webp"/></label></>}
@@ -93,16 +112,19 @@ function Journal() {
         </form>
       </details>}
       {error && <p role="alert">{error}</p>}
-      {!items.length ? <p className="empty">{travel ? "No trips posted yet." : "No goals posted yet."}</p> :
+      {!items.length ? bucket ? null : <p className="empty">{travel ? "No trips posted yet." : "No goals posted yet."}</p> :
         !travel && <p className="eyebrow">{items.filter(i => i.done).length} of {items.length} complete</p>}
-      {items.map(i => <article key={i.id} id={"trip-" + i.id}>
-        {i.photo && <img src={i.photo} alt={i.title} loading="lazy"/>}
-        {travel && <time>{i.date}</time>}
-        <h2>{!travel && (i.done ? "✓ " : "○ ")}{i.title}</h2>
-        {i.notes && <p>{i.notes}</p>}
-        {import.meta.env.DEV && !travel && <button disabled={busy} onClick={() => save({toggle:i.id})}>
-          {i.done ? "Reopen" : "Mark complete"}</button>}
-      </article>)}
+      {bucket ? categories.map(name => {
+        const goals = items.filter(i => i.category === name);
+        return <section className="goal-group" key={name}>
+          <div className="section-head">
+            <h2>{name}</h2>
+            <span>{goals.length ? goals.filter(i => i.done).length + " of " + goals.length + " complete" : "No goals yet"}</span>
+          </div>
+          {goals.map(entry)}
+        </section>;
+      }) : items.map(entry)}
+      {bucket && items.filter(i => !categories.includes(i.category ?? "")).map(entry)}
     </>}
   </main>;
 }
