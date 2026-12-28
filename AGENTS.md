@@ -49,8 +49,16 @@ Do not add a backend, framework, or dependency without a concrete need.
   by upgrading the existing installation.
 - Verify the installed build. If the phone is unreachable, report the blocker and the
   build available for installation. Honor narrower instructions for the current task.
-- App Store Connect uploads and TestFlight distribution require explicit authorization
-  for that destination.
+- Nate authorizes routine Outwrk iOS releases to TestFlight for Outwrk Friends by default.
+  After validation and merge, push one unique `outwrk-testflight-` tag on the verified
+  merge commit to trigger the existing Xcode Cloud workflow. Check for an existing run
+  first. Verify the commit, build number, external testing status and group availability.
+  Honor any narrower release instructions. This authorization covers the Outwrk tester
+  app and existing group only.
+- With each release, report Xcode Cloud usage for the current billing period, including
+  compute hours used and remaining when available. If the dashboard requires sign-in,
+  report the build duration and total elapsed Outwrk run time from App Store Connect
+  as an estimate. Distinguish elapsed time from billed compute hours.
 
 ## Commands and validation
 There is currently no committed lockfile or pinned Node/Wrangler version.
