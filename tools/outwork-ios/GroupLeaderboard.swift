@@ -959,7 +959,197 @@ func sendGroupRequest(_ path: String, token: String?, method: String = "GET", qu
     return data
 }
 
+private struct BadgeIcon: View {
+    let index: Int
+    let earned: Bool
+
+    // The approved artwork is a 4 × 3 sheet. Crop each coin once and reuse it.
+    private static let coins: [UIImage] = {
+        guard let sheet = UIImage(named: "OutwrkBadges")?.cgImage else { return [] }
+        let centersX = [194, 546, 896, 1247]
+        let centersY = [193, 540, 886]
+        return (0..<12).compactMap { index in
+            let rect = CGRect(x: centersX[index % 4] - 170, y: centersY[index / 4] - 170, width: 340, height: 340)
+            return sheet.cropping(to: rect).map { UIImage(cgImage: $0) }
+        }
+    }()
+
+    var body: some View {
+        if Self.coins.indices.contains(index) {
+            Image(uiImage: Self.coins[index]).resizable().scaledToFit()
+                .frame(width: 64, height: 64).clipShape(Circle())
+                .saturation(earned ? 1 : 0).opacity(earned ? 1 : 0.4)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+private struct OutwrkBadges: View {
+    let token: String?
+    let primary: String?
+    let refreshDate: Date?
+    let visible: Bool
+    private struct RefreshKey: Equatable {
+        let visible: Bool
+        let sync: Date?
+    }
+
+    @State private var everyone = false
+    @State private var group: Response?
+    @State private var global: Response?
+    @State private var failed = false
+    @State private var loading = false
+    @State private var expanded = false
+    @AppStorage("outwrk.personalGoalBadge") private var personalGoal = ""
+    @AppStorage("outwrk.sisyphusBadge") private var summit = ""
+
+    private struct Response: Decodable {
+        let medals: [Medal]
+        let awards: [Award]
+    }
+
+    private struct Medal: Decodable, Identifiable {
+        let metric: String
+        let rank: Int
+        let value: Double
+        let achieved: String
+        var id: String { metric }
+        var board: BoardMetric? {
+            (BoardMetric.records + WeightLossPeriod.allCases.map(BoardMetric.weightLoss)).first { $0.key == metric }
+        }
+    }
+
+    private struct Award: Decodable {
+        let game: String
+        let date: String
+    }
+
+    private let games: [ChallengeGame] = [.sisyphus, .weakLink, .roundRobin, .armyNavy, .groupWeight, .calories, .cardio, .steps]
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
+
+    var body: some View {
+        if token != nil {
+            Section("Record holders") {
+                Picker("Leaderboard", selection: $everyone) {
+                    Text("Group").tag(false)
+                    Text("Everyone").tag(true)
+                }.pickerStyle(.segmented)
+                if let scores = everyone ? global : group {
+                    LazyVGrid(columns: columns) {
+                        ForEach(1...3, id: \.self) { rank in
+                            let matches = scores.medals.filter { $0.rank == rank }
+                            let title = ["Gold", "Silver", "Bronze"][rank - 1]
+                            NavigationLink {
+                                List {
+                                    ForEach(matches) { medal in
+                                        if let board = medal.board {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text(board.title).font(.headline)
+                                                Text(board.display(medal.value) + " · " + board.dateLabel(medal.achieved))
+                                                    .font(.subheadline).foregroundStyle(.secondary)
+                                            }
+                                        }
+                                    }
+                                    if matches.isEmpty { Text("No \(title.lowercased()) records yet.") }
+                                }.navigationTitle(title + (everyone ? " · Everyone" : " · Group"))
+                            } label: {
+                                VStack(spacing: 6) {
+                                    BadgeIcon(index: rank - 1, earned: !matches.isEmpty)
+                                    Text("\(title) ×\(matches.count)").font(.caption.weight(.semibold))
+                                }.frame(maxWidth: .infinity)
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                } else if loading {
+                    ProgressView("Checking standings")
+                }
+                if failed {
+                    Button("Retry badges") { Task { await refresh() } }
+                }
+                Text("Your best result per all-time metric counts. Medals update as rankings change.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            .task(id: RefreshKey(visible: visible, sync: refreshDate)) {
+                if visible { await refresh() }
+            }
+        }
+        Section("Challenges") {
+            let earned = games.filter { awardDate($0) != nil }
+            let shown = expanded ? games : Array(earned.prefix(personalGoal.isEmpty ? 3 : 2))
+            if shown.isEmpty && personalGoal.isEmpty {
+                Text("Win a challenge or reach a goal to earn a badge.").foregroundStyle(.secondary)
+            }
+            LazyVGrid(columns: columns, spacing: 14) {
+                ForEach(shown) { game in
+                    let date = awardDate(game)
+                    badge(index: 4 + (games.firstIndex(of: game) ?? 0), title: game.title,
+                          date: date, detail: requirement(game))
+                }
+                if expanded || !personalGoal.isEmpty {
+                    badge(index: 3, title: "Personal Goal", date: personalGoal.isEmpty ? nil : personalGoal,
+                          detail: "Reach a personal goal. Average step goals count when the period ends.")
+                }
+            }
+            Button(expanded ? "Show less" : "See all 9") { expanded.toggle() }
+        }
+    }
+
+    private func badge(index: Int, title: String, date: String?, detail: String) -> some View {
+        NavigationLink {
+            List {
+                VStack(spacing: 15) {
+                    BadgeIcon(index: index, earned: date != nil)
+                    Text(date.map { "Earned " + $0 } ?? "Locked").font(.headline)
+                    Text(detail).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity).padding()
+            }.navigationTitle(title)
+        } label: {
+            VStack(spacing: 6) {
+                BadgeIcon(index: index, earned: date != nil)
+                Text(title).font(.caption.weight(.semibold)).multilineTextAlignment(.center)
+            }.frame(maxWidth: .infinity)
+        }.buttonStyle(.plain)
+    }
+
+    private func awardDate(_ game: ChallengeGame) -> String? {
+        if game == .sisyphus && !summit.isEmpty { return summit }
+        return group?.awards.first { $0.game == game.rawValue }?.date
+    }
+
+    private func requirement(_ game: ChallengeGame) -> String {
+        switch game {
+        case .sisyphus: "Reach the summit as the climber."
+        case .weakLink: "Win a day with your partner."
+        case .roundRobin: "Win a weekly matchup."
+        case .armyNavy: "Finish on the winning team."
+        case .groupWeight: "Contribute to a group that reaches its goal."
+        case .calories: "Finish first in workout calories."
+        case .cardio: "Finish first in Cardio Points, solo or with your team."
+        case .steps: "Finish first in Daily Steps points."
+        }
+    }
+
+    func refresh() async {
+        guard let token else { return }
+        loading = true
+        defer { if !Task.isCancelled { loading = false } }
+        failed = false
+        do {
+            let data = try await sendGroupRequest("badges", token: token)
+            guard !Task.isCancelled else { return }
+            group = try JSONDecoder().decode(Response.self, from: data)
+            let all = try await sendGroupRequest("badges", token: primary ?? token,
+                                                 query: [URLQueryItem(name: "scope", value: "all-users")])
+            guard !Task.isCancelled else { return }
+            global = try JSONDecoder().decode(Response.self, from: all)
+        } catch {
+            if !Task.isCancelled { failed = true }
+        }
+    }
+}
+
 struct OutwrkMeView<Records: View>: View {
+    let visible: Bool
     let token: String?
     let records: () -> Records
     let openGroupRecords: () -> Void
@@ -1033,6 +1223,7 @@ struct OutwrkMeView<Records: View>: View {
                         Button("Retry") { Task { await refresh() } }
                     }
                 }
+                OutwrkBadges(token: token, primary: try? BoardCredential.primaryToken(), refreshDate: lastSync, visible: visible)
                 Section {
                     Button {
                         Task { await sync() }
@@ -1690,7 +1881,7 @@ enum BoardCredential {
     private static let preferenceKeys = [
         BoardRecordSharing.dieselKey, BoardRecordSharing.appWideKey, BoardRecordSharing.groupKey,
         OutwrkActivity.cursorKey, "lastGroupPublication", "sisyphusEnrolledDate", "sisyphusLastLoss",
-        "sisyphusRestartHistory", "sisyphusPortrait",
+        "sisyphusRestartHistory", "sisyphusPortrait", "outwrk.sisyphusBadge",
     ]
     private static let preferenceOwner = "groups.preferenceOwner"
 

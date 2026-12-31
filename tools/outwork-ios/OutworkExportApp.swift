@@ -53,7 +53,7 @@ struct OutworkExportApp: App {
                           syncedAt: healthSync.lastSync, publishedAt: lastGroupPublicationDate,
                           healthStatus: healthSync.message, syncing: syncingAllData, token: groupToken,
                           memberships: memberships, selectGroup: selectGroup, manageGroups: { managingGroups = true },
-                          onSync: { await syncAll(automaticallyShare: false) }, openGroup: openWeeklyStandings,
+                          onSync: { await syncAll(automaticallyShare: false) }, shareRecords: shareFromToday, openGroup: openWeeklyStandings,
                           readGoal: { try await exporter.personalGoalProgress($0) },
                           openGoals: { selectedTab = .challenges; showingPersonalGoals = true }) {
                     CalorieChallenge(exporter: exporter, model: comparison, healthSync: healthSync,
@@ -164,7 +164,7 @@ struct OutworkExportApp: App {
                 .id(groupToken)
                 .tabItem { Label("Challenges", systemImage: "flag.checkered") }
                 .tag(Tab.challenges)
-                OutwrkMeView(token: groupToken, records: { personalRecords() },
+                OutwrkMeView(visible: selectedTab == .me, token: groupToken, records: { personalRecords() },
                    openGroupRecords: openGroupRecords, manageGroups: { managingGroups = true },
                    activeGroupName: activeGroupName, primaryMembership: isPrimaryMembership, unreadActivity: unreadActivity,
                    activityRead: { latest in
@@ -449,6 +449,32 @@ struct OutworkExportApp: App {
         return component == .day ? start : start + " – " + lastDay.formatted(format)
     }
 
+    private func shareFromToday(_ global: Bool) async -> String? {
+        guard !syncingAllData, let token = groupToken, !global || isPrimaryMembership else {
+            return "Check your group and try again."
+        }
+        if healthSync.lastSync == nil { await syncAll(automaticallyShare: false) }
+        guard healthSync.lastSync != nil else { return "Connect Apple Health before sharing your records." }
+        guard token == groupToken, token == (try? BoardCredential.load()) else { return "Your group changed. Try again." }
+        do {
+            let count = try await publishRecords(token: token, global: global, manual: true)
+            guard count > 0 else { return "Use Sync Apple Health to load eligible records." }
+            return nil
+        } catch { return error.localizedDescription }
+    }
+
+    private func publishRecords(token: String, global: Bool, manual: Bool) async throws -> Int {
+        let key = global ? BoardRecordSharing.appWideKey : BoardRecordSharing.groupKey
+        let count = try await BoardRecordSharing.publish(token: token, global: global, saved: healthSync.cached,
+            weight: healthSync.weightEnabled ? healthSync.cached.weightLoss ?? [:] : [:],
+            periodCalories: { start, end in
+                if let score = healthSync.recentScore(from: start) { return score }
+                return try await exporter.challengeCalories(from: start, until: end)
+            }, includeAppWidePeriods: manual, isEnabled: { manual || UserDefaults.standard.bool(forKey: key) })
+        if count > 0, !global { lastGroupPublication = Date().timeIntervalSince1970 }
+        return count
+    }
+
     private func syncAll(automaticallyShare: Bool = true, includeExport: Bool = false) async {
         guard !syncingAllData else { return }
         let syncMembership = groupToken
@@ -476,13 +502,7 @@ struct OutworkExportApp: App {
             guard UserDefaults.standard.bool(forKey: key), token == (try? BoardCredential.load()),
                   !global || token == (try? BoardCredential.primaryToken()) else { continue }
             do {
-                let count = try await BoardRecordSharing.publish(token: token, global: global, saved: healthSync.cached,
-                    weight: healthSync.weightEnabled ? healthSync.cached.weightLoss ?? [:] : [:],
-                    periodCalories: { start, end in
-                        if let score = healthSync.recentScore(from: start) { return score }
-                        return try await exporter.challengeCalories(from: start, until: end)
-                    }, isEnabled: { UserDefaults.standard.bool(forKey: key) })
-                if count > 0, !global { lastGroupPublication = Date().timeIntervalSince1970 }
+                let count = try await publishRecords(token: token, global: global, manual: false)
                 status.append(count == 0 ? "\(label) has no eligible results to share." : "Shared \(count) results to \(label).")
             } catch {
                 status.append("\(label) could not finish sharing. \(error.localizedDescription)")
@@ -512,7 +532,7 @@ struct OutworkExportApp: App {
                     .foregroundStyle(.secondary)
                 SisyphusChallenge(exporter: exporter, dates: challengeDates?.dates["sisyphus"],
                                   signup: challengeDates?.lifecycle?["sisyphus"],
-                                  useLegacyEnrollment: isPrimaryMembership,
+                                  membershipToken: groupToken, useLegacyEnrollment: isPrimaryMembership,
                                   refreshSchedule: refreshChallengeDates)
                     .id(groupToken)
                 Text(exporter.status)
@@ -3045,6 +3065,7 @@ private struct SisyphusChallenge: View {
     @ObservedObject var exporter: WorkoutExporter
     let dates: ChallengeAPI.DateRange?
     let signup: ChallengeAPI.Lifecycle?
+    let membershipToken: String?
     let useLegacyEnrollment: Bool
     let refreshSchedule: () async -> Void
     @State private var joinedLocally: Bool?
@@ -3226,6 +3247,11 @@ private struct SisyphusChallenge: View {
             }
         } message: {
             Text("Future scores stop syncing. Previously shared results stay with the group, and you can rejoin during the event.")
+        }
+        .onChange(of: joined && isClimber && progress >= 1, initial: true) { _, reached in
+            if reached, let token = try? BoardCredential.load(), token == membershipToken {
+                UserDefaults.standard.set(dateKey(Date()), forKey: "outwrk.sisyphusBadge")
+            }
         }
         .task(id: portraitSelection) {
             guard let selection = portraitSelection else { return }
