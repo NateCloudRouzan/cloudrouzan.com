@@ -1084,9 +1084,11 @@ test("podium badges rank one best result per athlete and metric, independently b
   const second = await join("Second");
   const other = await join("Other", otherCode);
   const badges = async (token, scope = "") => (await endpoint("badges" + scope, { token })).body.medals;
-  await share(first, "Mile", 300, "2024-06-01");
-  await share(first, "Mile", 310, "2024-06-02");
-  await share(first, "Mile", 320, "2024-06-03");
+  assert.equal((await endpoint("scores", { token: first, method: "PUT", data: {
+    history: true, scores: [300, 310, 320].map((value, i) => ({
+      metric: "Mile", value, achieved: "2024-06-0" + (i + 1), source: "health",
+    })),
+  } })).status, 200);
   await share(first, "steps-day", 22000);
   await share(second, "Mile", 350);
   await share(other, "Mile", 260);
@@ -1096,6 +1098,8 @@ test("podium badges rank one best result per athlete and metric, independently b
     { metric: "steps-day", rank: 1, value: 22000, achieved: "2024-06-01" },
   ]);
   assert.equal((await badges(second))[0].rank, 2);
+  const mile = (await endpoint("board?metric=Mile", { token: first })).body.rows;
+  assert.deepEqual(mile.map(row => [row.rank, row.medalRank]), [[1, 1], [2, null], [3, null], [4, 2]]);
   assert.deepEqual(await badges(first, "?scope=all-users"), []);
   for (const [token, value] of [[first, 400], [other, 300], [second, 350]]) {
     assert.equal((await endpoint("scores", { token, method: "PUT", data: {
@@ -1139,4 +1143,20 @@ test("challenge badges use completed results, team membership and group boundari
   assert.deepEqual(await awards(tokens[1]), ["army-navy", "cardio-points", "group-weight", "weak-link"]);
   assert.deepEqual(await awards(tokens[3]), []);
   assert.deepEqual(await awards(outsider), []);
+});
+
+test("hourly calorie medals match the Everyone profile even when one athlete holds the top three rows", async () => {
+  const { endpoint, join, otherCode } = fixture();
+  const first = await join("Runner");
+  const second = await join("Other", otherCode);
+  const publish = (token, values) => endpoint("scores", { token, method: "PUT", data: {
+    scope: "all-users", history: true,
+    scores: values.map((value, i) => ({ metric: "Most in an hour", value, achieved: "2024-06-0" + (i + 1), source: "health" })),
+  } });
+  assert.equal((await publish(first, [1064, 1027, 1026, 1017])).status, 200);
+  assert.equal((await publish(second, [1000])).status, 200);
+  const rows = (await endpoint("board?metric=Most%20in%20an%20hour&scope=all-users", { token: first })).body.rows;
+  assert.deepEqual(rows.map(row => row.medalRank), [1, null, null, null, 2]);
+  const medals = (await endpoint("badges?scope=all-users", { token: first })).body.medals;
+  assert.deepEqual(medals.map(row => [row.value, row.rank]), [[1064, 1]]);
 });

@@ -1355,12 +1355,19 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
           PARTITION BY id, achieved ORDER BY value ${direction}, (evidence IS NOT NULL) DESC, updated DESC
         ) AS day_rank, * FROM results
       ), standings AS (
-        SELECT row_number() OVER (ORDER BY value ${direction}, achieved, id) AS rank, *
+        SELECT row_number() OVER (ORDER BY value ${direction}, achieved, id) AS rank,
+          row_number() OVER (PARTITION BY id ORDER BY value ${direction}, achieved) AS athlete_entry, *
         FROM candidates WHERE day_rank = 1
+      ), podium AS (
+        SELECT *, CASE WHEN athlete_entry = 1 THEN
+          sum(athlete_entry = 1) OVER (ORDER BY rank ROWS UNBOUNDED PRECEDING)
+        END AS athlete_rank
+        FROM standings
       )
       SELECT json_group_array(json_object('rank', rank, 'name', name, 'value', value,
+        'medalRank', CASE WHEN athlete_rank <= 3 THEN athlete_rank END,
         'avatar', avatar, 'achieved', achieved, 'source', source, 'evidence', evidence, 'updated', updated, 'mine', id = ?)) AS rows
-      FROM (SELECT * FROM standings WHERE rank <= 25 OR rank = (SELECT min(rank) FROM standings WHERE id = ?) ORDER BY rank)`)
+      FROM (SELECT * FROM podium WHERE rank <= 25 OR rank = (SELECT min(rank) FROM standings WHERE id = ?) ORDER BY rank)`)
         .bind(...filters, period, estimatedRunMinimum(metric), ...(cutoff ? [cutoff, current.today] : []),
           ...(evidenceMetric ? [member.group_id, evidenceMetric[0], ...(cutoff ? [cutoff, current.today] : [])] : []),
           member.id, member.id).first<{ rows: string }>();
