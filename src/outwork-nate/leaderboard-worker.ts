@@ -256,6 +256,93 @@ async function dieselMember(db: LeaderboardDatabase, group: string) {
     ORDER BY role.member_id IS NULL LIMIT 1`).bind(group).first<{ id: string }>();
 }
 
+const evidenceMeasures: Record<string, [string, string]> = {
+  "workout-stairmaster-floors": ["stairmaster", "e.amount"],
+  "workout-stairmaster-floors-per-minute": ["stairmaster", "e.amount * 60 / e.duration"],
+  "workout-indoor-rowing-distance": ["indoor-rowing", "e.amount"],
+  "workout-indoor-rowing-speed": ["indoor-rowing", "e.amount / e.duration"],
+};
+
+async function recordMedals(db: LeaderboardDatabase, member: Member, global: boolean) {
+  const records = [...metrics].filter(metric => !periodic.has(metric)).map(metric => ({
+    metric, key: global ? "all-users:" + metric : metric,
+    direction: fastest.has(metric) ? 1 : -1, minimum: estimatedRunMinimum(metric),
+  }));
+  const evidence = global ? "" : [...Object.entries(evidenceMeasures),
+    ...[...recordEvidenceMetrics].map(metric => [metric, [metric, "e.amount"]] as const)]
+    .map(([metric, [activity, amount]]) => `UNION ALL
+      SELECT '${metric}', e.member_id, round(${amount}, 2), e.achieved
+      FROM outwork_workout_evidence e JOIN outwork_members m ON m.id = e.member_id
+      WHERE m.group_id = ?2 AND e.activity = '${activity}'${metric.endsWith("-speed") ? ` AND e.duration >= ${rowingRecordMinimumSeconds}` : ""}`)
+    .join("\n");
+  const { results } = await db.prepare(`WITH definitions AS (
+      SELECT json_extract(value, '$.metric') AS metric, json_extract(value, '$.key') AS key,
+             json_extract(value, '$.direction') AS direction, json_extract(value, '$.minimum') AS minimum
+      FROM json_each(?1)
+    ), scores AS (
+      SELECT d.metric, s.member_id, s.value, s.achieved
+      FROM definitions d JOIN outwork_scores s ON s.metric = d.key
+      JOIN outwork_members m ON m.id = s.member_id
+      WHERE (?2 = '' OR m.group_id = ?2) AND (s.period = 'all' OR s.period = s.achieved)
+        AND (s.source = 'screenshot' OR s.value >= d.minimum)
+      ${evidence}
+    ), best AS (
+      SELECT s.*, d.direction * s.value AS ordering,
+        row_number() OVER (PARTITION BY s.metric, s.member_id ORDER BY d.direction * s.value, s.achieved) AS entry
+      FROM scores s JOIN definitions d ON d.metric = s.metric
+    ), ranked AS (
+      SELECT *, row_number() OVER (PARTITION BY metric ORDER BY ordering, achieved, member_id) AS rank
+      FROM best WHERE entry = 1
+    )
+    SELECT metric, value, achieved, rank FROM ranked WHERE member_id = ?3 AND rank <= 3 ORDER BY rank, metric`)
+    .bind(JSON.stringify(records), global ? "" : member.group_id, member.id)
+    .all<{ metric: string; value: number; achieved: string; rank: number }>();
+  return results;
+}
+
+async function challengeBadges(db: LeaderboardDatabase, member: Member, current: ReturnType<typeof periods>) {
+  const { results } = await db.prepare(`WITH scores AS MATERIALIZED (
+      SELECT s.* FROM outwork_scores s JOIN outwork_members m ON m.id = s.member_id
+      WHERE m.group_id = ?1 AND s.metric IN ('daily-steps-score','calorie-event','cardio-score','cardio-roster',
+        'army-navy-calories','army-navy-team','group-weight-pounds','group-weight-goal-reached',
+        'weak-link-partner','weak-link-calories','round-robin-match','round-robin-calories')
+    ), teams AS (
+      SELECT s.metric, s.period, coalesce(t.achieved, s.member_id) AS team, sum(s.value - 1) AS total,
+             max(s.member_id = ?2) AS mine
+      FROM scores s LEFT JOIN scores t ON t.member_id = s.member_id AND t.period = s.period
+        AND t.metric = CASE s.metric WHEN 'cardio-score' THEN 'cardio-roster' WHEN 'army-navy-calories' THEN 'army-navy-team' END
+      WHERE s.metric IN ('daily-steps-score','calorie-event','cardio-score','army-navy-calories')
+        AND substr(s.period,12,10) < ?3 AND (t.achieved IS NULL OR t.achieved != 'bye')
+      GROUP BY s.metric, s.period, team
+    ), winners AS (
+      SELECT *, rank() OVER (PARTITION BY metric, period ORDER BY total DESC) AS place,
+        count(*) OVER (PARTITION BY metric, period) AS competitors FROM teams
+    ), pairs AS (
+      SELECT a.period, min(x.value, y.value) AS score, a.member_id = ?2 OR b.member_id = ?2 AS mine
+      FROM scores a JOIN scores b ON a.achieved = b.member_id AND b.achieved = a.member_id
+        AND a.period = b.period AND a.member_id < b.member_id AND b.metric = a.metric
+      JOIN scores x ON x.metric = 'weak-link-calories' AND x.member_id = a.member_id AND x.period = a.period
+      JOIN scores y ON y.metric = x.metric AND y.member_id = b.member_id AND y.period = a.period
+      WHERE a.metric = 'weak-link-partner' AND a.period < ?3
+    ), awards AS (
+      SELECT CASE metric WHEN 'daily-steps-score' THEN 'daily-steps' WHEN 'calorie-event' THEN 'calorie-standings'
+             WHEN 'cardio-score' THEN 'cardio-points' ELSE 'army-navy' END AS game, substr(period,12,10) AS date
+      FROM winners WHERE mine AND place = 1 AND competitors >= 2 AND total > 0
+      UNION ALL SELECT 'group-weight', reached.achieved FROM scores reached JOIN scores mine
+        ON mine.metric = 'group-weight-pounds' AND mine.period = reached.period AND mine.member_id = ?2
+        WHERE reached.metric = 'group-weight-goal-reached'
+      UNION ALL SELECT 'weak-link', p.period FROM pairs p WHERE p.mine AND p.score > 1
+        AND p.score = (SELECT max(score) FROM pairs WHERE period = p.period)
+        AND (SELECT count(*) FROM pairs WHERE period = p.period) >= 2
+      UNION ALL SELECT 'round-robin', a.period FROM scores a JOIN scores x ON x.member_id = a.member_id
+        AND x.period = a.period AND x.metric = 'round-robin-calories'
+        JOIN scores y ON y.member_id = a.achieved AND y.period = a.period AND y.metric = x.metric
+        WHERE a.metric = 'round-robin-match' AND a.member_id = ?2 AND a.period < ?4 AND x.value > y.value
+    ) SELECT game, max(date) AS date FROM awards GROUP BY game`)
+    .bind(member.group_id, member.id, current.today, current.week).all<{ game: string; date: string }>();
+  return results;
+}
+
 export async function outworkLeaderboard(request: Request, url: URL, db?: LeaderboardDatabase, push: WorkoutPushEnvironment = {}): Promise<Response> {
   if (url.hostname !== "cloudrouzan.com" && url.hostname !== "localhost" && url.hostname !== "127.0.0.1") {
     return reply({ error: "Not found" }, 404);
@@ -1215,6 +1302,17 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       return reply({ saved: scores.length });
     }
 
+    if (route === "badges" && request.method === "GET") {
+      const scope = url.searchParams.get("scope");
+      if (scope !== null && scope !== "all-users") return reply({ error: "Unknown board scope." }, 400);
+      const global = scope === "all-users";
+      const [medals, awards] = await Promise.all([
+        recordMedals(db, member, global),
+        global ? [] : challengeBadges(db, member, current),
+      ]);
+      return reply({ medals, awards });
+    }
+
     if (route === "board" && request.method === "GET") {
       const metric = url.searchParams.get("metric") ?? "";
       if (!metrics.has(metric)) return reply({ error: "Unknown metric." }, 400);
@@ -1235,12 +1333,8 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       const direction = fastest.has(metric) ? "ASC" : "DESC";
       const period = periodFor(metric, current);
       const dateCondition = periodic.has(metric) ? "s.period = ?" : "(s.period = ? OR s.period = s.achieved)";
-      const evidenceMetric = !global && ({
-        "workout-stairmaster-floors": ["stairmaster", "e.amount"],
-        "workout-stairmaster-floors-per-minute": ["stairmaster", "e.amount * 60 / e.duration"],
-        "workout-indoor-rowing-distance": ["indoor-rowing", "e.amount"],
-        "workout-indoor-rowing-speed": ["indoor-rowing", "e.amount / e.duration"],
-      } as Record<string, string[]>)[metric] || (!global && recordEvidenceMetrics.has(metric) ? [metric, "e.amount"] : null);
+      const evidenceMetric = !global && (evidenceMeasures[metric] ??
+        (recordEvidenceMetrics.has(metric) ? [metric, "e.amount"] : null));
       const evidenceRows = evidenceMetric ? `UNION ALL
         SELECT m.id, m.name, m.avatar, round(${evidenceMetric[1]}, 2), e.achieved, 'manual-evidence', e.updated, e.id
         FROM outwork_workout_evidence e JOIN outwork_members m ON m.id = e.member_id

@@ -274,6 +274,9 @@ struct PersonalGoalsView: View {
             do {
                 let value = try await readProgress(goal)
                 if goals.contains(where: { $0.id == goal.id }) {
+                    if goal.achieved(value), goal.kind != .steps || Date() >= goal.endExclusive {
+                        UserDefaults.standard.set(BoardRecordSharing.boardDate(Date()), forKey: "outwrk.personalGoalBadge")
+                    }
                     progress[goal.id] = value
                     failures.remove(goal.id)
                 }

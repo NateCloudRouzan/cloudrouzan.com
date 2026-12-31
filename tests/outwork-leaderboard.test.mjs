@@ -301,11 +301,14 @@ test("only an organizer can schedule events and calorie-event scores use the con
   assert.equal((await send(member, 300)).status, 200);
   assert.equal((await send(organizer, 420)).status, 200);
   assert.equal((await send(outsider, 500)).status, 404);
+  assert.deepEqual((await endpoint("badges", { token: organizer })).body.awards, []);
   mock.timers.setTime(Date.parse("2026-12-09T08:00:00Z"));
   assert.equal((await send(member, 500)).status, 400);
   const board = (await endpoint("calorie-event", { token: member })).body;
   assert.equal(board.open, false);
   assert.deepEqual(board.rows.map(({ value }) => value), [420, 300]);
+  assert.deepEqual((await endpoint("badges", { token: organizer })).body.awards, [{ game: "calorie-standings", date: end }]);
+  assert.deepEqual((await endpoint("badges", { token: member })).body.awards, []);
 });
 
 test("Army vs Navy balances team assignments and sums only same-event group scores", async ({ mock }) => {
@@ -1067,4 +1070,67 @@ test("step boards return the best 25 within each Pacific range, including repeat
   }
   assert.deepEqual((await rows("&range=week")).map(row => row.achieved),
     ["2026-12-25", "2026-12-24", "2026-12-23", "2026-12-22", "2026-12-21"]);
+});
+
+test("podium badges rank one best result per athlete and metric, independently by scope", async () => {
+  const { endpoint, join, share, otherCode } = fixture();
+  const first = await join("First");
+  const second = await join("Second");
+  const other = await join("Other", otherCode);
+  const badges = async (token, scope = "") => (await endpoint("badges" + scope, { token })).body.medals;
+  await share(first, "Mile", 300, "2024-06-01");
+  await share(first, "Mile", 310, "2024-06-02");
+  await share(first, "Mile", 320, "2024-06-03");
+  await share(first, "steps-day", 22000);
+  await share(second, "Mile", 350);
+  await share(other, "Mile", 260);
+  assert.equal((await endpoint("badges")).status, 401);
+  assert.deepEqual(await badges(first), [
+    { metric: "Mile", rank: 1, value: 300, achieved: "2024-06-01" },
+    { metric: "steps-day", rank: 1, value: 22000, achieved: "2024-06-01" },
+  ]);
+  assert.equal((await badges(second))[0].rank, 2);
+  assert.deepEqual(await badges(first, "?scope=all-users"), []);
+  for (const [token, value] of [[first, 400], [other, 300], [second, 350]]) {
+    assert.equal((await endpoint("scores", { token, method: "PUT", data: {
+      scope: "all-users", scores: [{ metric: "Mile", value, achieved: "2024-06-01", source: "health" }],
+    } })).status, 200);
+  }
+  assert.equal((await badges(first, "?scope=all-users"))[0].rank, 3);
+  assert.equal((await badges(first))[0].rank, 1);
+  await share(second, "Mile", 280, "2024-06-04");
+  assert.equal((await badges(first)).find(row => row.metric === "Mile").rank, 2);
+});
+
+test("challenge badges use completed results, team membership and group boundaries", async ({ mock }) => {
+  mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-31T20:00:00Z") });
+  const { endpoint, join, sqlite, otherCode } = fixture();
+  const tokens = await Promise.all(["A", "B", "C", "D"].map(name => join(name)));
+  const outsider = await join("Other", otherCode);
+  const ids = tokens.map(token => sqlite.prepare("SELECT id FROM outwork_members WHERE token_hash = ?")
+    .get(createHash("sha256").update(token).digest("hex")).id);
+  const event = "2026-12-01/2026-12-12";
+  const day = "2026-12-10";
+  const score = (i, metric, period, value, achieved = day) =>
+    sqlite.prepare("INSERT INTO outwork_scores VALUES (?, ?, ?, ?, ?, 'health', 'test')")
+      .run(ids[i], metric, period, value, achieved);
+  for (let i = 0; i < 4; i++) {
+    score(i, "daily-steps-score", event + "/10000", i === 0 ? 10 : 3);
+    score(i, "army-navy-team", event, 1, i < 2 ? "army" : "navy");
+    score(i, "army-navy-calories", event, i < 2 ? 800 : 200);
+    score(i, "cardio-roster", event + "/partners", 1, i < 2 ? "pair-1" : "pair-2");
+    score(i, "cardio-score", event + "/partners", i < 2 ? 11 : 5);
+    score(i, "weak-link-partner", day, 1, ids[i ^ 1]);
+    score(i, "weak-link-calories", day, i < 2 ? 400 : 100);
+    score(i, "round-robin-match", "2026-12-07", 1, ids[i ^ 1]);
+    score(i, "round-robin-calories", "2026-12-07", i % 2 === 0 ? 200 : 100);
+  }
+  score(0, "group-weight-goal-reached", event + "/50", 1);
+  score(0, "group-weight-pounds", event + "/50", 31);
+  score(1, "group-weight-pounds", event + "/50", 21);
+  const awards = async token => (await endpoint("badges", { token })).body.awards.map(a => a.game).sort();
+  assert.deepEqual(await awards(tokens[0]), ["army-navy", "cardio-points", "daily-steps", "group-weight", "round-robin", "weak-link"]);
+  assert.deepEqual(await awards(tokens[1]), ["army-navy", "cardio-points", "group-weight", "weak-link"]);
+  assert.deepEqual(await awards(tokens[3]), []);
+  assert.deepEqual(await awards(outsider), []);
 });

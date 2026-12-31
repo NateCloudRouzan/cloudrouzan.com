@@ -61,6 +61,18 @@ struct TodayView<Matchup: View>: View {
     let selectGroup: (OutwrkMembership) -> Void
     let manageGroups: () -> Void
     let onSync: () async -> Void
+    let shareRecords: (Bool) async -> String?
+    @AppStorage(BoardRecordSharing.groupKey) private var autoGroup = false
+    @AppStorage(BoardRecordSharing.appWideKey) private var autoEveryone = false
+    @State private var confirmSharing = false
+    @State private var shareEveryone = false
+    @State private var sharing = false
+    @State private var shareMessage: String?
+    @State private var sharedGroup = false
+    @State private var sharedEveryone = false
+
+    private var needsGroup: Bool { !autoGroup && !sharedGroup }
+    private var needsEveryone: Bool { token == memberships.first?.token && !autoEveryone && !sharedEveryone }
     let openGroup: () -> Void
     let readGoal: (PersonalGoal) async throws -> Double?
     let openGoals: () -> Void
@@ -90,6 +102,12 @@ struct TodayView<Matchup: View>: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     weeklyCard
+                    if token != nil && (needsGroup || needsEveryone) {
+                        sharingCard
+                    } else if let shareMessage {
+                        Label(shareMessage, systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(OutwrkPalette.accent(scheme))
+                    }
                     if justImported {
                         Label("Workouts imported from Apple Health", systemImage: "checkmark.circle.fill")
                             .font(.subheadline.weight(.semibold))
@@ -155,6 +173,39 @@ struct TodayView<Matchup: View>: View {
             }
             .background(OutwrkPalette.background(scheme))
             .navigationTitle("Today")
+            .onChange(of: syncedAt) {
+                if !sharing {
+                    sharedGroup = false
+                    sharedEveryone = false
+                    shareMessage = nil
+                }
+            }
+            .onChange(of: token) {
+                sharedGroup = false
+                sharedEveryone = false
+                shareMessage = nil
+                confirmSharing = false
+            }
+            .confirmationDialog(shareEveryone ? "Share with everyone on Outwrk?" : "Share with \(groupName ?? "your group")?",
+                                isPresented: $confirmSharing, titleVisibility: .visible) {
+                Button("Share All Results") {
+                    let global = shareEveryone
+                    let membership = token
+                    sharing = true
+                    Task {
+                        let result = await shareRecords(global)
+                        sharing = false
+                        guard token == membership else { return }
+                        shareMessage = result
+                        if result == nil {
+                            if global { sharedEveryone = true } else { sharedGroup = true }
+                            shareMessage = global ? "Shared with Everyone." : "Shared with " + (groupName ?? "your group") + "."
+                        }
+                    }
+                }
+            } message: {
+                Text("This shares your name and eligible records once, including weight loss if enabled. Your automatic sharing settings stay the same.")
+            }
             .onChange(of: weeklyCalories) { before, after in
                 if before == nil, after != nil { justImported = true }
             }
@@ -232,6 +283,32 @@ struct TodayView<Matchup: View>: View {
         let token: String?
         let date: Date?
         let publication: Date?
+    }
+
+    private var sharingCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("See where you rank").font(.headline)
+            Text(needsGroup && needsEveryone ? "Share your records with your group or compete with everyone on Outwrk."
+                 : needsGroup ? "Share your records with your group." : "Compare your records with everyone on Outwrk.")
+                .font(.subheadline).foregroundStyle(.secondary)
+            HStack {
+                if needsGroup {
+                    Button("Share with Group") { shareEveryone = false; confirmSharing = true }
+                        .buttonStyle(.borderedProminent)
+                }
+                if needsEveryone {
+                    Button("Share with Everyone") { shareEveryone = true; confirmSharing = true }
+                        .buttonStyle(.bordered)
+                }
+            }
+            .font(.subheadline.weight(.semibold))
+            .disabled(sharing || syncing)
+            if sharing { ProgressView("Sharing records…") }
+            if let shareMessage { Text(shareMessage).font(.footnote) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(OutwrkPalette.accent(scheme).opacity(0.12), in: .rect(cornerRadius: 18))
     }
 
     private func refresh() async {
