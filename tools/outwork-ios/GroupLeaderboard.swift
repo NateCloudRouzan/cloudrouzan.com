@@ -985,6 +985,39 @@ private struct BadgeIcon: View {
 }
 
 private struct OutwrkBadges: View {
+    enum Destination: Hashable {
+        case medal(title: String, records: [Medal])
+        case challenge(title: String, index: Int, date: String?, detail: String)
+
+        @ViewBuilder
+        var content: some View {
+            switch self {
+            case .medal(let title, let records):
+                List {
+                    ForEach(records) { medal in
+                        if let board = medal.board {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(board.title).font(.headline)
+                                Text(board.display(medal.value) + " · " + board.dateLabel(medal.achieved))
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    if records.isEmpty { Text("No records at this rank yet.") }
+                }.navigationTitle(title)
+            case .challenge(let title, let index, let date, let detail):
+                List {
+                    VStack(spacing: 15) {
+                        BadgeIcon(index: index, earned: date != nil)
+                        Text(date.map { "Earned " + $0 } ?? "Locked").font(.headline)
+                        Text(detail).foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity).padding()
+                }.navigationTitle(title)
+            }
+        }
+    }
+
+    @Binding var destination: Destination?
     let token: String?
     let primary: String?
     let refreshDate: Date?
@@ -1008,7 +1041,7 @@ private struct OutwrkBadges: View {
         let awards: [Award]
     }
 
-    private struct Medal: Decodable, Identifiable {
+    struct Medal: Decodable, Identifiable, Hashable {
         let metric: String
         let rank: Int
         let value: Double
@@ -1039,19 +1072,8 @@ private struct OutwrkBadges: View {
                         ForEach(1...3, id: \.self) { rank in
                             let matches = scores.medals.filter { $0.rank == rank }
                             let title = ["Gold", "Silver", "Bronze"][rank - 1]
-                            NavigationLink {
-                                List {
-                                    ForEach(matches) { medal in
-                                        if let board = medal.board {
-                                            VStack(alignment: .leading, spacing: 4) {
-                                                Text(board.title).font(.headline)
-                                                Text(board.display(medal.value) + " · " + board.dateLabel(medal.achieved))
-                                                    .font(.subheadline).foregroundStyle(.secondary)
-                                            }
-                                        }
-                                    }
-                                    if matches.isEmpty { Text("No \(title.lowercased()) records yet.") }
-                                }.navigationTitle(title + (everyone ? " · Everyone" : " · Group"))
+                            Button {
+                                destination = .medal(title: title + (everyone ? " · Everyone" : " · Group"), records: matches)
                             } label: {
                                 VStack(spacing: 6) {
                                     BadgeIcon(index: rank - 1, earned: !matches.isEmpty)
@@ -1095,14 +1117,8 @@ private struct OutwrkBadges: View {
     }
 
     private func badge(index: Int, title: String, date: String?, detail: String) -> some View {
-        NavigationLink {
-            List {
-                VStack(spacing: 15) {
-                    BadgeIcon(index: index, earned: date != nil)
-                    Text(date.map { "Earned " + $0 } ?? "Locked").font(.headline)
-                    Text(detail).foregroundStyle(.secondary)
-                }.frame(maxWidth: .infinity).padding()
-            }.navigationTitle(title)
+        Button {
+            destination = .challenge(title: title, index: index, date: date, detail: detail)
         } label: {
             VStack(spacing: 6) {
                 BadgeIcon(index: index, earned: date != nil)
@@ -1171,6 +1187,7 @@ struct OutwrkMeView<Records: View>: View {
     @AppStorage(BoardRecordSharing.appWideKey) private var autoAppWide = false
     @AppStorage(BoardRecordSharing.groupKey) private var autoGroup = false
     @AppStorage(BoardRecordSharing.dieselKey) private var autoDiesel = false
+    @State private var badgeDestination: OutwrkBadges.Destination?
     @State private var pendingAppWide = false
     @State private var inviteCode: String?
     @State private var enteredCode = ""
@@ -1223,7 +1240,7 @@ struct OutwrkMeView<Records: View>: View {
                         Button("Retry") { Task { await refresh() } }
                     }
                 }
-                OutwrkBadges(token: token, primary: try? BoardCredential.primaryToken(), refreshDate: lastSync, visible: visible)
+                OutwrkBadges(destination: $badgeDestination, token: token, primary: try? BoardCredential.primaryToken(), refreshDate: lastSync, visible: visible)
                 Section {
                     Button {
                         Task { await sync() }
@@ -1280,6 +1297,7 @@ struct OutwrkMeView<Records: View>: View {
                 }
             }
             .navigationTitle("Me")
+            .navigationDestination(item: $badgeDestination) { $0.content }
             .alert("Edit display name", isPresented: $editingName) {
                 TextField("Display name", text: $draftName)
                 Button("Cancel", role: .cancel) {}
