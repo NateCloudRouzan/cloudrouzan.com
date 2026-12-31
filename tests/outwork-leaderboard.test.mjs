@@ -845,6 +845,12 @@ test("running and biking evidence ranks in the group and accepts result correcti
   assert.equal((await share("workout-cycling-heart-rate", 170, 1800)).status, 200);
   assert.deepEqual((await scores("workout-cycling-heart-rate")).map(row => row.value), [170]);
   assert.deepEqual(await scores("5K"), []);
+  assert.equal((await share("stairmaster", 200, 3600)).status, 200);
+  const medals = (await endpoint("badges", { token: owner })).body.medals;
+  assert.deepEqual(medals.map(({ metric, value }) => [metric, value]), [
+    ["workout-stairmaster-floors", 200], ["workout-stairmaster-floors-per-minute", 3.33],
+  ]);
+  assert.deepEqual((await endpoint("badges?scope=all-users", { token: owner })).body.medals, []);
 });
 
 test("two JPEG attachments round trip and can return to one attachment", async () => {

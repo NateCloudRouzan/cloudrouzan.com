@@ -267,17 +267,21 @@ async function recordMedals(db: LeaderboardDatabase, member: Member, global: boo
   const records = [...metrics].filter(metric => !periodic.has(metric)).map(metric => ({
     metric, key: global ? "all-users:" + metric : metric,
     direction: fastest.has(metric) ? 1 : -1, minimum: estimatedRunMinimum(metric),
+    activity: evidenceMeasures[metric]?.[0] ?? (recordEvidenceMetrics.has(metric) ? metric : null),
   }));
-  const evidence = global ? "" : [...Object.entries(evidenceMeasures),
-    ...[...recordEvidenceMetrics].map(metric => [metric, [metric, "e.amount"]] as const)]
-    .map(([metric, [activity, amount]]) => `UNION ALL
-      SELECT '${metric}', e.member_id, round(${amount}, 2), e.achieved
+  // D1 limits compound SELECT terms. Join all evidence to the metric definitions once.
+  const evidence = global ? "" : `UNION ALL
+      SELECT d.metric, e.member_id, round(CASE d.metric
+          WHEN 'workout-stairmaster-floors-per-minute' THEN e.amount * 60 / e.duration
+          WHEN 'workout-indoor-rowing-speed' THEN e.amount / e.duration
+          ELSE e.amount END, 2), e.achieved
       FROM outwork_workout_evidence e JOIN outwork_members m ON m.id = e.member_id
-      WHERE m.group_id = ?2 AND e.activity = '${activity}'${metric.endsWith("-speed") ? ` AND e.duration >= ${rowingRecordMinimumSeconds}` : ""}`)
-    .join("\n");
+      JOIN definitions d ON d.activity = e.activity
+      WHERE m.group_id = ?2 AND (d.metric != 'workout-indoor-rowing-speed' OR e.duration >= ${rowingRecordMinimumSeconds})`;
   const { results } = await db.prepare(`WITH definitions AS (
       SELECT json_extract(value, '$.metric') AS metric, json_extract(value, '$.key') AS key,
-             json_extract(value, '$.direction') AS direction, json_extract(value, '$.minimum') AS minimum
+             json_extract(value, '$.direction') AS direction, json_extract(value, '$.minimum') AS minimum,
+             json_extract(value, '$.activity') AS activity
       FROM json_each(?1)
     ), scores AS (
       SELECT d.metric, s.member_id, s.value, s.achieved
