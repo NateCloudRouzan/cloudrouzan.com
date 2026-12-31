@@ -553,7 +553,7 @@ struct OutworkGroupBoard: View {
 
     private func standingName(_ row: BoardRow) -> some View {
         ChallengeStandingName(name: "#\(row.rank) \(row.mine == 1 ? "You" : row.name)",
-                              medal: ChallengeMedal(rawValue: row.rank))
+                              medal: row.medalRank.flatMap(ChallengeMedal.init(rawValue:)))
     }
 
     private var bulkShareTitle: String {
@@ -1814,6 +1814,7 @@ private struct GroupBoard: Decodable {
 }
 private struct BoardRow: Decodable, Identifiable {
     let rank: Int
+    let medalRank: Int?
     let name: String
     let value: Double
     let achieved: String
