@@ -965,5 +965,46 @@
     "workoutTypes": [
       13
     ]
+  },
+  "2026-12-28": {
+    "duration": 96.5,
+    "activeCalories": 1503.6,
+    "averageHeartRate": 159.2,
+    "workoutCount": 1,
+    "heartRateMinutes": 96.46406216621399,
+    "workoutTypes": [
+      44
+    ]
+  },
+  "2026-12-29": {
+    "duration": 82.6,
+    "activeCalories": 1335.8,
+    "averageHeartRate": 172,
+    "workoutCount": 2,
+    "heartRateMinutes": 82.6,
+    "workoutTypes": [
+      13,
+      35
+    ]
+  },
+  "2026-12-30": {
+    "duration": 103.2,
+    "activeCalories": 1363.9,
+    "averageHeartRate": 146.3,
+    "workoutCount": 1,
+    "heartRateMinutes": 103.16239553292593,
+    "workoutTypes": [
+      44
+    ]
+  },
+  "2026-12-31": {
+    "duration": 88.7,
+    "activeCalories": 1023.9,
+    "averageHeartRate": 135.2,
+    "workoutCount": 1,
+    "heartRateMinutes": 88.69192796548208,
+    "workoutTypes": [
+      16
+    ]
   }
 }
