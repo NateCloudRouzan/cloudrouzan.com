@@ -347,6 +347,46 @@ async function challengeBadges(db: LeaderboardDatabase, member: Member, current:
   return results;
 }
 
+// Only the five fields already published in comparison-days.json belong in this feed.
+function dieselSummary(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const { activeCalories, averageHeartRate, duration, workoutCount, heartRateMinutes } = value as Record<string, unknown>;
+  const within = (n: unknown, max: number) => typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= max;
+  if (!within(duration, 2880) || !within(workoutCount, 500) || !Number.isInteger(workoutCount) || workoutCount === 0 ||
+      !within(heartRateMinutes, Number(duration)) ||
+      (activeCalories != null && !within(activeCalories, 50000)) ||
+      (averageHeartRate != null && (!within(averageHeartRate, 300) || averageHeartRate === 0)) ||
+      (averageHeartRate == null) !== (heartRateMinutes === 0)) return null;
+  return { activeCalories: activeCalories ?? null, averageHeartRate: averageHeartRate ?? null, duration, workoutCount, heartRateMinutes };
+}
+
+async function publishDiesel(request: Request, db: LeaderboardDatabase, member: Member) {
+  const admin = await db.prepare(`SELECT 1 FROM outwork_scores WHERE member_id = ?
+    AND metric = 'platform-insights-admin' AND period = 'all'`).bind(member.id).first();
+  if (!admin) return reply({ error: "Only the Outwrk administrator can publish Diesel’s workouts." }, 403);
+  const payload = await readPayload(request).catch(() => null);
+  const days = payload?.days;
+  const today = periods().today;
+  if (!days || typeof days !== "object" || Array.isArray(days) || Object.keys(days).length > 7) {
+    return reply({ error: "Expected up to seven daily summaries." }, 400);
+  }
+  const updated = new Date().toISOString();
+  const writes: Statement[] = [];
+  for (const [date, value] of Object.entries(days)) {
+    const summary = dieselSummary(value);
+    if (!validDay(date) || date < addDays(today, -6) || date > today || !summary) {
+      return reply({ error: "Invalid Diesel workout summary." }, 400);
+    }
+    writes.push(db.prepare(`INSERT INTO outwork_scores (member_id, metric, period, value, achieved, source, updated)
+      VALUES (?, 'diesel-comparison-day', ?, 1, ?, 'health', ?)
+      ON CONFLICT(member_id, metric, period) DO UPDATE SET achieved = excluded.achieved, updated = excluded.updated`)
+      .bind(member.id, date, JSON.stringify(summary), updated));
+  }
+  if (!writes.length) return reply({ error: "No workouts to publish." }, 400);
+  await db.batch(writes);
+  return reply({ updated });
+}
+
 export async function outworkLeaderboard(request: Request, url: URL, db?: LeaderboardDatabase, push: WorkoutPushEnvironment = {}): Promise<Response> {
   if (url.hostname !== "cloudrouzan.com" && url.hostname !== "localhost" && url.hostname !== "127.0.0.1") {
     return reply({ error: "Not found" }, 404);
@@ -354,6 +394,13 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
   if (!db) return reply({ error: "Leaderboard unavailable" }, 503);
   const route = url.pathname.slice(leaderboardPrefix.length);
   try {
+    if (route === "diesel-days" && request.method === "GET") {
+      const { results } = await db.prepare(`SELECT period, achieved, updated FROM outwork_scores
+        WHERE metric = 'diesel-comparison-day' ORDER BY updated`).bind()
+        .all<{ period: string; achieved: string; updated: string }>();
+      const days = Object.fromEntries(results.map(row => [row.period, JSON.parse(row.achieved)]));
+      return reply({ days, updated: results[results.length - 1]?.updated ?? null });
+    }
     if (route === "groups" && request.method === "POST") {
       const payload = await readPayload(request).catch(() => null);
       const group = typeof payload?.group === "string" ? payload.group.trim() : "";
@@ -425,6 +472,9 @@ export async function outworkLeaderboard(request: Request, url: URL, db?: Leader
       .bind(await hash(token)).first<Member>();
     if (!member) return reply({ error: "Group membership is unavailable." }, 401);
 
+    if (route === "diesel-days" && request.method === "PUT") {
+      return await publishDiesel(request, db, member);
+    }
     if (route === "workout-alert-settings" || route === "workout-alerts") {
       return await workoutAlerts(route, request, db, member, push);
     }

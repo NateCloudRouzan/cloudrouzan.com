@@ -7,6 +7,7 @@ import PhotosUI
 import SwiftUI
 #if OUTWRK_ADMIN
 import UniformTypeIdentifiers
+import Network
 #endif
 
 @main
@@ -27,7 +28,11 @@ struct OutworkExportApp: App {
     @State private var groupError: String?
     @State private var challengeDates: ChallengeAPI.Schedule?
     @State private var editingChallengeDates = false
+    #if OUTWRK_ADMIN
+    @StateObject private var exporter = WorkoutExporter.admin
+    #else
     @StateObject private var exporter = WorkoutExporter()
+    #endif
     @StateObject private var healthSync = HealthSync()
     @StateObject private var comparison = ChallengeScores()
     @AppStorage("sisyphusEnrolledDate") private var sisyphusEnrolledDate = ""
@@ -196,7 +201,7 @@ struct OutworkExportApp: App {
             }
             .task {
                 #if OUTWRK_ADMIN
-                exporter.observe()
+                await exporter.publishDiesel()
                 #endif
                 if OutworkGroupBoard.hasSavedMembership || wasAutoRefreshing || healthSync.weightEnabled { await syncAll() }
             }
@@ -223,6 +228,8 @@ struct OutworkExportApp: App {
                         await syncAll()
                     }
                     #if OUTWRK_ADMIN
+                    await exporter.enableDieselAlerts()
+                    await exporter.publishDiesel()
                     await exporter.refreshIfConfigured()
                     #endif
                 }
@@ -487,7 +494,10 @@ struct OutworkExportApp: App {
         await exporter.publishWorkoutAlerts(memberships: memberships)
         await refreshActivityCount()
         #if OUTWRK_ADMIN
-        if includeExport { await exporter.refreshIfConfigured() }
+        if includeExport {
+            await exporter.publishDiesel()
+            await exporter.refreshIfConfigured()
+        }
         #endif
         guard automaticallyShare, let token = syncMembership, token == groupToken,
               token == (try? BoardCredential.load()) else { return }
@@ -708,7 +718,122 @@ private final class WorkoutExporter: ObservableObject {
     private let floorKey = "everestConsoleFloors"
 
     #if OUTWRK_ADMIN
+    static let admin = WorkoutExporter()
     @Published var status = "Choose a private folder in iCloud Drive."
+    @Published private(set) var dieselStatus: String? = UserDefaults.standard.object(forKey: "diesel.pending") == nil
+        ? nil : "Diesel update pending. Retrying…"
+    @Published private(set) var dieselEnabled = UserDefaults.standard.object(forKey: "diesel.direct") as? Bool
+        ?? (UserDefaults.standard.data(forKey: "outworkExportFolder") != nil)
+    private var publishingDiesel = false
+    private var publishAgain = false
+    private var reconnect: NWPathMonitor?
+    private let pendingKey = "diesel.pending"
+    private var notificationRequested = false
+    private let reminderID = "diesel.pending.reminder"
+
+    func enableDieselAlerts() async {
+        guard dieselEnabled, !notificationRequested else { return }
+        notificationRequested = true
+        let center = UNUserNotificationCenter.current()
+        guard await center.notificationSettings().authorizationStatus == .notDetermined else { return }
+        _ = try? await center.requestAuthorization(options: [.alert, .sound])
+    }
+
+    func setDieselEnabled(_ enabled: Bool) async {
+        dieselEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "diesel.direct")
+        guard enabled else {
+            clearPendingDiesel()
+            dieselStatus = nil
+            return
+        }
+        do {
+            try await store.requestAuthorization(toShare: [], read: [workoutType, energy, heart])
+            observe()
+            try await store.enableBackgroundDelivery(for: workoutType, frequency: .immediate)
+            await enableDieselAlerts()
+            await publishDiesel()
+        } catch { dieselStatus = error.localizedDescription }
+    }
+
+    private func clearPendingDiesel() {
+        reconnect?.cancel()
+        reconnect = nil
+        UserDefaults.standard.removeObject(forKey: pendingKey)
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [reminderID])
+    }
+
+    private func retryDieselOnReconnect() {
+        guard reconnect == nil else { return }
+        let monitor = NWPathMonitor()
+        reconnect = monitor
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            Task { @MainActor in
+                guard let self, self.reconnect != nil else { return }
+                await self.publishDiesel()
+            }
+        }
+        monitor.start(queue: .global(qos: .utility))
+    }
+
+    private func markDieselPending() async {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: pendingKey) == nil else { return }
+        defaults.set(Date(), forKey: pendingKey)
+        let content = UNMutableNotificationContent()
+        content.title = "Diesel update pending"
+        content.body = "Open Outwrk Admin to retry the workout upload."
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1800, repeats: false)
+        let request = UNNotificationRequest(identifier: reminderID, content: content, trigger: trigger)
+        try? await UNUserNotificationCenter.current().add(request)
+    }
+
+    func publishDiesel() async {
+        guard dieselEnabled else { return }
+        guard !publishingDiesel else { publishAgain = true; return }
+        publishingDiesel = true
+        defer { publishingDiesel = false }
+        repeat {
+            publishAgain = false
+            do {
+                let now = Date()
+                let today = challengeCalendar.startOfDay(for: now)
+                let start = challengeCalendar.date(byAdding: .day, value: -6, to: today)!
+                await markDieselPending()
+                guard dieselEnabled else { return }
+                let days = try await comparisonDays(from: start, until: now, requestAccess: false)
+                guard dieselEnabled else { return }
+                guard !days.isEmpty else {
+                    clearPendingDiesel()
+                    dieselStatus = "No workouts visible this week. Check Apple Health access if you expected results."
+                    return
+                }
+                dieselStatus = "Uploading Diesel’s daily totals…"
+                let token = try BoardCredential.loadForInsights() ?? BoardCredential.load()
+                guard let token else { throw ChallengeError.dieselMembership }
+                let payload = try JSONEncoder().encode(["days": days.mapValues(ComparisonDay.init)])
+                let data = try await sendGroupRequest("diesel-days", token: token, method: "PUT", body: payload)
+                let receipt = try JSONDecoder().decode(DieselReceipt.self, from: data)
+                guard dieselEnabled else { return }
+                clearPendingDiesel()
+                dieselStatus = "Published " + receipt.updated.formatted(date: .abbreviated, time: .shortened)
+            } catch {
+                guard dieselEnabled else { return }
+                dieselStatus = "Diesel update pending. " + error.localizedDescription
+                retryDieselOnReconnect()
+            }
+        } while publishAgain && dieselEnabled
+    }
+
+    private struct DieselReceipt: Decodable {
+        let updated: Date
+        init(from decoder: Decoder) throws {
+            let field = try decoder.container(keyedBy: CodingKeys.self)
+            updated = try Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(field.decode(String.self, forKey: .updated))
+        }
+        private enum CodingKeys: String, CodingKey { case updated }
+    }
     @Published var busy = false
     @Published var choosingFolder = false
 
@@ -793,11 +918,13 @@ private final class WorkoutExporter: ObservableObject {
 
     func observe() {
         guard observer == nil, HKHealthStore.isHealthDataAvailable(),
-              UserDefaults.standard.data(forKey: folderKey) != nil else { return }
+              dieselEnabled || UserDefaults.standard.data(forKey: folderKey) != nil else { return }
         let query = HKObserverQuery(sampleType: workoutType, predicate: nil) { [weak self] _, completion, error in
             Task { @MainActor in
                 defer { completion() }
-                if error == nil { await self?.refresh() }
+                guard error == nil else { return }
+                await self?.publishDiesel()
+                await self?.refreshIfConfigured()
             }
         }
         observer = query
@@ -3398,10 +3525,12 @@ private struct SisyphusChallenge: View {
 }
 
 private enum ChallengeError: LocalizedError {
+    case dieselMembership
     case healthUnavailable, feedUnavailable, weightGroupRequired, weightShareFailed, weightResultUnavailable
 
     var errorDescription: String? {
         switch self {
+        case .dieselMembership: "Open Outwrk to restore your admin membership."
         case .healthUnavailable: "Apple Health is unavailable on this device."
         case .weightResultUnavailable: "Sync Apple Health to calculate pounds lost for the selected week."
         case .weightGroupRequired: "Join your private group in Leaderboard to share a comparison."
@@ -3436,6 +3565,28 @@ private struct CalorieChallenge: View {
                                           join: openGroupRecords, sharing: openSharingSettings)
                 #endif
                 fightCard
+                #if OUTWRK_ADMIN
+                Toggle("Publish Diesel automatically", isOn: Binding(
+                    get: { exporter.dieselEnabled },
+                    set: { enabled in Task { await exporter.setDieselEnabled(enabled) } }
+                ))
+                if exporter.dieselEnabled {
+                    Text("Shares daily workout totals, including average heart rate, with anyone using Me vs Diesel.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    if let status = exporter.dieselStatus { Text(status).font(.footnote) }
+                    Button("Retry Diesel upload") {
+                        Task { await exporter.publishDiesel() }
+                    }
+                    Button("Check delayed upload alerts") {
+                        Task {
+                            let center = UNUserNotificationCenter.current()
+                            let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) == true
+                            weightShareStatus = granted ? "Alerts enabled for uploads pending over 30 minutes."
+                                : "Allow notifications for Outwrk Admin in iPhone Settings."
+                        }
+                    }
+                }
+                #endif
                 Toggle("Use Apple Health weight for comparisons", isOn: $healthSync.weightEnabled)
                     .onChange(of: healthSync.weightEnabled) { _, enabled in
                         if enabled { Task { await sync() } }
@@ -3461,14 +3612,22 @@ private struct CalorieChallenge: View {
                 if let note = model.note {
                     Text(note).font(.footnote).foregroundStyle(.secondary)
                 }
+                #if OUTWRK_ADMIN
+                Text("Only daily comparison totals are published. Weight sharing is separate.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                #else
                 Text("Your workout data stays on this iPhone.")
                     .font(.footnote).foregroundStyle(.secondary)
+                #endif
             }
             .padding()
         }
         .environment(\.timeZone, challengeCalendar.timeZone)
         .navigationTitle("Me vs Diesel")
         .task(id: groupToken) {
+            #if OUTWRK_ADMIN
+            await exporter.enableDieselAlerts()
+            #endif
             if healthSync.authorized, healthSync.weightEnabled {
                 _ = await model.compare(using: exporter, requestAccess: false, includeWeight: true)
             }
@@ -3584,7 +3743,7 @@ private struct CalorieChallenge: View {
     }
 }
 
-private struct ComparisonDay: Decodable {
+private struct ComparisonDay: Codable {
     let activeCalories: Double?
     let averageHeartRate: Double?
     let duration: Double
@@ -3750,7 +3909,7 @@ private final class ChallengeScores: ObservableObject {
         do {
             async let published = dieselDays()
             let yours = try await exporter.comparisonDays(from: start, until: end, requestAccess: requestAccess).mapValues(ComparisonDay.init)
-            let feed = try await published
+            let (feed, updated) = try await published
             guard selectedDate == endDate, refreshID == id else { return false }
             let format = DateFormatter()
             format.locale = Locale(identifier: "en_US_POSIX")
@@ -3791,6 +3950,9 @@ private final class ChallengeScores: ObservableObject {
             if diesel.contains(where: { $0.averageHeartRate != nil && $0.heartRateMinutes == nil }) {
                 notes.append("Diesel’s older heart-rate averages are weighted by total workout duration.")
             }
+            if let updated {
+                notes.append("Diesel last synced " + updated.formatted(date: .abbreviated, time: .shortened) + ".")
+            }
             if let latest = feed.keys.max() { notes.append("Diesel’s latest published workout: \(latest).") }
             note = notes.joined(separator: " ")
             result = nil
@@ -3827,11 +3989,33 @@ private final class ChallengeScores: ObservableObject {
         return minutes > 0 ? (total / minutes).formatted(.number.precision(.fractionLength(0))) + " bpm" : "—"
     }
 
-    private func dieselDays() async throws -> [String: ComparisonDay] {
+    private struct DirectFeed: Decodable {
+        let days: [String: ComparisonDay]
+        let updated: String?
+    }
+
+    private func directDieselDays() async throws -> DirectFeed {
+        let data = try await sendGroupRequest("diesel-days", token: nil)
+        return try JSONDecoder().decode(DirectFeed.self, from: data)
+    }
+
+    private func legacyDieselDays() async throws -> [String: ComparisonDay] {
         let url = URL(string: "https://cloudrouzan.com/OutworkNate/comparison-days.json")!
         let (data, response) = try await URLSession.shared.data(from: url)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ChallengeError.feedUnavailable }
         return try JSONDecoder().decode([String: ComparisonDay].self, from: data)
+    }
+
+    private func dieselDays() async throws -> ([String: ComparisonDay], Date?) {
+        async let direct = try? directDieselDays()
+        async let legacy = try? legacyDieselDays()
+        let (latest, history) = await (direct, legacy)
+        guard let latest, !latest.days.isEmpty else {
+            guard let history else { throw ChallengeError.feedUnavailable }
+            return (history, nil)
+        }
+        let updated = latest.updated.flatMap { try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse($0) }
+        return ((history ?? [:]).merging(latest.days) { _, direct in direct }, updated)
     }
 }
 
@@ -4039,7 +4223,9 @@ final class OutwrkPushDelegate: NSObject, UIApplicationDelegate, ObservableObjec
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
-        #if !OUTWRK_ADMIN
+        #if OUTWRK_ADMIN
+        WorkoutExporter.admin.observe()
+        #else
         if !sharingMemberships().isEmpty {
             installWorkoutObserver()
         }
