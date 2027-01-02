@@ -714,6 +714,29 @@ test("group insights require a group organizer and reveal no workout values or o
   assert.deepEqual((await endpoint("group-insights", { token: other })).body.members.map(row => row.name), ["Outsider"]);
 });
 
+test("Diesel publishes only daily comparison totals, with administrator access and safe retries", async () => {
+  const { endpoint, join, grantInsightsAdmin, grantOrganizer } = fixture();
+  const admin = await join("Admin");
+  const other = await join("Diesel");
+  grantInsightsAdmin(admin);
+  grantOrganizer(other);
+  const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Los_Angeles" }).format(new Date());
+  const yesterday = new Date(Date.parse(today) - 86400000).toISOString().slice(0, 10);
+  const day = { activeCalories: 600, averageHeartRate: 148, duration: 45, workoutCount: 1, heartRateMinutes: 45 };
+  const put = (token, days) => endpoint("diesel-days", { token, method: "PUT", data: { days } });
+  assert.equal((await put(undefined, { [today]: day })).status, 401);
+  assert.equal((await put(other, { [today]: day })).status, 403);
+  assert.equal((await put(admin, { [today]: day, [yesterday]: { ...day, duration: -1 } })).status, 400);
+  assert.deepEqual((await endpoint("diesel-days")).body, { days: {}, updated: null });
+  assert.equal((await put(admin, { [today]: { ...day, workoutTypes: [1] }, [yesterday]: day })).status, 200);
+  const corrected = { ...day, activeCalories: 900, workoutCount: 2 };
+  await put(admin, { [today]: corrected });
+  const retry = await put(admin, { [today]: corrected });
+  assert.deepEqual((await endpoint("diesel-days")).body, {
+    days: { [today]: corrected, [yesterday]: day }, updated: retry.body.updated,
+  });
+});
+
 test("the platform administrator can inspect any group while organizers only see their own", async () => {
   const { endpoint, join, otherCode, grantOrganizer, grantInsightsAdmin } = fixture();
   const admin = await join("Admin");
