@@ -26,14 +26,14 @@ if [ -n "$pending" ]; then
     failure|cancelled|timed_out) echo "Cloudflare preview $status for PR #$number." >&2; exit 1 ;;
     *) echo "Waiting for the Cloudflare preview on PR #$number."; exit 0 ;;
   esac
-  TZ=America/Los_Angeles date +%F > "$(git rev-parse --git-path outwork-last-publish)"
   exit 0
 fi
 
-today=$(TZ=America/Los_Angeles date +%F)
-hour=$(TZ=America/Los_Angeles date +%H)
-stamp=$(git rev-parse --git-path outwork-last-publish)
-if [ "$hour" -lt 7 ] || { [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$today" ]; }; then
+# Check each new export, including workouts added after a successful morning run.
+# Keep the fingerprint local and only cache it after validation against main.
+stamp=$(git rev-parse --git-path outwork-last-checked)
+fingerprint=$(stat -f '%i:%m:%z' "$1")
+if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$fingerprint" ]; then
   exit 0
 fi
 
@@ -49,7 +49,11 @@ trap cleanup EXIT
 # Request its contents before Node reads the placeholder, and retry on the
 # next scheduled run if iCloud cannot finish the download in time.
 if [[ "$(stat -f '%Sf' "$1")" == *dataless* ]]; then
-  /usr/bin/brctl download "$1"
+  # launchd can deny brctl even when a normal file read is allowed.
+  # Opening the file asks the iCloud File Provider to materialize it.
+  if ! /usr/bin/brctl download "$1"; then
+    /usr/bin/head -c 1 "$1" >/dev/null || echo "Waiting for iCloud to make the export readable." >&2
+  fi
   for attempt in {1..30}; do
     if [[ "$(stat -f '%Sf' "$1")" != *dataless* ]]; then
       break
@@ -72,7 +76,7 @@ git show "HEAD:$feed" | node --input-type=module -e '
 ' "$feed"
 
 if git diff --quiet -- "$feed"; then
-  # iCloud may deliver a newer export later in the morning.
+  printf '%s\n' "$fingerprint" > "$stamp"
   exit 0
 fi
 

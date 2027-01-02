@@ -34,9 +34,10 @@ access the deployed site can read the daily values included in a public build.
 Review the first import before committing or deploying it. The importer only writes
 the local feed. On Nate’s Mac, the Outwork LaunchAgent runs
 `scripts/publish-outwork-workouts.sh` from a dedicated `automation/outwork-workouts`
-checkout. It checks for new summaries at 7 a.m. Pacific and retries every 15 minutes
-until a new snapshot publishes. The publisher opens a pull request containing only
-the public summary and merges it after the Cloudflare preview passes. Logs are in
+checkout. It checks for a changed export every 15 minutes, including after a successful
+publication that day. If iCloud cannot download the export, the next run retries.
+The publisher opens a pull request containing only the public summary and merges
+it after the Cloudflare preview passes. Logs are in
 `~/Library/Logs/OutworkImport.log` and `~/Library/Logs/OutworkImport-error.log`.
 
 The export lists the distinct HealthKit workout types for each day.
